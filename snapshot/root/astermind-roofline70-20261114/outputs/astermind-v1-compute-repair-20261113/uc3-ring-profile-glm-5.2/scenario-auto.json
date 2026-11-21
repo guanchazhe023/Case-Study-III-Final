@@ -1,0 +1,756 @@
+{
+  "schema_version": 1,
+  "physical": {
+    "cells": [
+      {
+        "id": "cell",
+        "satellites": [
+          "sat0",
+          "sat1",
+          "sat2",
+          "sat3"
+        ]
+      },
+      {
+        "id": "ground",
+        "satellites": [
+          "earth"
+        ]
+      }
+    ],
+    "satellites": [
+      {
+        "id": "sat0"
+      },
+      {
+        "id": "sat1"
+      },
+      {
+        "id": "sat2"
+      },
+      {
+        "id": "sat3"
+      },
+      {
+        "id": "earth"
+      }
+    ],
+    "devices": [
+      {
+        "id": "user",
+        "satellite": "earth",
+        "kind": "terminal",
+        "capacity_gbps": 400,
+        "external_access": true
+      },
+      {
+        "id": "sw0",
+        "satellite": "sat0",
+        "kind": "switch",
+        "capacity_gbps": 28800
+      },
+      {
+        "id": "t0",
+        "satellite": "sat0",
+        "kind": "terminal",
+        "capacity_gbps": 2000,
+        "external_access": true,
+        "max_external_links": 4
+      },
+      {
+        "id": "g0",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g1",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g2",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g3",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g4",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g5",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g6",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "g7",
+        "satellite": "sat0",
+        "kind": "gpu"
+      },
+      {
+        "id": "sw1",
+        "satellite": "sat1",
+        "kind": "switch",
+        "capacity_gbps": 28800
+      },
+      {
+        "id": "t1",
+        "satellite": "sat1",
+        "kind": "terminal",
+        "capacity_gbps": 2000,
+        "external_access": true,
+        "max_external_links": 4
+      },
+      {
+        "id": "g8",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g9",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g10",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g11",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g12",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g13",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g14",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "g15",
+        "satellite": "sat1",
+        "kind": "gpu"
+      },
+      {
+        "id": "sw2",
+        "satellite": "sat2",
+        "kind": "switch",
+        "capacity_gbps": 28800
+      },
+      {
+        "id": "t2",
+        "satellite": "sat2",
+        "kind": "terminal",
+        "capacity_gbps": 2000,
+        "external_access": true,
+        "max_external_links": 4
+      },
+      {
+        "id": "g16",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g17",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g18",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g19",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g20",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g21",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g22",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "g23",
+        "satellite": "sat2",
+        "kind": "gpu"
+      },
+      {
+        "id": "sw3",
+        "satellite": "sat3",
+        "kind": "switch",
+        "capacity_gbps": 28800
+      },
+      {
+        "id": "t3",
+        "satellite": "sat3",
+        "kind": "terminal",
+        "capacity_gbps": 2000,
+        "external_access": true,
+        "max_external_links": 4
+      },
+      {
+        "id": "g24",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g25",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g26",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g27",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g28",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g29",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g30",
+        "satellite": "sat3",
+        "kind": "gpu"
+      },
+      {
+        "id": "g31",
+        "satellite": "sat3",
+        "kind": "gpu"
+      }
+    ],
+    "links": [
+      {
+        "id": "local0",
+        "source": "g0",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local1",
+        "source": "g1",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local2",
+        "source": "g2",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local3",
+        "source": "g3",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local4",
+        "source": "g4",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local5",
+        "source": "g5",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local6",
+        "source": "g6",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local7",
+        "source": "g7",
+        "target": "sw0",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "access0",
+        "source": "sw0",
+        "target": "t0",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 100
+      },
+      {
+        "id": "local8",
+        "source": "g8",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local9",
+        "source": "g9",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local10",
+        "source": "g10",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local11",
+        "source": "g11",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local12",
+        "source": "g12",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local13",
+        "source": "g13",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local14",
+        "source": "g14",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local15",
+        "source": "g15",
+        "target": "sw1",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "access1",
+        "source": "sw1",
+        "target": "t1",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 100
+      },
+      {
+        "id": "local16",
+        "source": "g16",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local17",
+        "source": "g17",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local18",
+        "source": "g18",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local19",
+        "source": "g19",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local20",
+        "source": "g20",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local21",
+        "source": "g21",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local22",
+        "source": "g22",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local23",
+        "source": "g23",
+        "target": "sw2",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "access2",
+        "source": "sw2",
+        "target": "t2",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 100
+      },
+      {
+        "id": "local24",
+        "source": "g24",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local25",
+        "source": "g25",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local26",
+        "source": "g26",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local27",
+        "source": "g27",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local28",
+        "source": "g28",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local29",
+        "source": "g29",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local30",
+        "source": "g30",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "local31",
+        "source": "g31",
+        "target": "sw3",
+        "bandwidth_gbps": 3600,
+        "latency_ns": 100
+      },
+      {
+        "id": "access3",
+        "source": "sw3",
+        "target": "t3",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 100
+      },
+      {
+        "id": "isl01",
+        "source": "t0",
+        "target": "t1",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 3336,
+        "distance_km": 1
+      },
+      {
+        "id": "isl03",
+        "source": "t0",
+        "target": "t3",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 3336,
+        "distance_km": 1
+      },
+      {
+        "id": "isl12",
+        "source": "t1",
+        "target": "t2",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 3336,
+        "distance_km": 1
+      },
+      {
+        "id": "isl23",
+        "source": "t2",
+        "target": "t3",
+        "bandwidth_gbps": 1000,
+        "latency_ns": 3336,
+        "distance_km": 1
+      },
+      {
+        "id": "gsl",
+        "source": "user",
+        "target": "t0",
+        "bandwidth_gbps": 400,
+        "latency_ns": 1667820
+      }
+    ]
+  },
+  "ground_owners": [
+    "earth"
+  ],
+  "satellite_roles": {
+    "sat0": "mixed",
+    "sat1": "mixed",
+    "sat2": "mixed",
+    "sat3": "mixed"
+  },
+  "cells": [
+    {
+      "egress_mode": "distributed",
+      "id": "cell",
+      "model": "configs/model/glm-5.2.json",
+      "hardware": "configs/hardware/nvidia_h200.yaml",
+      "hardware_id": "nvidia_h200",
+      "parallel": {
+        "tp": 8,
+        "dp": 1,
+        "pp": 4,
+        "ep": 1
+      },
+      "wide_ep_enabled": false,
+      "expert_routing_seed": 42,
+      "placements": [
+        {
+          "rank": 0,
+          "device": "g0"
+        },
+        {
+          "rank": 1,
+          "device": "g1"
+        },
+        {
+          "rank": 2,
+          "device": "g2"
+        },
+        {
+          "rank": 3,
+          "device": "g3"
+        },
+        {
+          "rank": 4,
+          "device": "g4"
+        },
+        {
+          "rank": 5,
+          "device": "g5"
+        },
+        {
+          "rank": 6,
+          "device": "g6"
+        },
+        {
+          "rank": 7,
+          "device": "g7"
+        },
+        {
+          "rank": 8,
+          "device": "g8"
+        },
+        {
+          "rank": 9,
+          "device": "g9"
+        },
+        {
+          "rank": 10,
+          "device": "g10"
+        },
+        {
+          "rank": 11,
+          "device": "g11"
+        },
+        {
+          "rank": 12,
+          "device": "g12"
+        },
+        {
+          "rank": 13,
+          "device": "g13"
+        },
+        {
+          "rank": 14,
+          "device": "g14"
+        },
+        {
+          "rank": 15,
+          "device": "g15"
+        },
+        {
+          "rank": 16,
+          "device": "g16"
+        },
+        {
+          "rank": 17,
+          "device": "g17"
+        },
+        {
+          "rank": 18,
+          "device": "g18"
+        },
+        {
+          "rank": 19,
+          "device": "g19"
+        },
+        {
+          "rank": 20,
+          "device": "g20"
+        },
+        {
+          "rank": 21,
+          "device": "g21"
+        },
+        {
+          "rank": 22,
+          "device": "g22"
+        },
+        {
+          "rank": 23,
+          "device": "g23"
+        },
+        {
+          "rank": 24,
+          "device": "g24"
+        },
+        {
+          "rank": 25,
+          "device": "g25"
+        },
+        {
+          "rank": 26,
+          "device": "g26"
+        },
+        {
+          "rank": 27,
+          "device": "g27"
+        },
+        {
+          "rank": 28,
+          "device": "g28"
+        },
+        {
+          "rank": 29,
+          "device": "g29"
+        },
+        {
+          "rank": 30,
+          "device": "g30"
+        },
+        {
+          "rank": 31,
+          "device": "g31"
+        }
+      ],
+      "ingress_device": "g0",
+      "output_device": "g24",
+      "external_terminals": [
+        "t0",
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "max_model_len": 128,
+      "max_batched_tokens": 64,
+      "max_requests": 2,
+      "num_kv_blocks": 256,
+      "execution_mode": "accelerated",
+      "scheduler_adapter": "auto"
+    }
+  ],
+  "requests": [
+    {
+      "id": "req0",
+      "cell": "cell",
+      "arrival_ns": 0,
+      "user_device": "user",
+      "input_tokens": 32,
+      "output_tokens": 2,
+      "input_bytes": 128,
+      "output_bytes_per_token": 4
+    },
+    {
+      "id": "req1",
+      "cell": "cell",
+      "arrival_ns": 0,
+      "user_device": "user",
+      "input_tokens": 32,
+      "output_tokens": 2,
+      "input_bytes": 128,
+      "output_bytes_per_token": 4
+    }
+  ],
+  "communication": {
+    "execution": "runtime",
+    "intra_mode": "surrogate",
+    "inter": "inter_surrogate"
+  },
+  "horizon_ns": 1000000000000000,
+  "compute_mode": "midlayer"
+}

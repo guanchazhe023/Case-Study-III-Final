@@ -1,0 +1,53 @@
+{
+  "source": "/data/orbitserve/dual-jt-day18",
+  "offline": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/state",
+  "workspace": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace",
+  "graph_root": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/state/graphs",
+  "horizon_s": 86400,
+  "arrival_cutoff_s": 86400,
+  "network_offset_s": 0,
+  "horizon_guard": true,
+  "changes": [
+    "loader graph folder",
+    "RPC loader filename",
+    "offline manifest",
+    "typed observation boundary RPC adapter",
+    "terminal preflight for final trace end"
+  ],
+  "readonly_dependencies": [
+    "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/frame24_rpc.py",
+    "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/frame24_day_rpc.py",
+    "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/install_routing_policy.py",
+    "/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/routing_vendor/routing.py",
+    "/root/pr20-network-eval-1794847439/tmp/offline-bounded-memory-20261114",
+    "/data/orbitserve/io-watch-20261117/v1_routing.py",
+    "/data/orbitserve/io-watch-20261117/v1_route_cache.py"
+  ],
+  "files": {
+    "loader": {
+      "path": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/loader.py",
+      "sha256": "2af7d6a7ea3d0397b6d8174693409e04db080599ca58f55619fa0dec8c9af92d"
+    },
+    "rpc": {
+      "path": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/frame24_rpc.py",
+      "sha256": "6b27783e502a146262e5f6af22244a90e1c6fb22efc9536d9665867da004bf94"
+    },
+    "rpc_wrapper": {
+      "path": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/frame24_day_rpc.py",
+      "sha256": "a025dd993dc0b32eddc47ada64657ccd891d84d16e4ec8e9d8d89536dbb10d09"
+    },
+    "horizon_guard": {
+      "path": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/horizon_guard.py",
+      "sha256": "72d5bd147cf4b3484acced60f1bfd33402b3a46ea6fa757a0f837e6767c5e60f"
+    }
+  },
+  "requests": 107861,
+  "trace_sha256": "b63f077ab953e302eb6b5cd46f087e70f51da8abcbe739fa27dfb807d7be472d",
+  "environment": {
+    "ASTER_OFFLINE": "/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/state",
+    "ASTER_ROUTING_POLICY": "min_propagation",
+    "ASTER_NETWORK_HORIZON_S": "86400",
+    "ASTER_ROOFLINE_NETWORK_OFFSET": "0",
+    "ASTER_DAY_FIRST_ARRIVAL_S": "2.411358"
+  }
+}
