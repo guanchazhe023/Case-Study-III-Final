@@ -1,0 +1,121 @@
+{
+  "status": "observation_complete_with_censoring",
+  "sim_end_s": 86400.0,
+  "wall_s": 9991.289725486,
+  "policy": "nearest",
+  "scheduler_version": "0.30.0",
+  "compute_contract": {
+    "source": "vllm_0_30_v32_bf16_sync_explicit_allreduce",
+    "prediction": "legacy",
+    "prefill_attention_source": "force_sparse_mqa",
+    "approximate_efficiency_multiplier": true,
+    "history_duration_cache": true,
+    "source_activation_memory": "timing-only; native report omitted on warm template hits",
+    "moe_timing": "legacy",
+    "hbm_efficiency": 1.0,
+    "tensor_efficiency": 0.7,
+    "h200_hbm_Bps": 4620000000000.0
+  },
+  "hbm_kv_pool": {
+    "hbm_capacity_bytes_per_gpu": 141000000000,
+    "activation_and_runtime_reserve_bytes_per_gpu": 17179869184,
+    "tokens_per_block": 16,
+    "num_kv_blocks": 193904,
+    "usable_kv_token_slots": 3102448,
+    "stages": [
+      {
+        "layers": [
+          0,
+          18
+        ],
+        "ranks": 8,
+        "min_weight": 38198737920,
+        "max_weight": 38198737920,
+        "kv": 6888960000,
+        "kv_block_bytes": 344448,
+        "kv_budget_bytes": 85621392896,
+        "max_blocks": 248575
+      },
+      {
+        "layers": [
+          18,
+          38
+        ],
+        "ranks": 8,
+        "min_weight": 50053739520,
+        "max_weight": 50053739520,
+        "kv": 7584000000,
+        "kv_block_bytes": 379200,
+        "kv_budget_bytes": 73766391296,
+        "max_blocks": 194531
+      },
+      {
+        "layers": [
+          38,
+          58
+        ],
+        "ranks": 8,
+        "min_weight": 50053739520,
+        "max_weight": 50053739520,
+        "kv": 7584000000,
+        "kv_block_bytes": 379200,
+        "kv_budget_bytes": 73766391296,
+        "max_blocks": 194531
+      },
+      {
+        "layers": [
+          58,
+          78
+        ],
+        "ranks": 8,
+        "min_weight": 50291647488,
+        "max_weight": 50291647488,
+        "kv": 7584000000,
+        "kv_block_bytes": 379200,
+        "kv_budget_bytes": 73528483328,
+        "max_blocks": 193904
+      }
+    ]
+  },
+  "hbm_kv_verified_cells": [
+    "dawn_dusk-p000-s0001",
+    "dawn_dusk-p000-s0002",
+    "walker_delta-p000-s0001",
+    "walker_delta-p000-s0002",
+    "walker_delta-p000-s0000",
+    "walker_delta-p000-s0003",
+    "dawn_dusk-p000-s0004",
+    "walker_delta-p000-s0004",
+    "dawn_dusk-p000-s0000",
+    "dawn_dusk-p000-s0003"
+  ],
+  "response_contract": "first token immediately, remaining tokens after decode",
+  "loaded_dependencies": {
+    "control_new": {
+      "path": "/root/uc3-legacy-nearest-fixed-20261124/snapshot/data/orbitserve/glm-jt-e2e-PwepEZ/legacy-sparse-2x-r1/reference/control_new.py",
+      "sha256": "3a7d32a79b6bdb51d290f5e6ac878a5a0aa000d27279e9fdc17b5751bb8857b2"
+    },
+    "day1_kv": {
+      "path": "/root/uc3-legacy-nearest-fixed-20261124/snapshot/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/fast/day1_kv.py",
+      "sha256": "a474e6947e167675e57275cf08677e895e3b66148276e955abc5a0834dae6613"
+    },
+    "incremental_hash": {
+      "path": "/root/uc3-legacy-nearest-fixed-20261124/snapshot/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/fast/incremental_hash.py",
+      "sha256": "52c9736f8bb365a5189a48030afda4c0552d00d834c8d3f642d34e9d4671f246"
+    },
+    "batch_roofline": {
+      "path": "/root/uc3-legacy-nearest-fixed-20261124/snapshot/data/orbitserve/glm-jt-e2e-PwepEZ/legacy-sparse-2x-r1/reference/mean-expert-trial/batch_roofline.py",
+      "sha256": "6b3eab65a2567453a641b020841a457d1f3b619c2982894ca869281da93d9985"
+    },
+    "day1_history": {
+      "path": "/root/uc3-legacy-nearest-fixed-20261124/snapshot/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/fast/day1_history.py",
+      "sha256": "d911761e0af480249e3f0afd1b46f0f13ef1e8c35e5721307495afc49fd4a893"
+    }
+  },
+  "journals": {
+    "arrivals": 215722,
+    "gateway_first_tokens": 214944,
+    "gateway_completed": 214940,
+    "right_censored": 782
+  }
+}

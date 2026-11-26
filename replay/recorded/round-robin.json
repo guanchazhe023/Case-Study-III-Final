@@ -1,0 +1,36 @@
+{
+  "status": "initializing",
+  "policy": "round_robin",
+  "compute_contract": {
+    "source": "vllm_0_30_v32_bf16_sync_explicit_allreduce",
+    "prediction": "legacy",
+    "prefill_attention_source": "force_sparse_mqa",
+    "approximate_efficiency_multiplier": true,
+    "history_duration_cache": true,
+    "source_activation_memory": "timing-only; native report omitted on warm template hits",
+    "moe_timing": "legacy",
+    "hbm_efficiency": 1.0,
+    "tensor_efficiency": 0.7,
+    "h200_hbm_Bps": 4620000000000.0
+  },
+  "response_contract": "first token immediately, remaining tokens after decode",
+  "loaded_dependencies": {
+    "control_new": {
+      "path": "/mnt/orbitserve-restore/uc3-legacy-round-robin-20261124/snapshot/data/orbitserve/glm-jt-e2e-PwepEZ/legacy-sparse-2x-r1/reference/control_new.py",
+      "sha256": "3a7d32a79b6bdb51d290f5e6ac878a5a0aa000d27279e9fdc17b5751bb8857b2"
+    },
+    "day1_kv": {
+      "path": "/mnt/orbitserve-restore/uc3-legacy-round-robin-20261124/snapshot/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/fast/day1_kv.py",
+      "sha256": "a474e6947e167675e57275cf08677e895e3b66148276e955abc5a0834dae6613"
+    },
+    "incremental_hash": {
+      "path": "/mnt/orbitserve-restore/uc3-legacy-round-robin-20261124/snapshot/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/fast/incremental_hash.py",
+      "sha256": "52c9736f8bb365a5189a48030afda4c0552d00d834c8d3f642d34e9d4671f246"
+    },
+    "batch_roofline": {
+      "path": "/mnt/orbitserve-restore/uc3-legacy-round-robin-20261124/snapshot/data/orbitserve/glm-jt-e2e-PwepEZ/legacy-sparse-2x-r1/reference/mean-expert-trial/batch_roofline.py",
+      "sha256": "6b3eab65a2567453a641b020841a457d1f3b619c2982894ca869281da93d9985"
+    }
+  },
+  "journals": {}
+}

@@ -1,26 +1,48 @@
-# UserCase3
+# Case Study III Final
 
-AsterMind / OrbitServe Case Study III 的服务器实验源码快照。采集自新版 2× 最小负载重跑使用的目录。源码保留服务器上的相对布局，`snapshot/` 对应实验机器的文件系统根目录。`source-sha256.json` 记录每个源文件的原路径和 SHA-256。
+这是 AsterMind / OrbitServe Case Study III 最终 2× WildChat 全天回放的源码快照。以 [UserCase3 原始归档](ARCHIVE-UserCase3.md) 为基础，补齐实际执行的 4.62 TB/s 回放、按 H200 容量设置的 KV 池、四种 Cell 策略和 Cell 内通信估时复用。
 
-## 合入 L3 时看哪里
-
-| 行为 | 实验源码位置 |
+| 实验项 | 最终配置 |
 |---|---|
-| 首 token 立即回传，剩余 token 在 decode 后统一回传 | [staged_returns.py](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-bounded-history/staged_returns.py) |
-| H200 HBM 带宽效率 100%，计算效率 70%，保持 GLM-5.2 TP8 × PP4 与 sparse prefill 分支 | [实验覆盖层](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-bounded-history/staged_returns.py) · [Roofline 预测器](snapshot/data/orbitserve/glm-jt-e2e-PwepEZ/legacy-sparse-2x-r1/reference/mean-expert-trial/batch_roofline.py) |
-| 调度完成后释放逐 token 输入历史，Cell 会话上下文按需从磁盘读取 | [bounded_history_replay.py](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-bounded-history/bounded_history_replay.py) |
-| 双出口、所有链路建链统一 2 秒 | [拓扑配置](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/input-24h.json) · [离线构建入口](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/build_physical.py) |
-| 动态逐跳路由、两种 Cell 策略、两段回传 | [在线 RPC](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/workspace/outputs/wildchat-fast-20261114/frame24_rpc.py) · [拓扑加载器](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/loader.py) |
-| 服务器实际展开执行的 Python | [legacy-busy-generated.py](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-bounded-history/full/legacy-busy-generated.py) |
+| 部署 | 10 个 Cell，每 Cell 四星、每星 8 张 H200，GLM‑5.2 BF16，星内 TP8、星间 PP4 |
+| 计算 | 分组 Roofline，70% 有效算力，4.62 TB/s 有效 HBM 带宽，长 prefill 使用 sparse MQA |
+| 调度 | CPU vLLM 0.30.0，continuous batching，chunked prefill，每批最多 32 个请求、16,384 token |
+| KV | 每 Cell 193,904 个 16-token 块。对每个 rank 计算 HBM 减模型权重和 16 GiB 运行时预留后的可用块数，再取最小值 |
+| 网络 | 四星 1 km Ring，双出口，动态拓扑 60 秒采样，建链 2 秒。逐跳估时，关闭流级共享带宽竞争 |
+| 回传 | 首 token 立即回传，剩余 token 生成结束后合并回传 |
 
-集成到 L3 时，建议接到现有的首 token 产出和请求完成回调，并将上述实验覆盖层的行为放进对应模块。两段回传分别使用发起时的网络状态。完整响应完成时间取两个到达时刻的最大值。单 token 请求只发首包。网关 TTFT 从请求发出计到首包到达，网关 TPOT 用首包到完整响应的时间差除以剩余 token 数。
+## 最终入口
 
-## 实验入口与外部依赖
+从仓库根目录运行。最后一个参数指定恢复的 vLLM 0.30.0 源码环境。
 
-- [原始建图和 1× 启动脚本](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/run-24h.sh) 记录完整 offline 构建步骤。该文件里的初始 1× 启动段是旧参数。
-- [新版 1× / 2× 串行入口](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-staged/run-staged-queue.sh) 使用 100% HBM 和两段回传。该次 2× 最小负载在 22:11 仿真时刻因主机内存耗尽中止。
-- [2× 最小负载重跑入口](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/hbm100-bounded-history/run-bounded-history-replay.sh) 先按同一忙时窗口对比原版和历史清理版，验收通过后启动全天重跑。服务器验收记录中，820 条请求的组批、KV、路径和回传时刻一致，已完成请求的输入历史由 820 份降到 0。
-- 原运行依赖 Linux、Python 3.12、CPU vLLM 0.30.0 调度环境、已生成的 offline 文件和回放输入。仓库收录调度核心源码用于比对。安装环境、原始请求轨迹、离线拓扑数据库、模型权重、预测数据集和运行输出保留在实验存储中。现有脚本保留原绝对路径和数据盘校验，在新机器需要对照脚本提供对应目录或调整路径后再启动。
-- 服务器实际版本见 [environment-versions.json](environment-versions.json)。在线 RPC 所需的 offline 文件及原 1× 轨迹摘要见 [RPC manifest](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/manifest.json)。旧 RPC 工作区中的 `tmp/offline-bounded-memory-20261114` 链接到快照里的 `/root/pr20-network-eval-1794847439/tmp/offline-bounded-memory-20261114`。
+```bash
+bash replay/run.sh session pilot /path/to/vllm030-recovered
+bash replay/run.sh session full /path/to/vllm030-recovered
+bash replay/run.sh min-load full /path/to/vllm030-recovered
+bash replay/run.sh per-turn full /path/to/vllm030-recovered
+bash replay/run.sh round-robin full /path/to/vllm030-recovered
+```
 
-本仓库是供 L3 集成和复现核查的源码快照，实验文件未在生产或主仓库上合并。
+`session` 首轮按最近可达 Cell 选址，后续固定。`min-load` 每轮重选最小负载。`per-turn` 每轮重选最近距离。`round-robin` 每请求按同一个全局游标轮询，跳过不可达的 Cell。`pilot` 回放前 245 秒到达的请求并观察至第 300 秒。`full` 的观察窗口为 86,400 秒。每个模式和阶段的输出目录由入口生成，重跑请保留旧结果并使用独立的入口副本。
+
+## 复现所需的文件
+
+原始脚本按实验机的路径运行，`snapshot/` 下保留对应的源码布局。在新机上先提供以下路径及外部数据。
+
+| 路径 | 用途 |
+|---|---|
+| `/root/orbitserve-env/bin/python` | Linux Python 3.12 和运行依赖。版本见 [环境记录](environment-versions.json) |
+| `/data/orbitserve`、`/root/astermind-roofline70-20261114` | 对应 `snapshot/` 中同名源码目录、部署配置和 vLLM 适配 |
+| `/root/pr20-network-eval-1794847439/tmp/offline-bounded-memory-20261114` | 对应 `snapshot/` 中的 Network 读取实现 |
+| `/mnt/orbitserve-2sec/dual-uplink-2sec-20261120` | 对应 `snapshot/` 中的场景配置、历史驱动和 RPC。需另外提供离线拓扑数据库、索引、位置与路由分片，参见 [RPC manifest](snapshot/mnt/orbitserve-2sec/dual-uplink-2sec-20261120/rpc/manifest.json) |
+| 上述目录下 `hbm462-2x/nearest/nearest/ten-roofline-day-jt-busy-legacy.selected_requests.jsonl.gz` | 215,722 条实际回放请求，从实验存储取得 |
+
+RPC 工作目录的 `routing_vendor` 原为符号链接，指向 `/data/orbitserve/dual-jt-day18/workspace/outputs/wildchat-fast-20261114/routing_vendor`。按原布局恢复。vLLM 运行时由原 0.30.0 SDK 源码与 [实际调度器覆盖文件](replay/vllm030-overlay) 组成。目录中的覆盖文件需要叠到完整 SDK 上。原始请求、拓扑数据、Python 环境和逐请求日志留在实验存储。
+
+## 运行记录
+
+[最终执行源码和回执](replay/recorded) 包含各组服务器上生成的实际驱动及源码校验值。会话固定、逐轮最小负载、逐轮最近距离三组均推进到 24 小时，各完整回传 214,940 条。逐请求轮询对应的驱动已收录，原运行停在模拟 15:57:54。
+
+发布前在原 Linux 实验环境中，用本仓库的入口重新跑了会话固定五分钟窗口，264 条请求全部完整回传，实际调度器为 vLLM 0.30.0，并核验了 193,904 块的 KV 池。[五分钟回执](replay/recorded/publish-smoke.json)
+
+根目录的 `source-sha256.json` 记录旧版 UserCase3 的归档来源，最终补入文件的 SHA-256 以 `replay/recorded/source-sha256-*.json` 为准。
