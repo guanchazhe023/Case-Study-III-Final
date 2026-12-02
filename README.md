@@ -2,6 +2,8 @@
 
 这是 AsterMind / OrbitServe Case Study III 最终 2× WildChat 全天回放的源码快照。以 [UserCase3 原始归档](ARCHIVE-UserCase3.md) 为基础，补齐实际执行的 4.62 TB/s 回放、按 H200 容量设置的 KV 池、四种 Cell 策略和 Cell 内通信估时复用。
 
+`L3-Fast` 分支还包含 Kimi K3 H200 TP8×PP2 的 Fast 回放。128 个双星 Cell、5× ShareChat 的全天最近距离入口和配置见 [K3 复跑说明](replay/K3-VALIDATION.md#128-cell-全天最近距离复跑)。
+
 | 实验项 | 最终配置 |
 |---|---|
 | 部署 | 10 个 Cell，每 Cell 四星、每星 8 张 H200，GLM‑5.2 BF16，星内 TP8、星间 PP4 |

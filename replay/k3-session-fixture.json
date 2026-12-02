@@ -1,0 +1,30 @@
+[
+  {
+    "id": "session-first",
+    "arrival_ns": 0,
+    "user_device": "gateway",
+    "input_tokens": 4096,
+    "output_tokens": 32,
+    "input_bytes": 16384,
+    "output_bytes_per_token": 4,
+    "cell": "cell",
+    "session_id": "reuse",
+    "context_id": "session-first",
+    "parent_context_id": null,
+    "prefix_hit_tokens": 0
+  },
+  {
+    "id": "session-follow",
+    "arrival_ns": 25000000000,
+    "user_device": "gateway",
+    "input_tokens": 4200,
+    "output_tokens": 5,
+    "input_bytes": 16800,
+    "output_bytes_per_token": 4,
+    "cell": "cell",
+    "session_id": "reuse",
+    "context_id": "session-follow",
+    "parent_context_id": "session-first",
+    "prefix_hit_tokens": 0
+  }
+]
