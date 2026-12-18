@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111111"><title>AsterMind 星鉴 算力编队仿真</title>
+<link rel="stylesheet" href="./styles.css?v=20260911-01"><link rel="stylesheet" href="./web.css?v=compact-2">
+<link rel="stylesheet" href="./mission.css?v=mission-1"><link rel="stylesheet" href="./cell-studio.css?v=profile-1">
+<link rel="stylesheet" href="./design-refresh.css"><link rel="stylesheet" href="./result-dashboard.css?v=restore-1"><script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head><body class="cell-studio" data-stage="home">
+<a class="skip-nav" href="#config-shell">跳至任务配置</a><div id="app">
+<canvas id="scene" aria-label="卫星编队三维预览"></canvas><div id="orbit-node-actions"></div>
+<header class="app-header studio-topbar"><a class="studio-logo" href="/platform"><span class="studio-mark" aria-hidden="true">✧</span>AsterMind <em>星鉴</em></a><span>仿真任务工作台</span><a class="studio-local" href="/platform">切换仿真工作区 ↗</a></header>
+<aside class="studio-sidebar" aria-label="算力编队工作区"><div class="studio-nav-label">算力编队仿真</div><p class="studio-nav-hint">沿步骤完成</p><button class="cell-overview" type="button" data-action="home" aria-label="工作区概览" title="工作区概览">↶</button><nav class="chapter-rail" id="chapter-rail" aria-label="实验配置进度"><span class="chapter-progress" id="chapter-progress"></span></nav><button class="result-shortcut" id="artifact-shortcut" type="button" hidden>产物与明细</button><div class="studio-sidefoot"><button id="show-history" type="button"><span class="record-icon" aria-hidden="true"></span>任务记录</button><a class="docs-link" href="/assets/guide.html"><span class="docs-icon" aria-hidden="true"></span>技术文档</a><a href="/platform"><span aria-hidden="true">←</span>返回仿真工作区</a></div></aside>
+<section class="cell-home" data-home-only><h1>算力编队仿真</h1><p>从卫星编队，到一次完整推理</p><button class="primary" type="button" data-action="start-config" disabled><span class="plus-icon" aria-hidden="true">＋</span>新建任务</button></section>
+<div class="scene-caption" id="scene-caption"><span class="eyebrow">EARTH / CONSTELLATION</span><strong id="scene-summary">卫星编队预览</strong><span id="scene-links" role="status"></span><span>拖动旋转，滚轮缩放</span><button id="reset-view" type="button">重置视角</button></div><div id="node-labels" aria-hidden="true"></div>
+<aside class="cluster-peek" id="cluster-peek" aria-live="polite"><div id="peek-index"></div><strong id="peek-name"></strong><span id="peek-altitude"></span><span id="peek-status"></span></aside>
+<main class="config-shell" id="config-shell"></main><div id="web-message" role="status" aria-live="polite"></div><div id="job-status" hidden><span id="job-progress"></span><button id="open-job" type="button">查看任务 →</button><div id="job-batches" role="status" hidden></div></div>
+<section class="analysis-shell" id="analysis-shell" hidden><header class="analysis-header"><div class="analysis-title"><span class="eyebrow">COMPUTE / RESULTS</span><h1>仿真结果</h1></div><button class="secondary-action" type="button" data-stage-target="runtime">返回任务配置</button></header><div id="analysis-content"><div id="history-list"></div>
+<details id="cell-task-log" hidden open><summary>执行日志</summary><pre id="cell-log-lines"></pre></details>
+<div id="simulation-results"><p class="muted">运行任务后，在这里查看结果。</p></div></div></section>
+</div><script type="module">
+if (new URLSearchParams(location.search).get('context') === 'physical' && window.frameElement?.formationSession) {
+  import('./physical-workspace.mjs').catch(error=>window.frameElement.formationSession.status('编队编辑器加载失败：'+error.message));
+} else { import('./main.js?v=batch-progress-2'); }
+</script></body></html>

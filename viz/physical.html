@@ -1,0 +1,66 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OrbitServe 物理模型</title><link rel="stylesheet" href="/assets/pages.css"><style>.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}label{display:flex;flex-direction:column;gap:7px;font-size:13px}input,textarea{font:inherit;padding:9px;background:#101e31;color:#edf4ff;border:1px solid #395272;border-radius:6px}input[type=checkbox]{align-self:flex-start}textarea{width:100%;min-height:220px;font:12px monospace}.card{margin:14px 0}.sticky{position:sticky;bottom:0;background:#0c1422f5;padding:14px;border-top:1px solid #395272}#count{color:#8de0b3}.danger{color:#ffacb4}</style><link rel="stylesheet" href="/assets/physical-cells.css"><main class="physical-page">
+<nav><a href="/experiments?state=running">正在运行的任务</a><a href="/experiments">任务管理</a><a href="/workspace">← 工作台</a><strong>第一步 物理模型</strong></nav><a class="back-to-configuration" href="/configuration">← 返回</a><h1>物理场景</h1>
+<div class="fields model-header">
+  <label for="name">模型名称<input id="name" aria-label="模型名称"></label>
+  <div class="model-picker">
+    <label for="modelSource">物理模型来源</label>
+    <div class="model-source-row">
+      <select id="modelSource" disabled>
+        <optgroup id="savedModels" label="本地已保存的模型"><option value="" disabled>暂无保存记录</option></optgroup>
+        <optgroup id="examples" label="内置示例">
+          <option value="?example=starlink_550" selected>标准星座（72 × 22，600 秒）</option>
+          <option value="?example=sharing_demo">并发共享（60 秒）</option>
+          <option value="?example=fault_recovery">备用路径（40 秒）</option>
+        </optgroup>
+      </select>
+      <button id="loadModel" type="button" disabled>加载模型</button>
+    </div>
+  </div>
+  <p id="caseStudyExperiment" hidden><a class="button" href="/scene">点击直达Case III示例实验</a></p>
+</div><p id="count"></p>
+
+<div id="time" class="fields"></div>
+<div class="tabs" role="tablist"><button data-tab="geometry" role="tab" aria-selected="true" disabled>通信星座</button><button data-tab="compute" role="tab" disabled>计算星座与编队</button><button data-tab="ground" role="tab" disabled>地面站</button><button data-tab="links" role="tab" disabled>连接与链路预算</button></div>
+<section data-panel="geometry"><h2>通信星座</h2><div id="shells"></div><button id="addShell" type="button" aria-haspopup="dialog" disabled>＋ 添加通信星座</button></section>
+<dialog id="addCommunication" class="formation-dialog" aria-labelledby="communicationTitle">
+  <form>
+    <h2 id="communicationTitle">添加通信星座</h2>
+    <fieldset id="shellMethods"><legend>添加方式</legend>
+      <label><input type="radio" name="method" value="parameters" required>从参数生成</label>
+      <label><input type="radio" name="method" value="tle" required>从 TLE 文件导入</label>
+    </fieldset>
+    <fieldset id="shellParameters" hidden disabled></fieldset>
+    <fieldset id="tleOptions" hidden disabled>
+      <p>按轨道高度和倾角估计壳层，每个壳层的组网参数可单独编辑。</p>
+      <label>通信星座 TLE 文件<input id="tleFile" aria-label="通信星座 TLE 文件" type="file" accept=".tle,.txt" required></label>
+      <a href="/assets/single-shell.tle" download="single-shell.tle">下载 TLE 示例（4 颗卫星）</a>
+    </fieldset>
+    <p id="tleStatus" role="status"></p>
+    <div class="actions"><button type="button" id="cancelCommunication">取消</button><button type="submit" id="confirmCommunication" class="primary" disabled>添加星座</button></div>
+  </form>
+</dialog>
+<section data-panel="compute" hidden>
+<div class="fields"><label>全场景计算模式<select id="computeMode"></select></label></div>
+<h2>计算星座</h2><div id="cells"></div><button id="addCell" disabled>＋ 添加计算星座</button></section>
+<section data-panel="ground" hidden>
+  <div class="physical-section-heading"><h2>地面站与接入</h2><button id="addGround" disabled>＋ 添加地面站</button></div>
+  <p>请求负载须使用相同的地面站 ID 与坐标。</p>
+  <details id="groundImport"><summary>批量导入地面站（CSV）</summary>
+    <p>使用 UTF-8 编码，每行一个站。必填列为 ingress_id、lat_deg、lon_deg，经纬度单位为度。</p>
+    <p>可选列及默认值：altitude_km = 0，min_elevation_deg = 10，terminal_count = 1，ground_kind = gateway。用户接入站填写 user。</p>
+    <a id="groundTemplate" download="ground-stations.csv">下载地面站 CSV 模板</a>
+    <div class="ground-import-row"><label>地面站 CSV 文件<input type="file" id="groundFile" accept=".csv,text/csv" disabled></label>
+    <button id="importGrounds" type="button" disabled>追加到当前场景</button></div>
+    <p id="groundImportStatus" role="status"></p>
+  </details>
+  <div id="grounds"></div><div id="access" class="fields"></div>
+</section>
+<section data-panel="links" hidden>
+  <h2>连接与链路预算</h2>
+  <div id="connections" class="fields"></div>
+  <p id="budgetMigration" hidden>旧版配置已载入。请核对统一预算后另存，原实验保留原始数据。</p>
+  <div id="budgets"></div><section id="fastLinkBudget" hidden></section>
+</section>
+<details><summary>完整物理模型 JSON</summary><div id="json"></div></details><p id="status" role="status"></p><p id="scenarioNote" role="status" hidden></p><div class="actions sticky"><button id="save">保存配置草稿</button><button id="preview">生成并预览</button><button id="next" class="primary">生成数据并继续 →</button></div><dialog id="addFormation" class="formation-dialog" aria-labelledby="addFormationTitle"><form><h2 id="addFormationTitle">添加计算星座</h2>
+<label>星座 ID<input name="formationName" required></label><label>Cell 数量<input name="cellCount" type="number" min="1" step="1" required value="2"></label>
+<p>新星座从一个轨道面开始，可在星座参数中调整轨道面和每面 Cell 数。</p><div class="actions"><button type="button" id="cancelFormation">取消</button><button type="submit" class="primary">添加星座</button></div></form></dialog></main><script type="module" src="/assets/physical_editor.js"></script></html>

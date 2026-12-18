@@ -1,0 +1,94 @@
+# Generated experiment output.
+/results/
+/log/
+*.log
+# Downloaded third-party workload traces and locally materialized BurstGPT bundles.
+/workloads/BurstGPT/data/
+/workloads/BurstGPT/bundles/
+/workloads/BurstGPT/analysis/
+__pycache__/
+# Local experiment inputs and machine-specific configuration.
+/inputs/
+/config/local/
+/configs/local/
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml
+# Python environments and generated caches.
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-vllm030/
+.pytest_cache/
+.ruff_cache/
+# Personal network console and visual diagnostics (not distributed).
+/local/
+
+# Local documents and temporary workspaces (case variants included).
+# Root anchors preserve the immutable engine snapshot's source inventory.
+/[Dd][Oo][Cc]/
+!/doc/
+/doc/*
+!/doc/AsterMind-V1-Tech-Report.pdf
+/viz/homepage/dist/assets/AsterMind-V1-Tech-Report.pdf
+/[Dd][Oo][Cc][Ss]/
+/[Tt][Ee][Mm][Pp]/
+/[Tt][Mm][Pp]/
+/[Oo][Uu][Tt][Pp][Uu][Tt]/
+/reports/
+/artifacts/
+
+# Historical local acceptance reports and migration inventories.
+/viz/FILE_CHANGES.md
+/viz/RESTORATION.md
+/viz/migration-manifest.json
+/tests/V1_VALIDATION.md
+
+# Editor backups, temporary files and desktop metadata.
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+.mypy_cache/
+.tox/
+.nox/
+node_modules/
+
+# Local third-party checkouts and their workstation-only build adapter.
+# Keep these on disk, but do not commit or force-add them.
+/third_party/
+/third-party/
+/setup.py
+/MANIFEST.in
+# Superseded schematic demo; the original 8766 console stays under /local/.
+/examples/astermind_joint/index.html
+/examples/astermind_joint/replay.html
+/examples/astermind_joint/replay.js
+/examples/astermind_joint/run.py
+/examples/astermind_joint/server.py
+
+# Personal agent instructions and packaging intermediates.
+/AGENTS.md
+/build/
+/dist/
+.coverage
+.coverage.*
+/htmlcov/
+
+# Merge_ML_Version source adapters: retain their generated artifacts locally.
+/astermind/build/
+/astermind/runs/
+/astermind/engine/compute/upstream/build/
+*.so
+*.dll
+*.pdb

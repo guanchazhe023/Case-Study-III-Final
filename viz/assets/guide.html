@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AsterMind 技术文档</title>
+  <link rel="stylesheet" href="/assets/mission.css">
+  <style>
+    main { max-width: 880px; margin: 60px auto; padding: 20px 30px; }
+    h1 { margin: 50px 0 15px; }
+    section { padding: 25px 0; border-top: 1px solid var(--border); }
+    p, li { color: var(--muted); line-height: 2; }
+    .links { display: flex; gap: 24px; flex-wrap: wrap; }
+    h2 { margin-top: 0; }
+    ol { padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav class="links" aria-label="工作区">
+      <a href="/platform">← 返回仿真平台</a>
+      <a href="/workspace">完整场景</a>
+      <a href="/cell/">计算 Cell</a>
+    </nav>
+    <h1>技术文档</h1>
+
+    <section>
+      <h2>完整场景任务</h2>
+      <ol>
+        <li>在「实验配置」中设置物理场景并生成物理数据。</li>
+        <li>设置计算资源、模型部署、请求负载和故障策略，保存场景后启动仿真。</li>
+        <li>在「在线仿真」中查看运行进度。手动运行时可以暂停、推进和注入故障。</li>
+        <li>任务完成后，在「实验结果」查看请求完成情况、延迟和执行记录。</li>
+      </ol>
+      <p>只调整业务负载、运行策略或故障配置时，可以复用已生成的物理数据。修改物理场景后，请重新生成数据。</p>
+    </section>
+
+    <section>
+      <h2>计算 Cell 任务</h2>
+      <ol>
+        <li>设置卫星数量、每星算力卡和编队构型，或导入 TLE。</li>
+        <li>配置星内网络和星间链路。选择环形时相邻卫星连成环，选择链式时编队两端保持开放。</li>
+        <li>选择模型和请求流，再配置并行部署、Rank 放置和调度参数。</li>
+        <li>在「调度运行」中提交任务。完成后在「仿真结果」查看报告。</li>
+      </ol>
+      <p>要把星地接入过程纳入实验，请使用完整场景工作区。</p>
+    </section>
+
+    <section>
+      <h2>链路中断与重试</h2>
+      <p>完整场景使用通信运行时处理链路中断。传输需要重新寻路时，运行时检查可用路径。超过场景设置的重试次数后，运行时将任务记为失败。在实验场景的“故障与恢复”中填写最多再试几次。填写 0 次会在需要重试时结束传输。</p>
+    </section>
+    <section>
+      <h2>三维预览</h2>
+      <p>拖动旋转，滚轮缩放。点击「重置视角」可将画面重新对准当前编队。预览会放大卫星图标和静态编队间距，实际数值请在配置中查看。</p>
+    </section>
+  </main>
+</body>
+</html>

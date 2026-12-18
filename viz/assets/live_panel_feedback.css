@@ -1,0 +1,11 @@
+.live-traffic-legend{position:absolute;right:12px;bottom:12px;z-index:3;width:194px;padding:11px 13px;border:1px solid #344841;border-radius:6px;background:#0d1716ed;color:#dce6da;font-size:11px;line-height:1.5;pointer-events:none;box-sizing:border-box}
+.live-traffic-legend>strong{display:block;margin-bottom:8px;color:#aebfa7;font-size:10px;font-weight:500;letter-spacing:1.5px}
+.live-traffic-legend ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 13px;list-style:none;margin:0;padding:0}
+.live-traffic-legend li{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.live-traffic-legend i{display:block;flex:none;width:9px;height:9px;border:1px solid #ffffff38;border-radius:2px;background:var(--traffic-color);box-shadow:inset -2px -2px 0 #0003}
+.globe-viewport:has(.live-traffic-legend) [aria-label="三维故障图例"]{max-width:calc(100% - 232px)!important;box-sizing:border-box;font-size:10px!important;line-height:1.6!important}
+.notice.working{display:flex;align-items:center;gap:10px}
+.notice.working::before{content:'';display:block;flex:none;width:12px;height:12px;border:2px solid #c7e78930;border-top-color:#c7e789;border-radius:50%;animation:live-wait-turn 1s linear infinite}
+@keyframes live-wait-turn{to{transform:rotate(360deg)}}
+@media(max-width:600px){.live-traffic-legend{right:9px;bottom:9px;width:174px;padding:9px 10px;font-size:10px}.live-traffic-legend ul{gap:6px 9px}.globe-viewport:has(.live-traffic-legend) [aria-label="三维故障图例"]{left:9px!important;bottom:9px!important;max-width:calc(100% - 201px)!important;padding:6px 8px!important}}
+@media(prefers-reduced-motion:reduce){.notice.working::before{animation:none}}

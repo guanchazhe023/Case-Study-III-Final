@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>OrbitServe 调度与算子回放</title>
+    <link rel="stylesheet" href="replay.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/workspace">ORBIT<span>SERVE</span></a
+      ><span class="header-sep">/</span><span>调度与算子回放</span>
+      <nav aria-label="回放章节">
+        <a href="#scenePanel">执行现场</a><a href="#operatorPanel">算子与依赖</a
+        ><a href="#memoryPanel">KV 迁移</a><a href="#auditPanel">正确性证据</a>
+      </nav>
+      <span class="record-tag">实际执行记录</span>
+    </header>
+    <main>
+      <section class="heading">
+        <div>
+          <p class="eyebrow">NATIVE EXECUTION EXPLORER</p>
+          <h1>一次推理，逐步看清。</h1>
+          <p id="caseSubtitle" class="muted">读取真实原生调度与网络事件…</p>
+        </div>
+        <div class="case-picker">
+          <label for="caseSelect">验证场景</label
+          ><select id="caseSelect"></select
+          ><button id="reload" type="button">重新加载记录</button>
+        </div>
+      </section>
+      <div id="error" class="error" role="alert" hidden></div>
+      <div id="metrics" class="metrics"></div>
+      <section class="transport" aria-label="回放控制">
+        <div class="control-line">
+          <button id="play" class="primary" type="button">▶ 播放</button
+          ><button id="previous" type="button" aria-label="上一个关键事件">
+            ← 事件</button
+          ><button id="next" type="button" aria-label="下一个关键事件">
+            事件 →</button
+          ><label
+            >速度
+            <select id="speed">
+              <option value="0.02">0.02×</option>
+              <option value="0.1" selected>0.1×</option>
+              <option value="1">1×</option>
+              <option value="5">5×</option>
+            </select></label
+          ><output id="clock" aria-live="off">0.000 ms</output
+          ><label class="seek-label"
+            >定位 / ms
+            <input id="timeInput" type="number" min="0" step="0.001" /></label
+          ><span id="playState" class="muted">回放已保存的执行</span>
+        </div>
+        <input
+          id="time"
+          type="range"
+          min="0"
+          max="1"
+          step="0.000001"
+          value="0"
+          aria-label="当前仿真时间"
+        />
+        <div id="moments" class="moments"></div>
+      </section>
+      <section id="scenePanel" class="scene-grid">
+        <article class="panel topology-panel">
+          <div class="panel-title">
+            <h2>物理设备 此刻的传输</h2>
+            <span id="networkBadge" class="badge"></span>
+          </div>
+          <div class="legend">
+            <span><i class="dot compute"></i>算子执行</span
+            ><span><i class="dot network"></i>物理服务</span
+            ><span><i class="dot waiting"></i>通信 / 等待</span
+            ><span><i class="dot failed"></i>链路中断</span>
+          </div>
+          <svg
+            id="topology"
+            viewBox="0 0 1000 355"
+            role="img"
+            aria-label="实际 GPU、交换机、终端连接及当前传输"
+          ></svg>
+          <div id="deviceDetail" class="footnote">
+            点击 GPU 查看对应
+            rank；点击链路查看端口限制与实际服务记录。布局为设备连接示意，轨道几何来自物理数据。
+          </div>
+        </article>
+        <article class="panel now-panel">
+          <div class="panel-title">
+            <h2>正在发生什么</h2>
+            <span id="nowBadge" class="badge"></span>
+          </div>
+          <div id="nowSummary"></div>
+          <h3>请求与 token</h3>
+          <div id="requests"></div>
+          <h3>最近的关键事件</h3>
+          <div id="eventFeed" class="event-feed"></div>
+        </article>
+      </section>
+      <section id="operatorPanel" class="panel timeline-panel">
+        <div class="panel-title">
+          <div>
+            <h2>GPU 算子时间线</h2>
+            <p class="muted">
+              实际起止时间 点击条带展开依赖；滚轮缩放，拖动顶部时间滑块回放。
+            </p>
+          </div>
+          <div class="timeline-controls">
+            <select id="cellFilter" aria-label="选择 Cell"></select
+            ><select id="deviceFilter" aria-label="选择 GPU">
+              <option value="">全部 GPU</option></select
+            ><select id="kindFilter" aria-label="算子类型">
+              <option value="">计算 + 通信</option>
+              <option value="compute">仅计算</option>
+              <option value="comm">仅通信</option></select
+            ><button id="focusTime" type="button">放大当前</button
+            ><button id="allTime" type="button">完整时间</button>
+          </div>
+        </div>
+        <div class="timeline-wrap">
+          <canvas
+            id="timeline"
+            role="img"
+            aria-label="按 GPU rank 展示的原生算子和物理通信时间线"
+          ></canvas>
+          <div id="tooltip" class="tooltip" hidden></div>
+        </div>
+        <div class="timeline-footer">
+          <span id="windowInfo"></span
+          ><span>VECTOR GEMM ATTENTION KV_CACHE COMM</span
+          ><span>红色背景 = 已记录的链路中断</span>
+        </div>
+      </section>
+      <section class="detail-grid">
+        <article class="panel inspector">
+          <div class="panel-title">
+            <h2>算子与通信详情</h2>
+            <span id="selectedType" class="badge"></span>
+          </div>
+          <div class="search-row">
+            <input
+              id="search"
+              type="search"
+              placeholder="搜索 qkv、attention、pp_send、layer-0…"
+              aria-label="搜索原生算子"
+            /><select id="callSelect" aria-label="选择原生算子"></select>
+          </div>
+          <div id="callDetails"></div>
+          <h3>
+            局部依赖图 <span class="muted">记录中的直接前驱 → 当前 → 后继</span>
+          </h3>
+          <div id="dependencies" class="dependencies"></div>
+          <h3>通信阶段与逐跳服务</h3>
+          <div id="flowDetails"></div>
+        </article>
+        <article class="panel scheduler">
+          <div class="panel-title">
+            <h2>vLLM 批次调度</h2>
+            <span id="schedulerBadge" class="badge"></span>
+          </div>
+          <div id="steps" class="steps"></div>
+          <div id="stepDetail" class="step-detail"></div>
+          <p class="footnote">
+            批次输入、prefill/decode、KV allocate/hit 来自原生
+            Scheduler；回放不重新运行或改写调度。
+          </p>
+        </article>
+      </section>
+      <section id="memoryPanel" class="panel">
+        <div class="panel-title">
+          <div>
+            <h2>KV 迁移与显存账目</h2>
+            <p class="muted">
+              分片网络屏障 → 目标写入 → 提交；失败保留源缓存并释放目标保留。
+            </p>
+          </div>
+          <span id="migrationBadge" class="badge"></span>
+        </div>
+        <div id="migrations"></div>
+        <div id="memory" class="memory-grid"></div>
+      </section>
+      <section id="auditPanel" class="panel">
+        <div class="panel-title">
+          <div>
+            <h2>记录校验</h2>
+          </div>
+          <span id="auditBadge" class="badge"></span>
+        </div>
+        <div id="checks" class="checks"></div>
+        <details class="source">
+          <summary>记录来源</summary>
+          <div id="sourceDetails"></div>
+        </details>
+      </section>
+    </main>
+    <script type="module" src="replay.js"></script>
+  </body>
+</html>
