@@ -28,12 +28,18 @@ class DeviceRuntimeHost(_EventEngine):
             prune_terminal_checks=getattr(config, "compute_mode", None) == "fast_mode",
             indexed_fast_routes=getattr(config, "fast_orbital_route_frames", None) is not None,
         )
+        if getattr(config, "fast_formation_distances_km", None):
+            network.bind_formation_distances(config, topology)
         self.orbital_frames = getattr(config, "fast_orbital_route_frames", None)
         self.fast_mode = getattr(config, "compute_mode", None) == "fast_mode"
         if (device_frames := getattr(config, "fast_device_route_frames", None)) is not None:
             from astermind.engine.state.prepared_route_frames import PreparedRouteFrames
 
             network.prepared_route_frames = PreparedRouteFrames(device_frames, network)
+        elif (self.fast_mode and self.orbital_frames is not None and physical is not None
+              and routing_policy in ("min_hops", "min_propagation") and not physical.spec.faults):
+            from astermind.engine.state.demand_routes import DeviceIndex
+            network.fast_device_index = DeviceIndex(network)
         network.timeline_mode = timeline_mode
         spec = SimpleNamespace(
             network=network.spec,

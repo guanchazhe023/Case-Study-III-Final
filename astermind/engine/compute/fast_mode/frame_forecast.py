@@ -35,4 +35,6 @@ def forecast_routes(frames, at):
         resolve_pair=network.resolve_pair,
     )
     projection = TargetNetworkFrames(view)
+    projection._forecast = frames._forecast
+    projection._is_forecast = True
     return projection.routes(projection.frame_at(at))

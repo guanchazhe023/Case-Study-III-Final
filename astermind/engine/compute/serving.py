@@ -77,6 +77,8 @@ class ServingScheduler:
         self.steps = ClockLog()
         self.load_history = ClockLog()
         self.batch_executor = batch_executor
+        self._native_fast_plan = False
+        self._step_record = asdict
 
     @classmethod
     def create(cls, cell_id, loop, config, on_complete, *, on_output=None, on_failure=None,
@@ -92,13 +94,33 @@ class ServingScheduler:
                 # The scheduler reports one representative KV arena per replica.
                 hybrid_kv_capacity = sum(max(replica["shared_cache_arena_bytes_by_rank"])
                                          for replica in replicas)
-            return cls(cell_id, loop, backend, execution, on_complete,
+            scheduler = cls(cell_id, loop, backend, execution, on_complete,
                        max_model_len=config.max_model_len, on_output=on_output,
                        on_failure=on_failure,
                        history_store=history_store, storage_enabled=storage_enabled,
                        batch_executor=batch_executor, hybrid_kv_capacity=hybrid_kv_capacity,
                        compact_session_storage=storage_enabled and (
                            config.compute_mode == "fast_mode" or config.scheduler_adapter == "vllm_0_30"))
+            # Preserve the ordinary worker for grouped and hybrid KV.
+            # create_midlayer_runtime resolves Fast "auto" to native
+            # 0.30 on a private config copy. Check the actual worker,
+            # leaving all scheduler limits and chunking choices intact.
+            from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
+            control = getattr(backend, "_control_plane", None)
+            native_fast = (config.compute_mode == "fast_mode"
+                           and (config.scheduler_adapter == "vllm_0_30"
+                                or config.scheduler_adapter == "auto"
+                                and isinstance(control, VLLM030SchedulerProcess))
+                           and config.data_parallel_size == 1)
+            scheduler._native_fast_plan = native_fast and (
+                not storage_enabled or
+                backend.runtime_info.get("session_cache_layout") in ("mla", "paged_varlen"))
+            if scheduler._native_fast_plan:
+                from .fast_mode.records import step_record
+                scheduler._step_record = step_record
+                if hasattr(control, "enable_fast_steps"):
+                    control.enable_fast_steps()
+            return scheduler
         except BaseException:
             backend.close()
             raise
@@ -152,12 +174,19 @@ class ServingScheduler:
         self.loop.schedule(self.loop.now_s, DISPATCH, "batch:dispatch", self._dispatch,
                            owner_id=self.cell_id, metadata={"pool_name": self.backend.config.pool_name})
 
-    def _dispatch(self):
+    def _dispatch(self, *, continuing=False):
         self._dispatch_pending = False
-        if self._closed or self._inflight is not None or self._migration_pause is not None or not self.backend.has_work():
+        if self._closed or self._inflight is not None or self._migration_pause is not None:
+            return
+        # Native vLLM 0.30 plan_step itself checks has_work before schedule.
+        # Avoid a separate process round trip for every productive Fast step.
+        native_resume = continuing and self._native_fast_plan
+        if not native_resume and not self.backend.has_work():
             return
         step = self.backend.plan_step(self.loop.now_s)
         if step is None:
+            if native_resume and not self.backend.has_work():
+                return
             if not self.storage_enabled:
                 raise RuntimeError("native backend has work but made no causal progress")
             self._blocked = True
@@ -245,6 +274,10 @@ class ServingScheduler:
 
     def _apply_kv(self, step, *, releasing):
         if self.storage_enabled:
+            if self._native_fast_plan:
+                # _record_load reads the native snapshot before dispatch or
+                # output callbacks. No KV consumer runs between these calls.
+                return
             # Shared blocks and retained caches cannot be accounted by summing
             # per-request ALLOCATE/RELEASE; the native pool is authoritative.
             args = (True,) if self._fast_session_storage else ()
@@ -268,6 +301,21 @@ class ServingScheduler:
         if not 0 <= self._kv_bytes <= capacity:
             raise RuntimeError("KV event accounting exceeds the configured capacity")
 
+    def _can_pair(self, step):
+        pair = getattr(self, "_fast_pair", None)
+        return (pair is not None and not pair[1] and not self._dispatch_pending
+                and self._migration_pause is None and not self._closed
+                and not step.finished_request_ids
+                and all(self._progress[r.request_id]["generated_tokens"] > 0
+                        and r.phase == "decode" for r in step.schedule.requests))
+
+    def _seal_resume(self, end):
+        step = self._inflight[0]
+        if self._can_pair(step):
+            plane, _, counts = self._fast_pair
+            plane.submit_fenced_resume(step, end)
+            counts["overlapped_steps"] += 1
+
     def _complete_step(self, end):
         if self._pool_failure is not None:return
         if self._inflight is None:
@@ -275,14 +323,30 @@ class ServingScheduler:
         step, start = self._inflight
         if end != self.loop.now_s:
             raise RuntimeError("step completion at wrong time")
+        elapsed = end - start
         for scheduled in step.schedule.requests:
-            self._progress[scheduled.request_id][f"{scheduled.phase}_active_s"] += end - start
-        self.backend.complete_step(step, end)
-        self.steps.append({"start_time_s": start, "end_time_s": end,
-                           "step": asdict(step)})
+            self._progress[scheduled.request_id][f"{scheduled.phase}_active_s"] += elapsed
+        pair = getattr(self, "_fast_pair", None)
+        # Only a non-terminal decode with no first delivery, listener,
+        # migration or external callback can enter the synchronous resume.
+        # No simulated time elapses here. A newly arrived request already
+        # in the native waiting queue remains eligible for the next plan.
+        if self._can_pair(step):
+            pair[0].complete_for_resume(step, end)
+            pair[2]["paired_steps"] += 1
+        else:
+            self.backend.complete_step(step, end)
+        native_step = getattr(self.steps, "native_step", None)
+        if native_step is not None:
+            self.steps.count += 1
+            native_step(step)
+        else:
+            self.steps.append({"start_time_s": start, "end_time_s": end,
+                               "step": self._step_record(step)})
         self._apply_kv(step, releasing=True)
         self._inflight = None
         outputs = []
+        count_only = getattr(self, "_count_output_only", None)
         for request_id, count in step.generated_tokens.items():
             progress = self._progress[request_id]
             token_start = progress["generated_tokens"]
@@ -291,6 +355,12 @@ class ServingScheduler:
                 if progress["first_token_s"] is None:
                     progress["first_token_s"] = end
                 progress["last_token_s"] = end
+                if token_start and count_only is not None:
+                    # first_then_rest sends the tail at request completion.
+                    # Skip only the unused output record in summary mode.
+                    if count_only._attempt_current(request_id, 0):
+                        count_only.outputs.count += 1
+                    continue
                 outputs.append(CellTokenOutput(
                     self.cell_id, request_id, token_start, count, end,
                     request_id in step.finished_request_ids,
@@ -326,7 +396,10 @@ class ServingScheduler:
 
     def _continue_batch(self):
         if not self._closed and not self._dispatch_pending and len(self._requests) > len(self._completed) + len(self._failed):
-            self._dispatch()
+            if self._native_fast_plan:
+                self._dispatch(continuing=True)
+            else:
+                self._dispatch()
 
     def snapshot(self, *, compact_storage=False):
         pool = self.execution.deployment.worker_pools[self.backend.config.pool_name]
@@ -379,7 +452,21 @@ class ServingScheduler:
                     scheduler_runtime=runtime if isinstance(runtime, dict) else asdict(runtime))
 
     def _record_load(self):
-        self.load_history.append(self.snapshot(compact_storage=self._fast_session_storage))
+        peaks = getattr(self.load_history, "peak_bytes", None)
+        if peaks is None:
+            self.load_history.append(self.snapshot(compact_storage=self._fast_session_storage))
+            return
+        # Keep both native compact snapshots and all of their state changes.
+        # Only construction of the discarded full reporting row is skipped.
+        if self.storage_enabled and not self._closed:
+            args = (True,) if self._fast_session_storage else ()
+            storage = self.storage_rpc("storage_snapshot", *args)
+            if storage is not None:
+                self._waiting = set(storage["waiting_request_ids"])
+                self._kv_bytes = storage["referenced_bytes"]
+        self.load_history.count += 1
+        if self._kv_bytes > peaks[self.cell_id] or self.cell_id not in peaks:
+            peaks[self.cell_id] = self._kv_bytes
 
     def storage_rpc(self, name, *args):
         if not self.storage_enabled:

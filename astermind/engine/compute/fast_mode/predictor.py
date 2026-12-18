@@ -1,6 +1,7 @@
 """Online model-family Roofline formulas. This module has no ArchPrism dependency."""
 
 from collections import Counter
+from functools import lru_cache
 from dataclasses import dataclass
 from math import ceil, comb, expm1, log1p
 
@@ -171,6 +172,10 @@ class Predictor:
         if self.extra_layout is not None:
             self.linear_dtype = self.extra_layout.linear_weight_bytes
             self.routed_dtype = self.extra_layout.expert_weight_bytes
+
+        # Per deployment, never shared across models, hardware, or parallel
+        # configurations. Attention still uses each request's actual history.
+        self._ffn_price = lru_cache(maxsize=1024)(self._ffn)
 
     def _source_family_attention(self, n, rows, family):
         return mla_gqa.attention(family, self.model, self.tp, self.hardware, n, rows)
@@ -381,7 +386,7 @@ class Predictor:
                 ffn_key = (dense, routed_rows)
                 if ffn_key not in ffn:
                     if n or self.dp > 1:
-                        ffn[ffn_key] = self._ffn(n, routed_rows, dense, split=runtime_detail)
+                        ffn[ffn_key] = self._ffn_price(n, routed_rows, dense, split=runtime_detail)
                     else:
                         ffn[ffn_key] = (0., 0., 0.) if runtime_detail else 0.
                 ff = ffn[ffn_key]
@@ -406,9 +411,16 @@ class Predictor:
                 layers.append((attention, route, max(0., ffn - route - restore), restore))
             return tuple(layers), output
         stage_components = []
-        for counts in self.stage_kinds:
-            stage_components.append(tuple(max(sum(count * values[k][i] for k, count in counts.items())
-                                              for values in per_replica) for i in range(4)))
+        if len(per_replica) == 1:
+            # Keep the exact summation order (including Python float sum).
+            values = per_replica[0]
+            for counts in self.stage_kinds:
+                stage_components.append(tuple(sum(count * values[k][i] for k, count in counts.items())
+                                              for i in range(4)))
+        else:
+            for counts in self.stage_kinds:
+                stage_components.append(tuple(max(sum(count * values[k][i] for k, count in counts.items())
+                                                  for values in per_replica) for i in range(4)))
         times = [sum(row) for row in stage_components]
         times[-1] += output
         return BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows)

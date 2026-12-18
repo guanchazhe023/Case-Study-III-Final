@@ -5,11 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def prepare_physics(config, output_dir=None):
+def prepare_physics(config, output_dir=None, *, indexed_runtime: bool = False):
     """Read/precompute physical inputs and return them with their lifetime owner."""
-    from astermind.builder.physical.physical_dataset import load_dataset
+    from astermind.builder.physical.physical_dataset import SCHEMA, load_dataset
 
-    from astermind.builder.orbit import load_orbit_trace
     from astermind.builder.config.network import NetworkSpec
 
     lifetime = None
@@ -52,7 +51,13 @@ def prepare_physics(config, output_dir=None):
                 "transport_model": "runtime_comm",
             }
         )
-        trace = load_orbit_trace(root / "orbit_trace/trace_manifest.json")
+        trace = None
+        if not indexed_runtime or metadata["schema_version"] != SCHEMA:
+            from astermind.builder.orbit import load_orbit_trace
+
+            trace = load_orbit_trace(root / "orbit_trace/trace_manifest.json")
+        # The indexed runtime uses SnapshotSource. load_dataset still verifies
+        # the bundle's hashes, and SnapshotSource checks the shared trace ID.
         return (root, metadata, concrete, spec, trace), lifetime
     except BaseException:
         if lifetime is not None:
@@ -62,7 +67,9 @@ def prepare_physics(config, output_dir=None):
 
 def load_physics(config, output_dir=None):
     """Compatibility entry: return a live NetworkState and its lifetime owner."""
-    prepared, lifetime = prepare_physics(config, output_dir)
+    prepared, lifetime = prepare_physics(
+        config, output_dir, indexed_runtime=config.fast_orbital_route_frames is not None,
+    )
     if prepared is None:
         return None, None
     try:

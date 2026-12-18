@@ -18,22 +18,33 @@ class _EventEngine:
             self.end = limit if self.end is None else min(self.end, limit)
         self.heap, self.log = [], ClockLog()
         self.sequence, self.now = 0, Time()
+        self._integer_keys = False
+
+    def use_integer_keys(self):
+        """The same total order on the private heap, without float dispatch."""
+        if self.controller or self.now or self._integer_keys:
+            raise ValueError("integer event keys require a fresh offline host")
+        self.heap[:] = [(event[0].ticks, *event[1:]) for event in self.heap]
+        self._integer_keys = True
 
     def push(self, time, priority, kind, request_id=None, payload=None):
         time = time if isinstance(time, Time) else Time(time)
         if time < self.now:
             raise RuntimeError("event scheduled in the past")
         self.sequence += 1
-        heapq.heappush(self.heap, (time, priority, self.sequence, kind, request_id, payload))
+        heapq.heappush(self.heap, (time.ticks if self._integer_keys else time, priority, self.sequence, kind, request_id, payload))
 
     def run(self, *, stop_when=None):
+        integer = self._integer_keys
         while self.heap:
             # Drain callbacks at the last request's tick before ending the run.
-            if stop_when is not None and self.heap[0][0] > self.now and stop_when():
+            if stop_when is not None and self.heap[0][0] > (self.now.ticks if integer else self.now) and stop_when():
                 break
             if self.controller and hasattr(self.controller, 'poll'):
                 self.controller.poll(self)
             time, priority, sequence, kind, request_id, payload = heapq.heappop(self.heap)
+            if integer:
+                time = Time.from_ticks(time)
             if self.end is not None and time > self.end:
                 break
             self.now = time

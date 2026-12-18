@@ -150,6 +150,33 @@ def _encode_prepared(rows):
     return [(link, time, _encode_block(block)) for link, time, block, _ in rows]
 
 
+def _write_metadata(db, metadata, *, threshold=100_000):
+    """Use the existing metadata_parts reader for large physical timelines.
+
+    Keep small files unchanged. A day of acquisition records can exceed
+    SQLite's single-value limit before a link-state index can be built.
+    Chunk ordered events and complete per-link histories independently.
+    """
+    frames, events = metadata["link_frames"], metadata["events"]
+    if len(events) + sum(map(len, frames.values())) > threshold:
+        db.execute("CREATE TABLE metadata_parts(field TEXT, sequence INTEGER, value BLOB,"
+                   " PRIMARY KEY(field,sequence))")
+        fields = ("events", "link_frames")
+        for field in fields:
+            data = metadata[field]
+            rows = iter(data.items() if field == "link_frames" else data)
+            sequence = 0
+            while part := list(islice(rows, 128 if field == "link_frames" else 4096)):
+                values = dict(part) if field == "link_frames" else part
+                payload = json.dumps(values, allow_nan=False, separators=(",", ":")).encode()
+                db.execute("INSERT INTO metadata_parts VALUES (?,?,?)",
+                           (field, sequence, zlib.compress(payload, level=1)))
+                sequence += 1
+        metadata = {k: v for k, v in metadata.items() if k not in fields}
+        metadata["chunked_fields"] = fields
+    db.execute("INSERT INTO metadata VALUES (?)", (json.dumps(metadata, allow_nan=False),))
+
+
 def write_physical_state(network, path, *, workers=1, progress=None):
     """Calculate bounded batches once; serialize separately, then allocate."""
     if type(workers) is not int or workers < 1:
@@ -243,7 +270,7 @@ def write_physical_state(network, path, *, workers=1, progress=None):
             metadata.update(frames=network.frames, events=network.events,
                             link_frames=network.link_frames, allocation_checks=network.allocation_checks)
             with closing(sqlite3.connect(temporary)) as db, db:
-                db.execute('INSERT INTO metadata VALUES (?)', (json.dumps(metadata, allow_nan=False),))
+                _write_metadata(db, metadata)
             temporary.replace(path)
         except BaseException:
             network.physical_attributes = previous

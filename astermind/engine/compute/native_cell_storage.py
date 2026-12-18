@@ -12,6 +12,48 @@ from src.serving.schedule.schedule_step import BackendStep, ScheduleStep, Schedu
 from src.serving.kv_cache.kv_cache_events import KVCacheAction, KVCacheEvent
 
 
+# The native record's two derived fields depend only on hit and MTP
+# counters, all zero for a non-replayed single decode. All other rows
+# still go through the full, validating constructor. Each copy is fresh.
+_DECODE = vars(ScheduledRequest("template", "decode", 0, 1, raw_model_output_tokens=1))
+
+
+def _single_decode(request_id, computed):
+    if type(request_id) is not str or not request_id or type(computed) is not int or computed < 0:
+        return ScheduledRequest(request_id, "decode", 0, 1, computed_tokens=computed,
+                                raw_model_output_tokens=1)
+    row = object.__new__(ScheduledRequest)
+    data = _DECODE.copy()
+    data["request_id"] = request_id
+    data["computed_tokens"] = computed
+    object.__setattr__(row, "__dict__", data)
+    return row
+
+
+def _restore_step(state, schedule, rows):
+    """Restore the two already validated dataclasses and ordinary decode rows."""
+    schedule["requests"] = tuple(
+        _single_decode(*r) if type(r) is tuple else r for r in rows)
+    plan = object.__new__(ScheduleStep)
+    object.__setattr__(plan, "__dict__", schedule)
+    state["schedule"] = plan
+    result = object.__new__(BackendStep)
+    object.__setattr__(result, "__dict__", state)
+    return result
+
+
+class _WireStep:
+    """Private vLLM IPC encoding. No IDs, tokens or KV events are inferred."""
+    def __init__(self, step, rows):
+        self.step, self.rows = step, rows
+
+    def __reduce__(self):
+        state = vars(self.step).copy()
+        plan = vars(state.pop("schedule")).copy()
+        del plan["requests"]
+        return _restore_step, (state, plan, self.rows)
+
+
 class StorageControlPlane(LatestControlPlane):
     def __init__(self, config, requested, options):
         self._bind(construct_scheduler(config, requested, options), config, requested)
@@ -73,6 +115,9 @@ class StorageControlPlane(LatestControlPlane):
         self.ready_hashes = {}
         self.exports, self.imports = {}, {}
         self.records = []
+        self._published = {}
+        self._append_only = None
+        self._parked = None
         self.version = 0
 
     def close(self):
@@ -109,17 +154,30 @@ class StorageControlPlane(LatestControlPlane):
                 f"{identity['context_id']}:output:{i}" for i in range(len(request.output_token_ids)))
             full = history_block_hashes({**identity, "token_keys": keys}, hash_block_size)
             return full[len(request.block_hashes):]
+        if getattr(self, "_fast_steps_enabled", False):
+            from .fast_mode.prefix import incremental_hasher
+            hasher = incremental_hasher(history, spec, hash_block_size)
+        elif (getattr(self, "_fast_grouped_transport", False)
+              and not self.runtime_info.get("incremental_session_hash")):
+            # Grouped backends can hash at a smaller granularity than the
+            # configured pool. Use the same native span as the full chain.
+            from .fast_mode.prefix import incremental_hasher
+            hasher = incremental_hasher(history, spec, hash_block_size)
         request = Request(spec.request_id, [0] * spec.input_tokens,
                           SamplingParams(max_tokens=spec.output_tokens, ignore_eos=True), None,
                           arrival_time=spec.arrival_time_s,
                           block_hasher=hasher if self.requested.enable_prefix_caching else None,
                           session_id=None if history is None else history["session_id"])
         self.scheduler.add_request(request)
+        self._parked = None
         self.specs[spec.request_id] = spec
         self.highwater[spec.request_id] = 0
         self.version += 1
 
     def _record(self, rid, state, **extra):
+        # ServingScheduler consumes admission failures from the records.
+        if getattr(self, "_omit_record_history", False) and state != "capacity_unsatisfiable":
+            return
         request = self.scheduler.requests.get(rid)
         self.records.append({"request_id": rid, "state": state,
                              "known_context_tokens": None if request is None else request.num_tokens,
@@ -127,22 +185,74 @@ class StorageControlPlane(LatestControlPlane):
                              "watermark_blocks": self.scheduler.kv_cache_manager.watermark_blocks,
                              **extra})
 
+    def _native_block_lists(self):
+        # The pinned synchronous full-attention manager holds a live
+        # reference to every block until preemption, abort or free.
+        # Sliding windows, hybrid/grouped caches and other adapters do
+        # not have this append-only property.
+        if self._append_only is None:
+            self._append_only = False
+            if type(self) is StorageControlPlane and getattr(self, "_fast_steps_enabled", False):
+                from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
+                managers = self.scheduler.kv_cache_manager.coordinator.single_type_managers
+                if len(managers) == 1 and type(managers[0]) is FullAttentionManager:
+                    self._append_only = managers[0].req_to_blocks
+        return self._append_only
+
     def plan_step(self, now):
         if self.pending is not None:
             raise RuntimeError("one in-flight batch only")
         if not self.has_work():
             return None
-        before = {rid: (r.num_computed_tokens, r.status.name, self.blocks(rid), r.num_tokens)
-                  for rid, r in self.scheduler.requests.items()}
+        live = self._native_block_lists()
+        # Only the pre-schedule count is used. The allocator may extend
+        # its list in place during schedule(), so snapshot the integer.
+        # A synchronous full-attention worker can have a long queue of
+        # requests which hold no pages. Preserve their original admission
+        # records until the native Scheduler selects them. Only running
+        # requests can be preempted. On a preemption take the old-order
+        # path, so the evicted IDs and RELEASE events keep their order.
+        parked = self._parked
+        requests = self.scheduler.requests
+        if parked is not None:
+            running = self.scheduler.running
+            if len(parked) + len(running) != len(requests):
+                parked = self._parked = None
+        if parked is None:
+            before = {rid: (r.num_computed_tokens, r.status.name,
+                            len(self.blocks(rid)) if live is False else len(live.get(rid, ())), r.num_tokens)
+                      for rid, r in requests.items()}
+            if (live is not False and getattr(self, "_omit_record_history", False)
+                    and len(requests) > len(self.scheduler.running) + 16):
+                pending = {rid: row for rid, row in before.items() if row[1] != "RUNNING"}
+                if (len(pending) + len(self.scheduler.running) == len(requests)
+                        and all(not row[0] and not row[2] and row[1] in ("WAITING", "PREEMPTED")
+                                for row in pending.values())):
+                    self._parked = pending
+        else:
+            before = {r.request_id: (r.num_computed_tokens, r.status.name,
+                                     len(live.get(r.request_id, ())), r.num_tokens) for r in running}
         native = self.scheduler.schedule()
+        candidates = before.items()
+        if self._parked is not None:
+            for rid in native.num_scheduled_tokens:
+                saved = self._parked.pop(rid, None)
+                if saved is not None:
+                    before[rid] = saved
+            if native.preempted_req_ids:
+                candidates = ((rid, before[rid]) for rid in requests if rid in before)
+                self._parked = None
+            elif not self._parked or len(self._parked) + len(self.scheduler.running) != len(requests):
+                self._parked = None
         events, preempted = [], []
-        for rid, (computed, status, blocks, _) in before.items():
+        for rid, (computed, status, previous_count, _) in candidates:
             r = self.scheduler.requests[rid]
             if status != "PREEMPTED" and r.status.name == "PREEMPTED":
                 preempted.append(rid)
                 self._record(rid, "preempted_recompute", time_s=now)
-                if blocks:
-                    events.append(self.kv_event(rid, KVCacheAction.RELEASE, 0, len(blocks)))
+                self._published.pop(rid, None)
+                if previous_count:
+                    events.append(self.kv_event(rid, KVCacheAction.RELEASE, 0, previous_count))
         if not native.num_scheduled_tokens:
             self.version += 1
             for rid, r in self.scheduler.requests.items():
@@ -155,8 +265,11 @@ class StorageControlPlane(LatestControlPlane):
                              admission_capacity_blocks=admission_limit)
             return None
         scheduled, generated, finished, token_ids = [], {}, [], []
+        fast_rows = getattr(self, "_fast_steps_enabled", False)
+        wire_rows = [] if fast_rows else None
+        omit_records = getattr(self, "_omit_record_history", False)
         for rid, count in native.num_scheduled_tokens.items():
-            old_computed, status, old_blocks, generation_boundary = before[rid]
+            old_computed, status, previous_count, generation_boundary = before[rid]
             r = self.scheduler.requests[rid]
             computed = r.num_computed_tokens - count
             token_ids.extend(r.all_token_ids[computed:computed + count])
@@ -166,14 +279,26 @@ class StorageControlPlane(LatestControlPlane):
             recomputed = max(0, min(r.num_computed_tokens, self.highwater[rid]) - computed)
             input_count = min(count, max(0, self.specs[rid].input_tokens - computed)) if phase == "prefill" else 0
             trace_hit = max(self.specs[rid].prefix_hit_tokens, adopted)
-            scheduled.append(ScheduledRequest(rid, phase, input_count, count - input_count,
-                             computed_tokens=computed, recomputed_tokens=recomputed,
-                             resumed_from_preemption=status == "PREEMPTED",
-                             trace_prefix_hit_tokens=trace_hit, scheduler_prefix_hit_tokens=adopted,
-                             raw_model_output_tokens=emit))
+            if (fast_rows and phase == "decode" and type(count) is int and count == emit == 1
+                    and not (recomputed or adopted or trace_hit) and status == "RUNNING"):
+                scheduled.append(_single_decode(rid, computed))
+                wire_rows.append((rid, computed))
+            else:
+                scheduled.append(ScheduledRequest(rid, phase, input_count, count - input_count,
+                                 computed_tokens=computed, recomputed_tokens=recomputed,
+                                 resumed_from_preemption=status == "PREEMPTED",
+                                 trace_prefix_hit_tokens=trace_hit, scheduler_prefix_hit_tokens=adopted,
+                                 raw_model_output_tokens=emit))
+                if fast_rows:
+                    wire_rows.append(scheduled[-1])
             generated[rid] = emit
-            new_blocks = self.blocks(rid)
-            old_count = len(old_blocks) + adopted // self.config.kv_block_size_tokens
+            if live is False:
+                new_blocks = self.blocks(rid)
+            elif omit_records:
+                new_blocks = live.get(rid, ())
+            else:
+                new_blocks = [b.block_id for b in live.get(rid, ())]
+            old_count = previous_count + adopted // self.config.kv_block_size_tokens
             if len(new_blocks) > old_count:
                 events.append(self.kv_event(rid, KVCacheAction.ALLOCATE, old_count, len(new_blocks)))
             if adopted:
@@ -183,20 +308,24 @@ class StorageControlPlane(LatestControlPlane):
                 events.append(KVCacheEvent(rid, KVCacheAction.MISS, "hbm", computed,
                                            computed + input_count, input_count * self.config.kv_bytes_per_token))
             self.highwater[rid] = max(self.highwater[rid], r.num_computed_tokens)
-            self._record(rid, "scheduled", time_s=now, effective_prefix_hit_tokens=adopted,
-                         requested_new_blocks=max(0, len(new_blocks) - old_count),
-                         referenced_block_ids=list(new_blocks))
+            if not omit_records:
+                self._record(rid, "scheduled", time_s=now, effective_prefix_hit_tokens=adopted,
+                             requested_new_blocks=max(0, len(new_blocks) - old_count),
+                             referenced_block_ids=new_blocks if live is not False else list(new_blocks))
             if len(r.output_token_ids) + emit == self.specs[rid].output_tokens:
                 finished.append(rid)
                 if new_blocks:
                     events.append(self.kv_event(rid, KVCacheAction.RELEASE, 0, len(new_blocks)))
-        for rid in set(before) - set(native.num_scheduled_tokens):
-            request = self.scheduler.requests[rid]
-            state = "waiting" if request.status.name != "RUNNING" else "running_not_scheduled"
-            self._record(rid, state, time_s=now)
+        if not omit_records:
+            for rid in set(before) - set(native.num_scheduled_tokens):
+                request = self.scheduler.requests[rid]
+                state = "waiting" if request.status.name != "RUNNING" else "running_not_scheduled"
+                self._record(rid, state, time_s=now)
         step = BackendStep(ScheduleStep(f"{self.config.pool_name}:{self.index}", self.config.pool_name,
                             tuple(scheduled), tuple(finished), tuple(preempted), self.attention_layout), tuple(events), generated,
                            embedding_token_ids=tuple(token_ids), embedding_token_source="vllm_length_only_simulation")
+        if fast_rows:
+            self._wire_step = _WireStep(step, wire_rows)
         self.pending = (step, native)
         self.index += 1
         self.version += 1
@@ -204,13 +333,32 @@ class StorageControlPlane(LatestControlPlane):
 
     def complete_step(self, step, now, **flags):
         # Publication is fenced by actual simulated completion, before native free.
+        live = self._native_block_lists()
         for rid in step.generated_tokens:
             r = self.scheduler.requests[rid]
-            for i, block_id in enumerate(self.blocks(rid)):
-                if (i + 1) * self.config.kv_block_size_tokens <= r.num_computed_tokens:
+            full = r.num_computed_tokens // self.config.kv_block_size_tokens
+            if live is False:
+                for block_id in self.blocks(rid)[:full]:
                     block = self.pool.blocks[block_id]
                     if block.block_hash is not None:
                         self.ready_hashes[block_id] = block.block_hash
+                continue
+            blocks = live.get(rid, ())
+            start = self._published.get(rid, 0)
+            stop = min(full, len(blocks))
+            if start > stop:
+                start = 0
+            # A missing digest must be retried on the next completion.
+            cursor = start
+            for i in range(start, stop):
+                block = blocks[i]
+                if block.block_hash is not None:
+                    self.ready_hashes[block.block_id] = block.block_hash
+                    if i == cursor:
+                        cursor += 1
+            self._published[rid] = cursor
+        for rid in step.finished_request_ids:
+            self._published.pop(rid, None)
         result = super().complete_step(step, now, **flags)
         self.version += 1
         return result
@@ -241,8 +389,9 @@ class StorageControlPlane(LatestControlPlane):
             return {"referenced_bytes": referenced * self.config.kv_block_size_tokens
                     * self.config.kv_bytes_per_token,
                     "free_or_reclaimable_blocks": free,
-                    "waiting_request_ids": [rid for rid, request in self.scheduler.requests.items()
-                                            if request.status.name != "RUNNING"]}
+                    "waiting_request_ids": (list(self._parked) if self._parked is not None else
+                                            [rid for rid, request in self.scheduler.requests.items()
+                                             if request.status.name != "RUNNING"])}
         blocks = [b for b in self.pool.blocks if not b.is_null]
         referenced = sum(b.ref_cnt > 0 for b in blocks)
         cached = sum(b.block_hash is not None and self.ready_hashes.get(b.block_id) == b.block_hash for b in blocks)
@@ -264,6 +413,8 @@ class StorageControlPlane(LatestControlPlane):
         if self.pending is not None:
             raise RuntimeError("cannot abort while a batch is executing")
         self.scheduler.finish_requests(request_id, RequestStatus.FINISHED_ABORTED)
+        self._parked = None
+        self._published.pop(request_id, None)
         self.version += 1
 
     def export_prefix(self, transfer_id, history, mode="copy"):

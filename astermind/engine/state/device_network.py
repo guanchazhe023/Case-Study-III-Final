@@ -369,12 +369,37 @@ class DeviceNetworkState(NetworkState):
             self.physical.sample_time(time_s) if self.physical is not None else time_s
         )
 
+    def bind_formation_distances(self, config, topology):
+        """Declare device-side rank link lengths. Never patch the orbital reader."""
+        from types import MappingProxyType
+        owners = {}
+        for cell in config.cells:
+            for p in cell.placements:
+                satellite = topology.devices[p.device].satellite
+                owners.setdefault(satellite, set()).add(cell.id)
+        distances = {}
+        bound = set(self._bindings.values())
+        for link, km in config.fast_formation_distances_km.items():
+            edge = self.physical.edge_by_id[link]
+            a, b = edge["endpoint_a"], edge["endpoint_b"]
+            if (link not in bound or edge["kind"] != "cell_isl" or a == b
+                    or a in config.ground_owners or b in config.ground_owners
+                    or len(owners.get(a, ())) != 1 or owners[a] != owners.get(b)):
+                raise ValueError(f"formation distance requires a private intra-Cell ISL: {link}")
+            distances[link] = km
+        self._formation_distances_km = MappingProxyType(distances)
+
     def distance(self, edge, time_s):
         data = self.metadata(edge)
         if data.get("physical_link_id"):
-            return self.physical.distance(
-                self.physical.edge_by_id[data["physical_link_id"]], time_s
-            )
+            link = data["physical_link_id"]
+            measured = self.physical.distance(self.physical.edge_by_id[link], time_s)
+            fixed = getattr(self, "_formation_distances_km", {}).get(link)
+            # Only absorb roundoff (10 micrometres). A real length change
+            # restores measured pricing; link state and bandwidth are always live.
+            if fixed is not None and abs(fixed - measured) <= 1e-8:
+                return fixed
+            return measured
         return data["latency_s"] * C_KM_PER_S
 
     def directional_attributes(self, edge, source, target, time_s):

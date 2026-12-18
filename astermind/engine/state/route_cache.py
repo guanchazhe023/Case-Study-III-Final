@@ -71,6 +71,13 @@ class PathRouteCache:
                 raise ValueError("Prepared route frame misses a live topology boundary")
             self._install(marker, time_s, deadline, period, adjacency, edges, states, directions, started)
             return
+        index = getattr(net, "fast_device_index", None)
+        if (index is not None and index.marker == marker and not net.active_faults
+                and not net.disabled_device_links and not net.failed_device_links):
+            rows = index.at(time_s, deadline)
+            self._install(marker, time_s, deadline, period, rows.adjacency, rows,
+                          rows.states, rows.directions, started)
+            return
         adjacency, edges, states, directions = {}, {}, {}, {}
         allows = getattr(net, 'allows_hop', lambda a, b: True)
         for edge in net.edges:
@@ -100,7 +107,10 @@ class PathRouteCache:
     def _install(self, marker, time_s, deadline, period, adjacency, edges, states, directions, started):
         rewind = self.start is not None and time_s < self.start
         periodic = self.period is not None and period != self.period
-        changed = edges != self.edges
+        # A lazy snapshot must not be enumerated to detect an unrelated
+        # change. Wake negative entries conservatively, check positive hops.
+        changed = (hasattr(edges, "outgoing") or hasattr(self.edges, "outgoing")
+                   or edges != self.edges)
         for key, route in tuple(self.entries.items()):
             # Periodic geometry refresh may choose a new optimum. Between
             # samples, only affected paths are removed; restored links wake

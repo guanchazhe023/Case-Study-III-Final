@@ -43,6 +43,9 @@ def admit_request(self, request):
         return
     self._update_request(request.id, "cell_selected", status="input", cell=cell_config.id)
     self._record_request("request_arrival", request.id)
+    fence = getattr(self, "_admission_fence", None)
+    if fence is not None:
+        fence.select(cell_config.id)
     if request.session_id is not None and not per_turn:
         self._session_cells[request.session_id] = cell_config.id
     self.decisions.append(
@@ -57,7 +60,10 @@ def admit_request(self, request):
     attempt = 0
     internal_id = request.id
     required = tuple(m for m in self.config.migrations if m.before_request == request.id)
-    parent = self.config.predecessor(request)
+    # The user may explicitly choose trace-local history. Bind at upload
+    # completion, when the chosen Cell actually sees the input. Other
+    # configurations retain the declared causal gate and failure handling.
+    parent = None if getattr(self.config, "fast_cell_local_history", False) else self.config.predecessor(request)
     readiness = {"input": False, "kv": not required, "admitted": False,
                  "parent": parent is None or 'compute_complete_ns' in self.state[parent]}
     pending_kv = {m.id for m in required}
@@ -97,6 +103,8 @@ def admit_request(self, request):
             session_id=session, context_id=request.context_id, parent_context_id=context_parent)
         try:
             cell.submit_ready_request(cell_request)
+            if fence is not None:
+                fence.admit(cell_config.id)
         except (ValueError,RuntimeError) as error:
             self._request_failed(request.id,attempt,'cell_admission_failed',
                 dict(cell_id=cell_config.id,error_type=type(error).__name__,reason=str(error)))

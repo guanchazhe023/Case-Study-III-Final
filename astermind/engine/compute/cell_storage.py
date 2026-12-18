@@ -30,7 +30,12 @@ class SessionHistoryStore:
         previous = () if parent is None else self.contexts[(request.session_id, parent)]
         if request.input_tokens < len(previous):
             raise ValueError("linear continuation cannot truncate its parent history")
-        keys = previous + tuple(f"{key[1]}:input:{i}" for i in range(len(previous), request.input_tokens))
+        if getattr(self, "compact_history", False):
+            from .fast_mode.symbolic import TokenRuns
+            runs = previous if parent is not None else TokenRuns()
+            keys = runs.extend(key[1], "input", len(runs), request.input_tokens - len(runs))
+        else:
+            keys = previous + tuple(f"{key[1]}:input:{i}" for i in range(len(previous), request.input_tokens))
         self.pending[key] = keys
         return {"session_id": key[0], "context_id": key[1], "token_keys": keys,
                 "declared_prefix_hit_tokens": request.prefix_hit_tokens}
@@ -40,7 +45,10 @@ class SessionHistoryStore:
             return
         key = (request.session_id, request.context_id or request.request_id)
         keys = self.pending.pop(key)
-        self.contexts[key] = keys + tuple(f"{key[1]}:output:{i}" for i in range(generated))
+        if getattr(self, "compact_history", False):
+            self.contexts[key] = keys.extend(key[1], "output", 0, generated)
+        else:
+            self.contexts[key] = keys + tuple(f"{key[1]}:output:{i}" for i in range(generated))
         self.tips[key[0]] = key[1]
 
     def abort(self, request):

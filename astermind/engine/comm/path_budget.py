@@ -21,8 +21,20 @@ def _capacity_contract(attrs, default_basis):
     return basis, tuple(sorted(applied))
 
 
+class _ExpandingCapacities(dict):
+    """Weakly tracked while its owner still needs newly visited links."""
+
+
 def resource_capacities(routes, policy):
     """Read physical supply once, in application-work accounting units B/ns."""
+    base = getattr(routes, "_base_capacities", None)
+    if base is not None:
+        key_policy = policy.model_dump_json()
+        if base and base[0][0] == key_policy:
+            capacities = _ExpandingCapacities(base[0][1])
+            capacities.policy = policy
+            routes._capacity_views[id(capacities)] = capacities
+            return capacities
     capacities = {}
     pool_contracts = {}
     for edge in routes.edges.values():
@@ -50,6 +62,12 @@ def resource_capacities(routes, policy):
             if key in capacities and capacities[key] != value:
                 raise ValueError('inconsistent pool capacity')
             capacities[key] = value
+    if base is not None:
+        base[:] = [(key_policy, capacities)]
+    if getattr(routes.frame, "expand", None) is not None:
+        capacities = _ExpandingCapacities(capacities)
+        capacities.policy = policy
+        routes._capacity_views[id(capacities)] = capacities
     return capacities
 
 

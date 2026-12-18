@@ -78,6 +78,25 @@ class PhysicalDatasetTests(unittest.TestCase):
             physical, _ = load_physics(config)
         self.assertEqual(physical.dataset_root, str(self.dataset))
 
+    def test_indexed_fast_runtime_does_not_decode_raw_orbit_records(self):
+        config = self.config(
+            compute_mode="fast_mode",
+            communication={"intra_mode": "surrogate", "default_hardware_id": "nvidia_a800"},
+            fast_orbital_route_frames="prepared",
+        )
+        with (
+            patch("astermind.builder.orbit.load_orbit_trace", side_effect=AssertionError(
+                "indexed Fast runtime decoded the raw orbit trace"
+            )),
+            patch("astermind.engine.setup.physical_runtime.create_physical_runtime", autospec=True)
+            as construct,
+        ):
+            physical, lifetime = load_physics(config)
+        self.assertIsNone(lifetime)
+        self.assertIs(physical, construct.return_value)
+        self.assertEqual(construct.call_args.args[1], self.dataset)
+        self.assertIsNone(construct.call_args.args[-1])
+
     def test_loaded_timeline_matches_live_at_non_sample_times_and_forks_are_isolated(
         self,
     ):

@@ -1,9 +1,11 @@
 """Bind eligible Fast communication paths before pricing the current batch."""
 
 from collections import Counter
+from copy import deepcopy
 from itertools import permutations
 from time import perf_counter
 
+from astermind.builder.config.communication import DEFAULT_ALGORITHMS
 from astermind.engine.clock import Time
 from astermind.engine.comm import registered_profiles as profiles
 from astermind.engine.comm._vendor.inter_mean.mean import mean_frame_budget
@@ -12,6 +14,7 @@ from astermind.engine.comm.intra_hierarchy import classify_participants
 from astermind.engine.comm.path_budget import _capacity_contract, path_budget
 from astermind.engine.comm.planner import plan_communication
 from .quote import BatchCommunication
+from .frame_quote import FrameQuoteMemo
 
 
 class UnsupportedFormation(ValueError):
@@ -101,28 +104,49 @@ class InterLane:
 
 
 class BoundCommunicationPlan:
-    """Reuse geometry and coefficients; one call prices only the current batch."""
+    """Bind lane costs to one frame and price the current batch by exact payload."""
 
     def __init__(self, pricing, *, direct_factory=None):
         self.pricing = pricing
         self.direct_factory = direct_factory
         self.runtime = pricing.runtime
         self.policy = self.runtime.policy.model_dump_json()
+        # Pydantic freezes assignment, but dictionaries remain mutable.
+        # Keep an independent snapshot, including nested cell policies.
+        self._policy_fields = deepcopy(vars(self.runtime.policy))
+        self._hierarchy = self.runtime.policy.intra_hierarchy
         self.templates = getattr(self.runtime, 'fast_lane_templates', {})
         self.stats = Counter()
         self.local = {}
         self.inter = {}
         self.pairs = {}
         self.programs = {}
+        self.send_prices = {}
         self.groups = {}
         self.local_classes = {}
         self.routes = None
         self.capacities = None
         self.prepare_ms = 0.
+        self._shape_prices = {}
+        self._binding = None
+        self._partial = FrameQuoteMemo()
+        self._requires_quote = set()
+        self._cacheable = False
+
+    def _isolated(self):
+        # The regular fixed-topology host uses RuntimeCommunication with
+        # shared_bandwidth=False. Active work is checked separately.
+        return (getattr(self.runtime, "static_timing", False)
+                or getattr(self.runtime, "shared_bandwidth", True) is False)
+
+    def resources_available(self):
+        # StaticCommunication schedules independent completions. Pending
+        # deliveries have no bandwidth reservations and cannot affect a quote.
+        return not self.runtime.active and (not self.runtime.tasks or
+                                            getattr(self.runtime, "static_timing", False))
 
     def _template(self, key, create):
-        # Scope immutable formulas to the simulation. Do not retain prior
-        # batch durations or routes, and bound independent timing profiles.
+        # Share immutable formulas. Route discovery still runs on each frame.
         key = self.policy, key
         template = self.templates.get(key)
         if template is None:
@@ -157,10 +181,20 @@ class BoundCommunicationPlan:
         if policy != expected or policy.runtime_protocol != 'inter_reference':
             raise UnsupportedFormation('communication policy requires the general estimator')
         cell_policy = policy.cell_policies.get(self.pricing.cell_id)
-        if cell_policy and cell_policy.algorithms.get('inter_satellite'):
+        # A UI preset may spell out the built-in algorithms. Explicit defaults
+        # resolve to the same operations; preserve custom algorithm fallback.
+        inter = cell_policy.algorithms.get("inter_satellite", {}) if cell_policy else {}
+        self.explicit_defaults = bool(inter)
+        if inter and (not getattr(runtime, "static_timing", False)
+                      or self.pricing.program.dp != 1 or any(self.pricing.program.experts)
+                      or cell_policy.intra_mode not in (None, "surrogate")
+                      or any(DEFAULT_ALGORITHMS.get(op) != alg for op, alg in inter.items())):
             raise UnsupportedFormation('custom inter-satellite algorithms require the general estimator')
         self.default_card = ((cell_policy.hardware_id if cell_policy else None)
                              or policy.default_hardware_id)
+        if inter and (self.default_card != "nvidia_h200" or
+                      any(card != self.default_card for card in policy.gpu_hardware.values())):
+            raise UnsupportedFormation("explicit defaults require a homogeneous H200 deployment")
         self.static_direct_network = fixed_network or getattr(quote.routes, 'frame_bound_paths', False)
         self.routes = quote.routes
         # Runtime replaces the entire mapping when it replaces the Frame.
@@ -175,8 +209,12 @@ class BoundCommunicationPlan:
         self.inter.clear()
         self.pairs.clear()
         self.programs.clear()
+        self.send_prices.clear()
         self.groups.clear()
         self.local_classes.clear()
+        # Bound operators are pure functions of payload for this admitted
+        # frame. Invalidate on every rebind, including a failed rebind.
+        self._lane_ticks = {}
 
     def lanes(self, quote, source, target):
         pair = source, target
@@ -234,7 +272,12 @@ class BoundCommunicationPlan:
         size = len(ranks)
         if op == 'send_recv' and size == 2:
             lane, cross = self.lanes(quote, *ranks)
-            program = lambda n, frames: lane.ticks(n, frames if cross else True)
+            # Equal InterLane signatures have the same physical parameters.
+            # Count every transfer, but evaluate each payload only once in
+            # this batch, including equivalent rank pairs on a PP boundary.
+            if (lane, cross) not in self.send_prices:
+                self.send_prices[lane, cross] = lambda n, frames: lane.ticks(n, frames if cross else True)
+            program = self.send_prices[lane, cross]
         elif op in ('broadcast', 'all_reduce', 'all_gather', 'reduce_scatterv') and size in (2, 4, 8):
             lane = self._local_group(quote, ranks)
             descriptor = op, size, lane
@@ -255,14 +298,22 @@ class BoundCommunicationPlan:
                     self.local_classes[descriptor] = self.programs[key] = program
                     return program
                 if registered_ring:
-                    raise UnsupportedFormation('collective uses payload-dependent planning')
+                    # For widths absent from the pinned H200 whole-collective
+                    # selector, Comm uses a ring of explicit equal P2P waves
+                    # for every evenly partitioned payload. Verify that plan
+                    # before binding. Never extrapolate a two-GPU prediction.
+                    from src.kernel.launch_config.nvidia_h200.collective_rules import COLLECTIVE_RULES
+                    if (not getattr(self.runtime, "static_timing", False)
+                            or lane.cards[0] != 'nvidia_h200' or size in COLLECTIVE_RULES.participant_counts
+                            or plan.estimate.mode != 'explicit_layered' or not plan.local_runtime):
+                        raise UnsupportedFormation('collective uses payload-dependent planning')
                 divisor = size if op in ('all_reduce', 'reduce_scatterv') else 1
                 expected = {'broadcast': 1, 'all_reduce': 2 * (size - 1),
                             'all_gather': size - 1, 'reduce_scatterv': size - 1}[op]
                 if (not plan.local_runtime or len(plan.waves) != expected
                         or plan.selection['scope'] != 'single_su'
                         or plan.selection['algorithm'] != ('direct' if op == 'broadcast' else 'ring')
-                        or any(not wave or any(amount != size // divisor for _, amount in wave) for wave in plan.waves)):
+                        or any(not wave or any(amount != probe_bytes // divisor for _, amount in wave) for wave in plan.waves)):
                     raise UnsupportedFormation('unrecognized local collective waves')
 
                 def uniform(n, frames):
@@ -278,6 +329,9 @@ class BoundCommunicationPlan:
         return program
 
     def prepare(self):
+        self._partial = FrameQuoteMemo()
+        self._requires_quote = set()
+        self._cacheable = False
         stamp = perf_counter()
         quote = BatchCommunication(self.runtime)
         self._initialize(quote)
@@ -286,12 +340,19 @@ class BoundCommunicationPlan:
             try:
                 return transfer, self._operation(quote, transfer)
             except (UnsupportedFormation, NoRouteError):
+                if self.explicit_defaults:
+                    raise UnsupportedFormation("explicit defaults need a fully bound formation")
                 return transfer, None
 
         self.inputs = tuple(map(bind, self.pricing.program.input_transfers))
         self.stages = tuple(tuple((bind(t), count) for t, count in stage) for stage in self.pricing.stages)
         self.boundaries = tuple(tuple(tuple(map(bind, phase)) for phase in boundary)
                                 for boundary in self.pricing.program.boundaries)
+        # A PP wave is timed by its slowest rank. Different rank pairs
+        # may share one physical cost function. Discard duplicate terms
+        # only within this max, keeping every phase and payload rule.
+        self.maxima = tuple(tuple(self._distinct_terms(phase) for phase in boundary)
+                            for boundary in self.boundaries)
         self.direct = None
         policy = self.runtime.policy
         if (self.direct_factory is not None and self.static_direct_network and self.default_card == 'nvidia_h200'
@@ -301,15 +362,76 @@ class BoundCommunicationPlan:
                 self.direct = self.direct_factory(self, quote)
             except (UnsupportedFormation, NoRouteError):
                 self.stats['direct_fallback'] += 1
+        # Never cache a price produced by a generic estimator or a partial
+        # binding. RankProgram and placement belong to this executor. Every
+        # directed edge is rebound before comparing actual cost functions,
+        # including each EP peer. Equal deadlines or satellite IDs alone
+        # are insufficient. Retain objects rather than recyclable id()s.
+        self._cacheable = (
+            self._isolated()
+            and (not any(self.pricing.program.experts) or self.direct is not None)
+            and all(f is not None for _, f in self.inputs)
+            and all(f is not None for stage in self.stages for (_, f), _ in stage)
+            and all(f is not None for b in self.boundaries for wave in b for _, f in wave)
+        )
+        binding = (self.pricing.program, tuple(self.pairs.items()),
+                   tuple(self.local_classes.items()), type(self.direct))
+        if not self._cacheable or binding != self._binding:
+            self._shape_prices.clear()
+        self._binding = binding
         self.prepare_ms = (perf_counter() - stamp) * 1000
+
+    @staticmethod
+    def _distinct_terms(phase):
+        seen = set()
+        terms = []
+        for transfer, evaluate in phase:
+            key = (evaluate, transfer.replica, transfer.per_row_bytes, transfer.logits,
+                   transfer.split_rows, transfer.requires_multirow)
+            if evaluate is None or key not in seen:
+                terms.append((transfer, evaluate))
+                seen.add(key)
+        return tuple(terms)
 
     def price(self, batch, observe=None):
         runtime = self.runtime
         routes = runtime._refresh()
-        if (routes is not self.routes or routes.frame.revision != self.revision or runtime.active or runtime.tasks
-                or runtime.policy.model_dump_json() != self.policy or runtime.capacities is not self.capacities):
+        if (routes is not self.routes or routes.frame.revision != self.revision or not self.resources_available()
+                or vars(runtime.policy) != self._policy_fields
+                or runtime.policy.intra_hierarchy is not self._hierarchy
+                or runtime.capacities is not self.capacities):
             raise UnsupportedFormation('prepared communication paths require the admitted frame and private resources')
-        reference = None
+        # These are the complete variable inputs to Transfer.payload and
+        # DirectGroups._histograms. DP totals alone would alias distinct
+        # replica distributions. Observers require all original calls.
+        shape = None
+        if self._cacheable and observe is None:
+            shape = tuple(batch.replica_tokens), tuple(batch.replica_logits)
+            cached = self._shape_prices.get(shape)
+            if cached is not None:
+                self.stats["shape_hits"] += 1
+                return cached, self.deadline
+        if (observe is None and (not self._cacheable or shape in self._requires_quote)
+                and self._isolated()):
+            # Even one non-bindable transfer requires the original Comm
+            # planner. Keep its route witnesses and replay its LRU touches
+            # on every hit. This table is never carried across frames.
+            key = tuple(batch.replica_tokens), tuple(batch.replica_logits)
+            hits = self._partial.hits
+            def build(quote):
+                before = self.stats["ordinary_fallback"]
+                result = self._evaluate(batch, None, None, quote)
+                return result, self.stats["ordinary_fallback"] - before
+            result, fallback = self._partial.price(BatchCommunication(runtime), key, build)
+            if self._partial.hits != hits:
+                self.stats["partial_hits"] += 1
+                if fallback:
+                    self.stats["partial_cached_ordinary"] += 1
+            return result
+        return self._evaluate(batch, observe, shape, None)
+
+    def _evaluate(self, batch, observe, shape, reference):
+        runtime = self.runtime
         prices, frames = {}, {}
         program = self.pricing.program
 
@@ -321,7 +443,13 @@ class BoundCommunicationPlan:
                 return 0.
             key = evaluate or (transfer.operation, transfer.ranks), payload
             if key not in prices:
-                ticks = evaluate(payload, frames) if evaluate is not None else None
+                ticks = None
+                if evaluate is not None:
+                    ticks = self._lane_ticks.get(key)
+                    if ticks is None:
+                        ticks = evaluate(payload, frames)
+                        if ticks is not None and len(self._lane_ticks) < 256:
+                            self._lane_ticks[key] = ticks
                 if ticks is None:
                     if reference is None:
                         reference = BatchCommunication(runtime)
@@ -334,7 +462,7 @@ class BoundCommunicationPlan:
 
         total = max(map(duration, self.inputs), default=0.)
         for stage, (ordinary, boundary, groups) in enumerate(zip(
-                self.stages, self.boundaries, program.experts, strict=True)):
+                self.stages, self.boundaries if observe is not None else self.maxima, program.experts, strict=True)):
             per_replica = [0.] * program.dp
             for bound, count in ordinary:
                 per_replica[bound[0].replica] += count * duration(bound)
@@ -347,4 +475,13 @@ class BoundCommunicationPlan:
                         reference = BatchCommunication(runtime)
                     total += max(self.pricing._expert_seconds(reference, group, batch) for group in groups)
             total += sum(max(map(duration, phase), default=0.) for phase in boundary)
+        if shape is not None and reference is not None:
+            # A registered profile can decline a particular payload.
+            if len(self._requires_quote) < 1024:
+                self._requires_quote.add(shape)
+        if shape is not None and reference is None:
+            if len(self._shape_prices) >= 1024:
+                self._shape_prices.clear()
+            self._shape_prices[shape] = total
+            self.stats["shape_inserts"] += 1
         return total, self.deadline

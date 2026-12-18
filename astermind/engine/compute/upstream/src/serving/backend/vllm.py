@@ -2114,8 +2114,9 @@ class _DataParallelControlPlane:
                 for owner in range(len(self.replicas))))
         else:
             source_state = None
+        ranked = getattr(self, "_fast_ranked", replace)
         schedule = ScheduleStep(f"{self.pool_name}:dp-step-{self._step_index}", self.pool_name,
-            tuple(replace(request, data_parallel_rank=index) for index, step in parts for request in step.schedule.requests),
+            tuple(ranked(request, data_parallel_rank=index) for index, step in parts for request in step.schedule.requests),
             finished_request_ids=tuple(value for step in steps for value in step.schedule.finished_request_ids),
             preempted_request_ids=tuple(value for step in steps for value in step.schedule.preempted_request_ids),
             attention_kv_layout=layouts[0])
@@ -4123,6 +4124,16 @@ class _NativeVLLMControlPlane:
             raise RuntimeError(
                 "vLLM KV cache group count changed after construction: "
                 f"{len(block_groups)} vs {len(self._kv_group_geometry)}")
+        # For plain integers use the original IDs directly. Keep the
+        # general validation for subclasses, booleans and invalid values.
+        if (getattr(self, "_fast_steps_enabled", False) and len(block_groups) == 1
+                and not set(map(type, block_groups[0])) - {int}):
+            group = tuple(block_groups[0])
+            if len(set(group)) == len(group):
+                _vllm_integer(self.scheduler.kv_cache_manager.block_pool.null_block.block_id,
+                              "KV null block ID")
+                return (group,)
+            # Multiple null placeholders are legal. Keep original checks.
         normalized = tuple(
             tuple(_vllm_integer(block_id, "KV block ID")
                   for block_id in group)

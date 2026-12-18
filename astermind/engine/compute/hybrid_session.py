@@ -169,6 +169,10 @@ class NativeGroupedSessionControl(StorageControlPlane):
                              admission_capacity_blocks=capacity)
             return None
         rows, events, generated, finished = [], [], {}, []
+        encode = getattr(self, "_fast_grouped_transport", False)
+        if encode:
+            from .native_cell_storage import _single_decode, _WireStep
+            wire = []
         preempted = tuple(sorted(native.preempted_req_ids or ()))
         resumed = native.scheduled_cached_reqs.resumed_req_ids
         for rid, count in native.num_scheduled_tokens.items():
@@ -188,15 +192,24 @@ class NativeGroupedSessionControl(StorageControlPlane):
             if request.num_output_tokens + emit == spec.output_tokens:
                 finished.append(rid)
             high = self.highwater[rid]
-            rows.append(ScheduledRequest(rid, phase, inputs, count - inputs,
-                computed_tokens=computed, recomputed_tokens=max(0, min(request.num_computed_tokens, high) - computed),
-                resumed_from_preemption=rid in resumed, content_prefix_hit_tokens=adopted,
-                raw_model_output_tokens=emit))
+            if (encode and phase == "decode" and type(count) is int and count == emit == 1
+                    and not adopted and high <= computed and rid not in resumed):
+                rows.append(_single_decode(rid, computed))
+                wire.append((rid, computed))
+            else:
+                rows.append(ScheduledRequest(rid, phase, inputs, count - inputs,
+                    computed_tokens=computed, recomputed_tokens=max(0, min(request.num_computed_tokens, high) - computed),
+                    resumed_from_preemption=rid in resumed, content_prefix_hit_tokens=adopted,
+                    raw_model_output_tokens=emit))
             self.highwater[rid] = max(high, request.num_computed_tokens)
         rows.sort(key=lambda row: row.phase != "decode")
         step = BackendStep(ScheduleStep(f"{self.config.pool_name}:{self.index}", self.config.pool_name,
                            tuple(rows), tuple(finished), preempted, "mla"), tuple(events), generated,
                            **self._step_metadata(rows))
+        # Mixed rows were sorted by phase. Use the complete packet for
+        # those batches, including any resume, content hit or recompute.
+        if encode:
+            self._wire_step = _WireStep(step, wire) if len(wire) == len(rows) else None
         self.pending = (step, native)
         self.index += 1
         self.version += 1

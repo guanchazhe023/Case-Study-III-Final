@@ -68,6 +68,53 @@ class GlobalTimeline:
     def pending_count(self) -> int:
         return len(self._queue) if self._host is None else self._pending
 
+    def reserve_observer_ids(self, count):
+        """Keep request timeline sequence numbers stable in Fast summaries."""
+        if self._host is None or self._host.controller is not None:
+            raise RuntimeError("only an offline host may omit hop observations")
+        for _ in range(count):
+            next(self._sequence)
+        self._host.sequence += count
+
+    def enqueue_offline_arrivals(self, requests, priority, arrive):
+        """Merge a known input stream into the existing heap one event at a time.
+
+        Reserve *all* original IDs up front, including for unsorted input.
+        The next arrival is enqueued before calling arrive(), so coincident
+        callbacks see the original pending count, tick and tie order.
+        """
+        host = self._host
+        if (host is None or host.controller is not None or not host._integer_keys
+                or host.now or not getattr(self.events, "count_only", False)):
+            raise RuntimeError("lazy arrivals require a fresh offline summary")
+        count = len(requests)
+        if not count:
+            return
+        base = next(self._sequence)
+        self._sequence = itertools.count(base + count)
+        serial = host.sequence + 1
+        host.sequence += count
+        self._pending += count
+        order = iter(sorted(range(count), key=lambda i: requests[i].arrival_ns))
+
+        def enqueue():
+            i = next(order, None)
+            if i is None:
+                return
+            request = requests[i]
+            def dispatch():
+                self._pending -= 1
+                self.events.count += 1
+                self.current_event = TimelineEvent(host.now, priority, base + i, f"arrival:{request.id}")
+                try:
+                    enqueue()
+                    arrive(request)
+                finally:
+                    self.current_event = None
+            heapq.heappush(host.heap, (request.arrival_ns * 10**9, 30 + priority,
+                                      serial + i, "external_callback", None, dispatch))
+        enqueue()
+
     def schedule(
         self,
         at_s: float,

@@ -107,6 +107,24 @@ class AttributeBlock:
     def geometry_value(self, index, key):
         return self.groups[self.group_ids[index]][0].value(key, self.row_ids[index])
 
+    def routing_sample(self, index, a, b):
+        """Read just the geometry and direction bits used by orbital routing."""
+        row = self.row_ids[index]
+        geometry, directions = self.groups[self.group_ids[index]]
+        bits = 0
+        for mask, source, target in ((1, a, b), (2, b, a)):
+            for fields in directions:
+                if (fields.value("source_node_id", row) == source
+                        and fields.value("target_node_id", row) == target):
+                    blocked = (("direction_blocked" in fields.constants or "direction_blocked" in fields.columns)
+                               and fields.value("direction_blocked", row))
+                    if fields.value("bandwidth_bps", row) > 0 and not blocked:
+                        bits |= mask
+                    break
+            else:
+                raise ValueError("physical attribute direction missing")
+        return geometry.value("distance_km", row), bits
+
     def direction(self, index, source, target):
         row = self.row_ids[index]
         for fields in self.groups[self.group_ids[index]][1]:

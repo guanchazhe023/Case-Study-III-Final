@@ -71,6 +71,8 @@ class BatchCommunication:
         self.signature = [] if collect_paths else None
         self.complete_paths = True
         self.values = {}
+        self.local_times = {}
+        self.path_evidence = {} if collect_paths else None
 
     def __call__(self, operator):
         key = replace(operator, task_id=None, traffic_matrix_bytes=())
@@ -114,6 +116,13 @@ class BatchCommunication:
         return total
 
     def _path_signature(self, route, size):
+        # Plan waves can use a directed edge many times. Keep every
+        # route lookup (including the native retention order), and reuse
+        # immutable evidence only inside this quote, never across frames.
+        key = (tuple(route["path"]), tuple(route["resources"]),
+               route["bandwidth_gbps"], route["latency_ns"])
+        if key in self.path_evidence:
+            return (size, *self.path_evidence[key])
         policy = self.runtime.policy
         hops = []
         for edge in self.routes.route_resources(route):
@@ -128,8 +137,9 @@ class BatchCommunication:
         nodes = tuple((node, self.routes.frame.node_states[node].satellite_id,
                        self.routes.frame.node_states[node].attributes)
                       for node in route["path"])
-        return (size, tuple(route["resources"]), nodes, tuple(hops),
-                route["bandwidth_gbps"], route["latency_ns"])
+        evidence = (key[1], nodes, tuple(hops), key[2], key[3])
+        self.path_evidence[key] = evidence
+        return (size, *evidence)
 
     def _p2p(self, plan, route, size, operation):
         source, target = route["path"][0], route["path"][-1]
@@ -139,8 +149,25 @@ class BatchCommunication:
                 if plan.local_runtime:
                     scope = route_scope(self.routes, route, plan.policy.intra_hierarchy)
                     hardware = tuple(plan.selection["hardware_by_gpu"][node] for node in (source, target))
-                    duration, _ = p2p_duration(self.routes, route, size, scope, hardware, plan.policy,
-                                               include_startup=operation == "send_recv")
+                    # Equal P2P lanes see the same protocol, GPU ports, rate
+                    # and fixed latency. Route lookup and path evidence remain
+                    # per message. This table belongs to this quote only.
+                    include_startup = operation == "send_recv"
+                    # Non-default intra profiles can override a different
+                    # launch/rate per policy. Keep the ordinary P2P call.
+                    if plan.policy.intra_profile is not None:
+                        duration, _ = p2p_duration(self.routes, route, size, scope, hardware, plan.policy,
+                                                   include_startup=include_startup)
+                        return Time.from_ns(duration)
+                    ports = plan.policy.gpu_port_gbps
+                    key = (size, scope, hardware, include_startup,
+                           route["bandwidth_gbps"], route["latency_ns"],
+                           ports.get(source), ports.get(target))
+                    if key not in self.local_times:
+                        duration, _ = p2p_duration(self.routes, route, size, scope, hardware, plan.policy,
+                                                   include_startup=include_startup)
+                        self.local_times[key] = Time.from_ns(duration)
+                    return self.local_times[key]
                 else:
                     duration = _mixed_local_ns(
                         self.routes, route, size, plan.policy, plan.selection["cell_id"])

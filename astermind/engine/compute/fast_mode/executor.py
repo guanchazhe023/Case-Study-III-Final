@@ -113,7 +113,7 @@ class FastModeExecutor(RuntimeBatchExecutor):
 
     def _price(self, components):
         routes = self.comm._refresh()
-        if routes is not self.prepared_frame and not (self.comm.active or self.comm.tasks):
+        if routes is not self.prepared_frame and self.fixed.resources_available():
             self.prepared_frame = routes
             try:
                 self.fixed.prepare()
@@ -123,12 +123,14 @@ class FastModeExecutor(RuntimeBatchExecutor):
                 self.bound_available = True
         if self.bound_available:
             before = self.fixed.stats["ordinary_fallback"]
+            reused_partial = self.fixed.stats["partial_cached_ordinary"]
             try:
                 seconds, deadline = self.fixed.price(components)
             except UnsupportedFormation:
                 pass
             else:
                 used_original = (before != self.fixed.stats["ordinary_fallback"]
+                                 or reused_partial != self.fixed.stats["partial_cached_ordinary"]
                                  or self.fixed.direct is None and any(self.pricing.program.experts))
                 return seconds, deadline, "partial_reuse" if used_original else "reused"
         before = self.pricing.frame_quotes.hits
@@ -194,6 +196,11 @@ class FastModeExecutor(RuntimeBatchExecutor):
 
         if pricing != "runtime":
             self.loop.schedule(end, 1, "cell:fast-mode-complete", complete, owner_id=cell_id)
+            # Only a fixed completion time with no possible new admission
+            # through that tick is safe. Read the result in complete(), not here.
+            fence = getattr(self, "_admission_fence", None)
+            if fence is not None and fence.permits(self._admission_cell, end):
+                on_complete.__self__._seal_resume(end)
         else:
             self._run_runtime_phases(components, state, complete)
 
@@ -225,6 +232,11 @@ class FastModeExecutor(RuntimeBatchExecutor):
 
     def _run_runtime_phases(self, components, state, complete):
         """Run the original rank operations at their compact-model readiness times."""
+        # Repeated layers in this batch can share a quote only while its
+        # routing witnesses and frame remain valid. Keep the event sequence.
+        if getattr(self.comm, "static_timing", False) and not self.link_contention:
+            from .frame_quote import FrameQuoteMemo
+            state["batch_memo"] = FrameQuoteMemo()
         phases = iter(self.pricing.runtime_phases(components))
         identities = count()
         compute_ticks = 0
@@ -294,6 +306,11 @@ class FastModeExecutor(RuntimeBatchExecutor):
     def _submit_runtime_operator(self, state, operator, done, identity):
         waves = mixed_runtime_waves(self.comm, operator) if self.portable_hardware else None
         if waves is None:
+            if "batch_memo" in state:
+                state["tasks"].add(identity)
+                self.comm.submit(operator, done, lambda error: self._abort_batch(state, error),
+                                 task_id=identity, batch_memo=state["batch_memo"])
+                return
             self._submit_batch_task(state, operator, done, identity)
             return
 

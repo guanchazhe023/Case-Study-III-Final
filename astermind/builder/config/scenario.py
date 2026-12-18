@@ -51,6 +51,12 @@ class SimulationConfig(ComputeModeConfig):
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     cell_selection: Literal['least_loaded', 'nearest', 'estimated_arrival'] | FastCellSelection | CellPriority = 'least_loaded'
     output_delivery: Literal["by_batch", "first_then_rest"] = "by_batch"
+    # Explicit trace replay semantics. A declared parent is a candidate for
+    # a local prefix, not a hard dependency on another turn's completion.
+    fast_cell_local_history: bool = False
+    # Physical edge ID -> declared rigid separation. Empty means measured
+    # positions everywhere, including arbitrarily small sample differences.
+    fast_formation_distances_km: dict[str, Annotated[float, Field(gt=0, allow_inf_nan=False)]] = Field(default_factory=dict)
     fast_orbital_route_frames: str | None = None
     fast_device_route_frames: str | None = None
     horizon_ns: Positive | None = 1_000_000_000
@@ -115,6 +121,15 @@ class SimulationConfig(ComputeModeConfig):
 
     @model_validator(mode="after")
     def validate_ids(self):
+        if self.fast_formation_distances_km and (
+                not self.fast_orbital_route_frames or self.fast_device_route_frames is not None
+                or not set(self.fast_formation_distances_km) <= set(self.physical_link_bindings.values())):
+            raise ValueError("formation distances require bound Fast orbital links and live device routing")
+        if self.fast_cell_local_history and (
+                self.fast_orbital_route_frames is None or self.cell_selection not in (
+                    "nearest_per_turn", "least_loaded_per_turn", "session_fixed")
+                or any(r.prefix_hit_tokens for r in self.requests)):
+            raise ValueError("local trace histories require Fast orbital selection and native prefix discovery")
         if self.fast_device_route_frames is not None and self.fast_orbital_route_frames is None:
             raise ValueError("Fast device route frames require Fast orbital routing")
         if self.fast_orbital_route_frames is not None and (

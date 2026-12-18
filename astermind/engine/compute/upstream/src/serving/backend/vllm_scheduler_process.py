@@ -15,6 +15,7 @@ import importlib.metadata
 import importlib.util
 import json
 import multiprocessing
+import pickle
 from multiprocessing.connection import Connection
 import os
 import subprocess
@@ -435,7 +436,11 @@ class VLLMSchedulerProcess:
             self._force_close()
             raise RuntimeError("vLLM scheduler process exited unexpectedly")
         try:
-            self._connection.send(command)
+            if getattr(self, "_fast_steps", False) and command[0] in ("plan_step", "complete_step"):
+                # Step commands contain only time, ID and scalar flags.
+                self._connection.send_bytes(pickle.dumps(command))
+            else:
+                self._connection.send(command)
             timeout_s = (
                 _PRODUCTION_TRACE_COMMAND_TIMEOUT_S
                 if command and command[0] == "drain_steps"
@@ -687,9 +692,95 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
             self._force_close()
             raise
 
+    _fast_steps = False
+    _next_snapshot = None
+
+    def omit_fast_record_history(self):
+        if self._session_storage:
+            self._rpc(("omit_fast_record_history",))
+
+    def submit_fenced_resume(self, step, end):
+        """Send one sealed private Cell command, but publish nothing yet."""
+        if (not self._fast_steps or not self._session_storage or step.finished_request_ids
+                or self._closed or not self._process.is_alive() or self._next_snapshot is not None
+                or getattr(self, "_resume", None) is not None
+                or getattr(self, "_fenced_command", None) is not None):
+            raise RuntimeError("invalid fenced scheduler continuation")
+        command = ("complete_for_resume", step.schedule.step_id, end)
+        try:
+            self._connection.send_bytes(pickle.dumps(command))
+            self._fenced_command = command
+        except BaseException:
+            self._force_close()
+            raise
+
+    def _restore_waiters(self, state):
+        """Undo the per-worker queue encoding before exposing a snapshot."""
+        if "waiting_request_ids" not in state:
+            self._last_waiters = None
+            return
+        ids = state["waiting_request_ids"]
+        if ids is None:
+            state["waiting_request_ids"] = self._last_waiters.copy()
+        elif len(ids) > 16:
+            self._last_waiters = ids.copy()
+        else:
+            self._last_waiters = None
+
+    def complete_for_resume(self, step, now):
+        """Two ordinary native calls at one tick, with a snapshot after each."""
+        if (not self._fast_steps or not self._session_storage or step.finished_request_ids
+                or getattr(self, "_resume", None) is not None):
+            raise RuntimeError("invalid Fast scheduler continuation")
+        _, final_state, plan, plan_state = self._rpc(("complete_for_resume", step.schedule.step_id, now))
+        self._restore_waiters(final_state)
+        self._restore_waiters(plan_state)
+        self._next_snapshot = final_state
+        self._resume = now, plan, plan_state
+
+    def enable_fast_transport(self):
+        """Use the native hash span for grouped KV. Keep page events and source inputs."""
+        if not self._fast_steps:
+            self._rpc(("enable_fast_transport",))
+            self._fast_steps = True
+
+    def enable_fast_steps(self):
+        self._rpc(("enable_fast_steps",))
+        self._fast_steps = True
+
     def _rpc(self, command):
         self._startup_available = False
-        return super()._rpc(command)
+        pending = getattr(self, "_fenced_command", None)
+        if pending is not None:
+            try:
+                if pending != command:
+                    raise RuntimeError("scheduler interaction inside a sealed batch interval")
+                self._fenced_command = None
+                return self._parse_response(self._receive(_COMMAND_TIMEOUT_S))
+            except BaseException:
+                self._force_close()
+                raise
+        # Only the immediately following compact read can consume a
+        # snapshot. Any intervening command invalidates it.
+        snapshot, self._next_snapshot = self._next_snapshot, None
+        if (snapshot is not None and command == ("storage_snapshot", True)
+                and not self._closed and self._process.is_alive()):
+            return snapshot
+        resume = getattr(self, "_resume", None)
+        if resume is not None:
+            now, plan, plan_state = resume
+            if command != ("plan_step", now) or snapshot is not None or self._closed:
+                raise RuntimeError("unexpected command between paired native update and plan")
+            if not self._process.is_alive():
+                raise RuntimeError("vLLM scheduler process exited before continuation")
+            self._resume = None
+            self._next_snapshot = plan_state
+            return plan
+        result = super()._rpc(command)
+        if self._fast_steps and self._session_storage and command[0] in ("plan_step", "complete_step"):
+            result, self._next_snapshot = result
+            self._restore_waiters(self._next_snapshot)
+        return result
 
     def rpc(self, name, *args):
         if not self._session_storage or name not in _SESSION_STORAGE_COMMANDS:
@@ -1669,6 +1760,27 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
                               baseline_libraries: frozenset[str]) -> None:
     pending_steps: deque[Any] = deque()
     commands_since_device_audit = 0
+    fast_steps = False
+    last_waiters = None
+
+    def compact_state():
+        # A private ordered pipe delivers every pair in full. Only its
+        # piggyback snapshots use this encoding. Ordinary explicit queries
+        # still return a complete independent list, even with a backlog.
+        nonlocal last_waiters
+        state = control_plane.storage_snapshot(True)
+        if "waiting_request_ids" not in state:
+            last_waiters = None
+            return state
+        waiting = state["waiting_request_ids"]
+        if len(waiting) <= 16:
+            last_waiters = None
+        elif waiting == last_waiters:
+            state["waiting_request_ids"] = None
+        else:
+            last_waiters = waiting
+        return state
+
     while True:
         command = connection.recv()
         if not isinstance(command, tuple) or not command:
@@ -1683,6 +1795,23 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
             if len(command) != 2 or not isinstance(command[1], tuple):
                 raise ValueError("add_requests command is invalid")
             control_plane.add_requests(command[1])
+            result = None
+        elif name == "omit_fast_record_history":
+            if (len(command) != 1 or pending_steps or control_plane.specs
+                    or not control_plane.runtime_info.get("session_storage")):
+                raise ValueError("Fast summary must precede admission")
+            control_plane._omit_record_history = True
+            result = None
+        elif name in ("enable_fast_steps", "enable_fast_transport"):
+            if (len(command) != 1 or pending_steps or
+                    control_plane.scheduler_config.scheduler_version != "0.30.0"):
+                raise ValueError("expected idle vLLM 0.30 control plane")
+            fast_steps = True
+            if name == "enable_fast_steps":
+                control_plane._fast_steps_enabled = True
+            elif control_plane.runtime_info.get("session_storage"):
+                # No change to grouped scheduling or page accounting.
+                control_plane._fast_grouped_transport = True
             result = None
         elif name == "plan_step":
             if len(command) != 2:
@@ -1714,7 +1843,13 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
                 raise RuntimeError("vLLM drain returned a duplicate step ID")
             pending_steps.clear()
             pending_steps.extend(steps_by_id[step_id] for step_id in pending_ids)
-        elif name == "complete_step":
+        elif name in ("complete_step", "complete_for_resume"):
+            if name == "complete_for_resume":
+                if (len(command) != 3 or not fast_steps or len(pending_steps) != 1
+                        or pending_steps[0].finished_request_ids
+                        or not control_plane.runtime_info.get("session_storage")):
+                    raise ValueError("invalid native Fast continuation")
+                command = (*command, False, False, False)
             if len(command) != 6:
                 raise ValueError("complete_step command has invalid arity")
             if not pending_steps:
@@ -1812,7 +1947,35 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
             commands_since_device_audit = 0
         else:
             _verify_no_cuda_context()
-        connection.send(("ok", result))
+        if name == "complete_for_resume":
+            # The existing complete_step above (including device audit) has
+            # finished. Keep both snapshots and the native plan, even None.
+            updated = compact_state()
+            planned = control_plane.plan_step(command[2])
+            if planned is not None:
+                pending_steps.append(planned)
+            commands_since_device_audit += 1
+            if commands_since_device_audit == _DEVICE_AUDIT_COMMAND_INTERVAL:
+                _verify_no_accelerator_access(baseline_libraries)
+                commands_since_device_audit = 0
+            else:
+                _verify_no_cuda_context()
+            packet = getattr(control_plane, "_wire_step", None)
+            if planned is not None and packet is not None and packet.step is planned:
+                planned = packet
+            pair = result, updated, planned, compact_state()
+            connection.send_bytes(pickle.dumps(("ok", pair)))
+        elif fast_steps and name in ("plan_step", "complete_step"):
+            # Send only after native schedule/update and all device checks.
+            # No speculative plan: arrivals can still join the next batch.
+            if control_plane.runtime_info.get("session_storage") is True:
+                packet = getattr(control_plane, "_wire_step", None)
+                if name == "plan_step" and packet is not None and packet.step is result:
+                    result = packet
+                result = (result, compact_state())
+            connection.send_bytes(pickle.dumps(("ok", result)))
+        else:
+            connection.send(("ok", result))
 
 
 def _finalize_worker(

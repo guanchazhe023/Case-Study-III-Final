@@ -6,6 +6,7 @@ from dataclasses import asdict
 
 from astermind.engine.cell_bridge import CellTransferExecutor
 from astermind.engine.cell_events import CellTokenOutput
+from astermind.engine.clock import Time
 from astermind.engine.cell_migration import NetworkKVMigration
 from astermind.engine.timeline import nanoseconds
 
@@ -152,7 +153,7 @@ class Simulation:
         self._session_cells = {}
         self._legacy_cell_local_history = (
             config.fast_orbital_route_frames is not None
-            and config.cell_selection == "least_loaded_per_turn"
+            and (config.cell_selection == "least_loaded_per_turn" or config.fast_cell_local_history)
         )
         if config.compute_mode == "fast_mode" and config.cell_selection == "least_loaded_per_turn":
             self._case_study_load = Counter()
@@ -318,7 +319,19 @@ class Simulation:
     def _output(self, output):
         if not self._attempt_current(output.request_id, 0):
             return
-        self.outputs.append(asdict(output))
+        if getattr(self.outputs, "count_only", False):
+            self.outputs.count += 1
+        elif (self.config.compute_mode == "fast_mode" and type(output) is CellTokenOutput
+                and type(output.produced_time_s) is Time):
+            # CellTokenOutput contains scalars and an exact engine timestamp.
+            # Preserve the distinct timestamp object and all original fields.
+            row = dict(cell_id=output.cell_id, request_id=output.request_id,
+                       token_start=output.token_start, token_count=output.token_count,
+                       produced_time_s=Time.from_ticks(output.produced_time_s.ticks),
+                       is_final=output.is_final)
+            self.outputs.append(row)
+        else:
+            self.outputs.append(asdict(output))
         request = self.requests[output.request_id]
         if self.config.output_delivery == "first_then_rest":
             if output.token_start == 0:
@@ -445,13 +458,16 @@ class Simulation:
         from astermind.engine.cell_events import ARRIVAL
 
         started = time.perf_counter()
-        for request in self.config.requests:
-            self.loop.schedule(
-                self.host.now.from_ns(request.arrival_ns),
-                ARRIVAL,
-                f"arrival:{request.id}",
-                lambda request=request: self._arrive(request),
-            )
+        if getattr(self, "_stream_arrivals", False):
+            self.loop.enqueue_offline_arrivals(self.config.requests, ARRIVAL, self._arrive)
+        else:
+            for request in self.config.requests:
+                self.loop.schedule(
+                    self.host.now.from_ns(request.arrival_ns),
+                    ARRIVAL,
+                    f"arrival:{request.id}",
+                    lambda request=request: self._arrive(request),
+                )
         self.positions = {}
         horizon_ns = self.config.horizon_ns
         for at, positions in self.topology.orbit_grid or ():
@@ -470,9 +486,13 @@ class Simulation:
         if any(s["status"] not in {"completed", "failed"} for s in self.state.values()):
             if horizon_ns is None:
                 raise RuntimeError("Simulation ran out of events before all native requests completed")
-            raise RuntimeError(
-                "Simulation horizon exceeded before all native requests completed"
-            )
+            message = "Simulation horizon exceeded before all native requests completed"
+            if self.config.compute_mode == "fast_mode":
+                pending = Counter((s.get("cell"), s["status"]) for s in self.state.values()
+                                  if s["status"] not in {"completed", "failed"})
+                message += (f" at {self.config.horizon_ns} ns, {sum(pending.values())} outstanding."
+                            f" Most common (Cell, state) counts: {pending.most_common(10)}")
+            raise RuntimeError(message)
         # Communication 9c08c9c user-observed metrics; preserve undefined values.
         for request_id, state in self.state.items():
             first, last = state["first_token_received_ns"], state["last_token_received_ns"]
@@ -550,5 +570,17 @@ class Simulation:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
-        self.close()
+    def __exit__(self, exc_type, exc, traceback):
+        if exc is None or self.config.compute_mode != "fast_mode":
+            self.close()
+            return
+        # At a finite horizon, the caller needs the original cause. Native
+        # workers may also report in-flight steps while being cleaned up.
+        try:
+            self.close()
+        except Exception as secondary:
+            note = f"Additional cleanup error: {type(secondary).__name__}: {str(secondary)[:400]}"
+            if hasattr(exc, "add_note"):
+                exc.add_note(note)
+            else:
+                raise exc from secondary

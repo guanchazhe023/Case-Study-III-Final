@@ -21,9 +21,11 @@ class StaticCommunication(RuntimeCommunication):
         self.waiting = {}
         self.request_policy = policy
         self.request_routes = None
+        self.omit_hop_observers = False
         self.stats['static_transfers'] = 0
 
-    def submit(self, operator, on_complete, on_failure=None, *, task_id=None, deadline_s=None):
+    def submit(self, operator, on_complete, on_failure=None, *, task_id=None, deadline_s=None,
+               batch_memo=None):
         from astermind.engine.compute.fast_mode.quote import BatchCommunication
         from .operator import OperatorEstimate
 
@@ -33,7 +35,11 @@ class StaticCommunication(RuntimeCommunication):
 
         def attempt():
             try:
-                duration = BatchCommunication(self)(operator)
+                quote = BatchCommunication(self)
+                if batch_memo is None:
+                    duration = quote(operator)
+                else:
+                    duration = batch_memo.price(quote, operator, lambda selected: selected(operator))
             except NoRouteError:
                 self.waiting[identity] = attempt
                 return
@@ -60,7 +66,9 @@ class StaticCommunication(RuntimeCommunication):
         self._register(identity, on_failure, deadline_s)
 
         def attempt():
-            legs = []
+            # Optional summary only. Every hop is still priced at its own
+            # arrival time; only the three per-hop log callbacks disappear.
+            legs = None if self.omit_hop_observers and stage and self.request_routes is not None else []
             try:
                 if not size or source == target:
                     end, path = self.loop.now_s, (source, target) if source != target else (source,)
@@ -84,7 +92,7 @@ class StaticCommunication(RuntimeCommunication):
                 if identity in self.tasks:
                     self.trace.append(event)
 
-            for index, leg in enumerate(legs):
+            for index, leg in enumerate(legs or ()):
                 fields = dict(**context, transfer_id=f'{identity}/hop/{index}', link_id=leg['link_id'],
                               source_node_id=leg['source_node_id'], target_node_id=leg['target_node_id'],
                               payload_bytes=size, time_semantics='static_per_hop')
@@ -117,6 +125,10 @@ class StaticCommunication(RuntimeCommunication):
                 if first_hop is not None and path[1:2] != (first_hop,):
                     raise ValueError("first_hop would change the retained orbital route")
                 self.stats['max_path_links'] = max(self.stats['max_path_links'], len(selected.hops))
+                if legs is None and self.omit_hop_observers:
+                    skipped = 3 * len(selected.hops)
+                    self.loop.reserve_observer_ids(skipped)
+                    self.stats["omitted_hop_observations"] = self.stats.get("omitted_hop_observations", 0) + skipped
                 return arrival, path
             routes = self._refresh()
             route = routes.route(source, target, size, first_hop=first_hop)
