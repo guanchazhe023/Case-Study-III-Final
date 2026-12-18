@@ -10,6 +10,7 @@ from collections import Counter
 import gzip
 import hashlib
 import json
+import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -23,11 +24,41 @@ def write_rows(folder, name, rows):
     return count
 
 
+def describe_run(cfg):
+    """Report parsed defaults without serializing the workload or topology."""
+    effective = cfg.routing.policy
+    legacy = cfg.communication.routing_policy
+    declared = "routing_policy" in cfg.communication.model_fields_set
+    notices = []
+    if declared and effective != legacy:
+        notices.append(f"Device routing uses routing.policy={effective}. "
+                       f"communication.routing_policy={legacy} does not override it.")
+    return dict(
+        routing_policy=effective,
+        routing_source="routing.policy" if "policy" in cfg.routing.model_fields_set else "default",
+        communication_routing_policy=legacy if declared else None,
+        cell_selection=(cfg.cell_selection if isinstance(cfg.cell_selection, str)
+                        else cfg.cell_selection.model_dump(mode="json")),
+        output_delivery=cfg.output_delivery,
+        fast_cell_local_history=cfg.fast_cell_local_history,
+        declared_formation_links=len(cfg.fast_formation_distances_km),
+        orbital_frames=bool(cfg.fast_orbital_route_frames),
+        prepared_device_frames=bool(cfg.fast_device_route_frames),
+        cells=[cell.model_dump(mode="json", include={"id", "hardware_id", "model", "parallel",
+                                                    "max_requests", "max_batched_tokens",
+                                                    "prefix_caching", "wide_ep_enabled"})
+               for cell in cfg.cells],
+        warnings=notices,
+    )
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output", type=Path, help="New result directory")
     parser.add_argument("--keep-hops", action="store_true", help="Keep individual orbital hop observations")
+    parser.add_argument("--cache-estimates", action="store_true",
+                        help="Cache up to 4096 exact compute estimates per Cell for batches of at most 12 rows")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output directory")
@@ -42,9 +73,14 @@ def main():
     if (cfg.compute_mode != "fast_mode" or cfg.migrations
             or any(cell.deployment != "colocated" for cell in cfg.cells)):
         parser.error("This summary requires Fast Mode, colocated Cells and no migrations")
+    settings = describe_run(cfg)
+    for message in settings["warnings"]:
+        print("Warning. " + message, file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=False)
     with Simulation(cfg) as sim:
-        summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops)
+        settings["routing_policy"] = sim.host.spec.routing_policy
+        summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops,
+                                          cache_estimates=args.cache_estimates)
         ready = perf_counter()
         result = sim.run()
         ended = perf_counter()
@@ -63,7 +99,7 @@ def main():
     success = (result["status"] == "completed" and counts["completed"] == len(cfg.requests)
                and written["requests"] == len(cfg.requests))
     document = dict(format="fast-request-summary-v1", timeline_playback=False,
-                    config_sha256=digest, status=result["status"], all_completed=success,
+                    settings=settings, config_sha256=digest, status=result["status"], all_completed=success,
                     request_counts=dict(counts), rows=written, simulation=report,
                     scheduler_hit_tokens=sum(hits.values()), content_hit_tokens=sum(content.values()),
                     setup_wall_s=ready-started, simulation_and_result_wall_s=ended-ready,

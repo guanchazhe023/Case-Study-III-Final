@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from itertools import count
+from functools import lru_cache
 from time import perf_counter
 
 from astermind.engine.clock import Time
@@ -84,6 +85,7 @@ class FastModeExecutor(RuntimeBatchExecutor):
         if pool.hardware_id in PORTABLE_BATCH_HARDWARE:
             self._validate_portable_placement(devices)
         self.predictor = predictor
+        self._small_batch_cache = None
         self.pricing = RankCommunicationPricing(self.comm, program, devices, self.cell_id)
         self.portable_hardware = pool.hardware_id in PORTABLE_BATCH_HARDWARE
         self.fixed = BoundCommunicationPlan(
@@ -105,10 +107,23 @@ class FastModeExecutor(RuntimeBatchExecutor):
                 if hierarchy and not any(ranks <= set(group) for group in hierarchy["su_groups"]):
                     raise ValueError("non-H200 fast_mode requires one scale-up domain per satellite")
 
+    _small_batch_cache = None
+
+    def enable_estimate_cache(self):
+        """Opt into exact compute reuse within this configured executor.
+
+        Each key includes the ordered rows with phase, query, history,
+        replica and logit count. No communication, KV or Scheduler state
+        lives in a BatchEstimate. Configure resets the deployment binding.
+        """
+        self._small_batch_cache = lru_cache(maxsize=4096)(self.predictor.estimate)
+
     def prepare_batch(self, step, source_prompt_lengths):
         rows = tuple(Row(row.phase, row.scheduled_tokens, row.computed_tokens, row.data_parallel_rank,
                          int(row.phase == "decode" or row.computed_tokens + row.scheduled_tokens >= length))
                      for row, length in zip(step.schedule.requests, source_prompt_lengths, strict=True))
+        if self._small_batch_cache is not None and len(rows) <= 12:
+            return self._small_batch_cache(rows)
         return self.predictor.estimate(rows)
 
     def _price(self, components):

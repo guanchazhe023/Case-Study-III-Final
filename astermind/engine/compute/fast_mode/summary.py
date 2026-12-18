@@ -28,7 +28,7 @@ class FastSummary:
     """
 
     @classmethod
-    def for_offline(cls, simulation, *, keep_hops=False):
+    def for_offline(cls, simulation, *, keep_hops=False, cache_estimates=False):
         """Opt into request-level output. Never infer geometry or session semantics.
 
         Choose safe transport optimizations per Cell. Keep the original
@@ -40,8 +40,14 @@ class FastSummary:
         policy = simulation.network.communication_policy
         orbital = (getattr(policy, "static_timing", False)
                    and getattr(policy, "request_routes", None) is not None)
-        return cls(simulation, compact_network=bool(orbital and not keep_hops),
-                   compact_history=True, pair_steps=True, overlap_cells=True)
+        summary = cls(simulation, compact_network=bool(orbital and not keep_hops),
+                      compact_history=True, pair_steps=True, overlap_cells=True)
+        if cache_estimates:
+            for key, executor in simulation.executors.items():
+                if hasattr(executor, "enable_estimate_cache"):
+                    executor.enable_estimate_cache()
+                    summary._caches[key] = executor._small_batch_cache
+        return summary
 
     def __init__(self, simulation, *, on_step=None, compact_network=False, pair_steps=False, overlap_cells=False,
                  compact_history=False):
@@ -93,6 +99,7 @@ class FastSummary:
         self.content_hits = Counter()
         self.tokens = Counter()
         self.peak_bytes = Counter()
+        self._caches = {}
         self.counts = Counter()
 
         def bind(obj, attr, name, observe=None):
@@ -181,7 +188,10 @@ class FastSummary:
             self.counts["hop_hits"] = self.hop_times.hits
             self.counts["hop_misses"] = self.hop_times.misses
             self.counts["hop_boundary_fallbacks"] = self.hop_times.crossings
-        return dict(compact_network=self.compact_network, compact_history=self.compact_history,
+        extra = {}
+        if self._caches:
+            extra["estimate_cache"] = {k: c.cache_info()._asdict() for k, c in self._caches.items()}
+        return dict(**extra, compact_network=self.compact_network, compact_history=self.compact_history,
                     paired_cells=list(self.paired_cells), overlap_cells=self.overlap_cells,
                     omitted_rows={k: v.count for k,v in self.sinks.items()},
                     counts=dict(self.counts), tokens=dict(self.tokens),

@@ -1768,7 +1768,8 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
         # piggyback snapshots use this encoding. Ordinary explicit queries
         # still return a complete independent list, even with a backlog.
         nonlocal last_waiters
-        state = control_plane.storage_snapshot(True)
+        capture = getattr(control_plane, "compact_transport_snapshot", None)
+        state = capture() if capture is not None else control_plane.storage_snapshot(True)
         if "waiting_request_ids" not in state:
             last_waiters = None
             return state

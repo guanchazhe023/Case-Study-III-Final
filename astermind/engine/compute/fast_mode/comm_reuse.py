@@ -195,6 +195,7 @@ class BoundCommunicationPlan:
         if inter and (self.default_card != "nvidia_h200" or
                       any(card != self.default_card for card in policy.gpu_hardware.values())):
             raise UnsupportedFormation("explicit defaults require a homogeneous H200 deployment")
+        self.fixed_device_network = fixed_network
         self.static_direct_network = fixed_network or getattr(quote.routes, 'frame_bound_paths', False)
         self.routes = quote.routes
         # Runtime replaces the entire mapping when it replaces the Frame.
@@ -303,7 +304,11 @@ class BoundCommunicationPlan:
                     # for every evenly partitioned payload. Verify that plan
                     # before binding. Never extrapolate a two-GPU prediction.
                     from src.kernel.launch_config.nvidia_h200.collective_rules import COLLECTIVE_RULES
-                    if (not getattr(self.runtime, "static_timing", False)
+                    # A private fixed DeviceNetwork also uses the same explicit
+                    # waves in Fast Mode. Keep checks for active tasks, frame
+                    # revision, policy and topology on every quote.
+                    if (not (getattr(self.runtime, "static_timing", False)
+                             or (self.fixed_device_network and self._isolated()))
                             or lane.cards[0] != 'nvidia_h200' or size in COLLECTIVE_RULES.participant_counts
                             or plan.estimate.mode != 'explicit_layered' or not plan.local_runtime):
                         raise UnsupportedFormation('collective uses payload-dependent planning')

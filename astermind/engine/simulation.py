@@ -152,8 +152,8 @@ class Simulation:
         )
         self._session_cells = {}
         self._legacy_cell_local_history = (
-            config.fast_orbital_route_frames is not None
-            and (config.cell_selection == "least_loaded_per_turn" or config.fast_cell_local_history)
+            config.fast_cell_local_history or (config.fast_orbital_route_frames is not None
+            and config.cell_selection == "least_loaded_per_turn")
         )
         if config.compute_mode == "fast_mode" and config.cell_selection == "least_loaded_per_turn":
             self._case_study_load = Counter()

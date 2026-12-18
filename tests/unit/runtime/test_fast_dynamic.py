@@ -279,3 +279,132 @@ class FastDynamicTests(TestCase):
                 Simulation.__exit__(obj, RuntimeError, error, None)
         with self.assertRaisesRegex(RuntimeError, "pending"):
             Simulation.__exit__(obj, None, None, None)
+
+    def test_only_adjacent_fully_retained_waves_share_delay(self):
+        from unittest.mock import patch
+        from astermind.engine.comm.target_network import TargetRoutes
+        from astermind.engine.state.route_cache import PathRouteCache
+        from astermind.engine.compute.fast_mode import quote
+        a = ({"path": ("a", "b")}, 8)
+        b = ({"path": ("b", "a")}, 8)
+        c = ({"path": ("a", "b")}, 9)
+        waves = ((a, b), (a, b), (b, a), (a, c), (a, c))
+        policy = NS(model_dump_json=lambda: "{}")
+        plan = NS(estimate=NS(mode="explicit_layered", model_inputs={}), waves=waves,
+                  startup_ns=0, policy=policy, selection={})
+        for capacity, expected in [(8, 2), (1, 1)]:
+            cache = PathRouteCache(capacity)
+            at = Time(7)
+            cache.start, cache.deadline = Time(1), Time(8)
+            net = NS(fast_device_index=True, revision=0, edges={}, link_frames={},
+                     _path_route_cache=cache)
+            cache.marker = (0, id(net.edges), id(net.link_frames))
+            routes = object.__new__(TargetRoutes)
+            routes.edges = {}
+            routes.network = NS(host=NS(net=net, now=at))
+            routes.routing_policy = "min_hops"
+            routes._checked_supply = cache, cache.snapshot_builds
+            def route(x, y, size):
+                found, r = cache.get((x,y))
+                if not found:
+                    r = dict(path=(x,y))
+                    cache.remember((x,y), r)
+                return r
+            routes.route = route
+            route("a","b",8)
+            route("b","a",8)
+            obj = object.__new__(quote.BatchCommunication)
+            obj.routes = routes
+            obj.runtime = NS(network=None,policy=policy)
+            obj.time, obj.signature, obj.repeated_waves = at, [], 0
+            obj._path_signature = lambda r,size:(r['path'],size)
+            obj._p2p = lambda p,r,size,op:Time.from_ns(size)
+            task = NS(operation="all_reduce", participants=("a","b"), bytes=17)
+            with patch.object(quote,"plan_communication",return_value=plan):
+                self.assertEqual(obj._price(task).ticks, Time.from_ns(42).ticks)
+            self.assertEqual(obj.repeated_waves,expected)
+            self.assertEqual(obj.signature[0][-2],
+                             tuple(tuple((r['path'],n) for r,n in w) for w in waves))
+            self.assertEqual(list(cache.entries),[("b","a"),("a","b")][-capacity:])
+
+
+    def test_estimate_cache_preserves_order_and_all_scheduler_inputs(self):
+        from astermind.engine.compute.fast_mode.executor import FastModeExecutor
+        ex = object.__new__(FastModeExecutor)
+        ex.predictor = NS(estimate=Mock(side_effect=lambda rows: rows))
+        ex.enable_estimate_cache()
+        def get(rows, lengths):
+            return ex.prepare_batch(NS(schedule=NS(requests=tuple(rows))), lengths)
+        a = NS(phase="prefill", scheduled_tokens=2, computed_tokens=3, data_parallel_rank=0)
+        b = NS(phase="decode", scheduled_tokens=1, computed_tokens=8, data_parallel_rank=1)
+        orig = get([a, b], [5, 8])
+        self.assertIs(get([a, b], [5, 8]), orig)
+        self.assertNotEqual(get([b, a], [8, 5]), orig)
+        self.assertNotEqual(get([a, b], [6, 8]), orig)
+        for change in (dict(phase="decode"), dict(scheduled_tokens=3),
+                       dict(computed_tokens=4), dict(data_parallel_rank=1)):
+            x = NS(**{**vars(a), **change})
+            self.assertNotEqual(get([x, b], [5, 8]), orig)
+        info = ex._small_batch_cache.cache_info()
+        self.assertEqual((info.hits, info.misses), (1, 7))
+        for _ in range(2):
+            get([a] * 13, [5] * 13)
+        self.assertEqual(info, ex._small_batch_cache.cache_info())
+        self.assertEqual(ex.predictor.estimate.call_count, 9)
+
+
+    def test_compact_queue_does_not_infer_membership_from_count(self):
+        from astermind.engine.compute.serving import ServingScheduler
+        cell = object.__new__(ServingScheduler)
+        ids = list(range(24))
+        cell._sync_waiting(ids)
+        first = cell._waiting
+        cell._sync_waiting(ids.copy())
+        self.assertIs(cell._waiting, first)
+        cell._sync_waiting(ids[1:] + [55])
+        self.assertNotIn(0, cell._waiting)
+        self.assertIn(55, cell._waiting)
+        cell._waiting.discard(55)
+        cell._sync_waiting(ids[1:] + [55])
+        self.assertIn(55, cell._waiting)
+        cell._waiting = set(ids)
+        cell._sync_waiting(ids[1:] + [55])
+        self.assertNotIn(0, cell._waiting)
+
+    def test_transport_snapshot_keeps_free_blocks_live_and_explicit_ids_fresh(self):
+        from astermind.engine.compute.native_cell_storage import StorageControlPlane
+        worker = object.__new__(StorageControlPlane)
+        pool = NS(num_gpu_blocks=100, get_num_free_blocks=Mock(return_value=90))
+        worker.scheduler = NS(requests={}, kv_cache_manager=NS(block_pool=pool))
+        worker.config = NS(kv_block_size_tokens=16, kv_bytes_per_token=4)
+        worker._parked = dict.fromkeys(range(24))
+        a = worker.compact_transport_snapshot()
+        worker.pool.get_num_free_blocks.return_value = 82
+        b = worker.compact_transport_snapshot()
+        self.assertIs(a["waiting_request_ids"], b["waiting_request_ids"])
+        self.assertEqual(b["referenced_bytes"], 17 * 64)
+        worker.storage_snapshot(True)["waiting_request_ids"].clear()
+        self.assertEqual(len(b["waiting_request_ids"]), 24)
+        worker._parked.pop(3)
+        self.assertNotIn(3, worker.compact_transport_snapshot()["waiting_request_ids"])
+        worker._parked = dict.fromkeys(range(1,24))
+        self.assertEqual(worker.compact_transport_snapshot()["waiting_request_ids"], list(range(1,24)))
+        worker._parked = None
+        worker.scheduler.requests = {}
+        self.assertFalse(worker.compact_transport_snapshot()["waiting_request_ids"])
+        self.assertIsNone(worker._wire_queue_view)
+
+    def test_cli_reports_effective_device_routing_without_changing_it(self):
+        from scripts.run_fast_offline import describe_run
+        from astermind.builder.config import SimulationConfig
+        from tests.unit.runtime.test_routing_policy import alternatives
+        for policy in (None, "min_hops", "min_propagation"):
+            raw = alternatives("min_propagation")
+            if policy is not None:
+                raw["routing"] = {"policy": policy}
+            cfg = SimulationConfig.model_validate(raw)
+            settings = describe_run(cfg)
+            self.assertEqual(settings["routing_policy"], policy or "min_hops")
+            self.assertEqual(settings["routing_source"], "routing.policy" if policy else "default")
+            self.assertEqual(bool(settings["warnings"]), policy != "min_propagation")
+            self.assertEqual(cfg.routing.policy, policy or "min_hops")

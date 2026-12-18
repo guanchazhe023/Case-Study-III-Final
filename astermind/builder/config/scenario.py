@@ -126,10 +126,10 @@ class SimulationConfig(ComputeModeConfig):
                 or not set(self.fast_formation_distances_km) <= set(self.physical_link_bindings.values())):
             raise ValueError("formation distances require bound Fast orbital links and live device routing")
         if self.fast_cell_local_history and (
-                self.fast_orbital_route_frames is None or self.cell_selection not in (
+                self.compute_mode != "fast_mode" or self.migrations or self.cell_selection not in (
                     "nearest_per_turn", "least_loaded_per_turn", "session_fixed")
                 or any(r.prefix_hit_tokens for r in self.requests)):
-            raise ValueError("local trace histories require Fast orbital selection and native prefix discovery")
+            raise ValueError("local trace histories require Fast per-request selection and native prefix discovery")
         if self.fast_device_route_frames is not None and self.fast_orbital_route_frames is None:
             raise ValueError("Fast device route frames require Fast orbital routing")
         if self.fast_orbital_route_frames is not None and (

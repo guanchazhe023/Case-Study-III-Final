@@ -1,6 +1,7 @@
 """Extend symbolic session hashes only for completed native KV blocks."""
 
 import hashlib
+from .token_bytes import TokenRuns, update
 
 
 def incremental_hasher(history, spec, block_size):
@@ -27,11 +28,14 @@ def incremental_hasher(history, spec, block_size):
         hashes = []
         for start in range(done * block_size, full * block_size, block_size):
             digest = hashlib.sha256(parent)
-            for i in range(start, start + block_size):
-                key = keys[i] if i < prompt else f"{context}:output:{i - prompt}"
-                data = key.encode()
-                digest.update(len(data).to_bytes(8, "big"))
-                digest.update(data)
+            if type(keys) is TokenRuns:
+                update(digest, keys, start, start + block_size, context)
+            else:
+                for i in range(start, start + block_size):
+                    key = keys[i] if i < prompt else f"{context}:output:{i - prompt}"
+                    data = key.encode()
+                    digest.update(len(data).to_bytes(8, "big"))
+                    digest.update(data)
             parent = digest.digest()
             hashes.append(parent)
         return hashes

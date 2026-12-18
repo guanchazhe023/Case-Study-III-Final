@@ -163,6 +163,8 @@ class ServingScheduler:
             "first_execution_s": None, "first_token_s": None, "last_token_s": None,
             "generated_tokens": 0, "prefill_active_s": 0.0, "decode_active_s": 0.0,
         }
+        if self._last_queue_view is not None:
+            self._last_queue_view = None
         self._waiting.add(request.request_id)
         self._record_load()
         self._request_dispatch()
@@ -218,6 +220,8 @@ class ServingScheduler:
         start = self.loop.now_s
         self._inflight = (step, start)
         for request_id in step.schedule.preempted_request_ids:
+            if self._last_queue_view is not None:
+                self._last_queue_view = None
             self._waiting.add(request_id)
         for scheduled in step.schedule.requests:
             self._waiting.discard(scheduled.request_id)
@@ -451,6 +455,20 @@ class ServingScheduler:
                     execution_performance=self.execution.performance_stats(),
                     scheduler_runtime=runtime if isinstance(runtime, dict) else asdict(runtime))
 
+    _last_queue_view = None
+
+    def _sync_waiting(self, ids):
+        # Both insertions (new arrival or preemption) invalidate the view.
+        # Any removals then shrink the set. A public snapshot replaces the
+        # set, so it cannot match by identity. Never infer the queue from
+        # a count alone: compare the complete native sequence as well.
+        view = self._last_queue_view
+        if (view is not None and view[0] is self._waiting
+                and len(self._waiting) == len(ids) and view[1] == ids):
+            return
+        self._waiting = set(ids)
+        self._last_queue_view = (self._waiting, ids) if len(ids) > 16 else None
+
     def _record_load(self):
         peaks = getattr(self.load_history, "peak_bytes", None)
         if peaks is None:
@@ -462,7 +480,10 @@ class ServingScheduler:
             args = (True,) if self._fast_session_storage else ()
             storage = self.storage_rpc("storage_snapshot", *args)
             if storage is not None:
-                self._waiting = set(storage["waiting_request_ids"])
+                if self._native_fast_plan:
+                    self._sync_waiting(storage["waiting_request_ids"])
+                else:
+                    self._waiting = set(storage["waiting_request_ids"])
                 self._kv_bytes = storage["referenced_bytes"]
         self.load_history.count += 1
         if self._kv_bytes > peaks[self.cell_id] or self.cell_id not in peaks:

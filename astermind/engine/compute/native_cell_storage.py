@@ -382,16 +382,35 @@ class StorageControlPlane(LatestControlPlane):
         return {"resident_prefix_tokens": resident, "effective_prefix_hit_tokens": effective,
                 "block_ids": ids, "bytes": resident * self.config.kv_bytes_per_token, "state_version": self.version}
 
+    def _compact_state(self, waiting):
+        free = self.pool.get_num_free_blocks()
+        referenced = self.pool.num_gpu_blocks - 1 - free
+        return {"referenced_bytes": referenced * self.config.kv_block_size_tokens
+                * self.config.kv_bytes_per_token,
+                "free_or_reclaimable_blocks": free,
+                "waiting_request_ids": waiting}
+
+    _wire_queue_view = None
+
+    def compact_transport_snapshot(self):
+        """Piggyback snapshot only. Queue contents are private to the pipe."""
+        if type(self) is not StorageControlPlane or self._parked is None:
+            self._wire_queue_view = None
+            return self.storage_snapshot(True)
+        # _parked is a private dict that is only popped, never extended.
+        # Add, abort or preemption invalidates it. Retain the object to
+        # avoid identity reuse. Always read the native free block count.
+        view = self._wire_queue_view
+        if view is None or view[0] is not self._parked or len(view[1]) != len(self._parked):
+            self._wire_queue_view = view = self._parked, list(self._parked)
+        return self._compact_state(view[1])
+
     def storage_snapshot(self, compact=False):
         if compact:
-            free = self.pool.get_num_free_blocks()
-            referenced = self.pool.num_gpu_blocks - 1 - free
-            return {"referenced_bytes": referenced * self.config.kv_block_size_tokens
-                    * self.config.kv_bytes_per_token,
-                    "free_or_reclaimable_blocks": free,
-                    "waiting_request_ids": (list(self._parked) if self._parked is not None else
-                                            [rid for rid, request in self.scheduler.requests.items()
-                                             if request.status.name != "RUNNING"])}
+            waiting = (list(self._parked) if self._parked is not None else
+                       [rid for rid, request in self.scheduler.requests.items()
+                        if request.status.name != "RUNNING"])
+            return self._compact_state(waiting)
         blocks = [b for b in self.pool.blocks if not b.is_null]
         referenced = sum(b.ref_cnt > 0 for b in blocks)
         cached = sum(b.block_hash is not None and self.ready_hashes.get(b.block_id) == b.block_hash for b in blocks)

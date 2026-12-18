@@ -3,6 +3,8 @@
 from dataclasses import replace
 
 from astermind.engine.clock import Time
+from astermind.engine.comm.target_network import TargetRoutes
+from astermind.engine.state.route_cache import PathRouteCache
 from astermind.engine.comm.frame_surrogate import NoRouteError
 from astermind.engine.comm.intra_hierarchy import classify_participants
 from astermind.engine.comm.intra_topology import p2p_ns
@@ -70,6 +72,7 @@ class BatchCommunication:
                            else resource_capacities(routes, runtime.policy))
         self.signature = [] if collect_paths else None
         self.complete_paths = True
+        self.repeated_waves = 0
         self.values = {}
         self.local_times = {}
         self.path_evidence = {} if collect_paths else None
@@ -96,12 +99,43 @@ class BatchCommunication:
                     self.complete_paths = False
         else:
             total = Time.from_ns(plan.startup_ns)
+            # A ring can repeat the very same directed messages.
+            # A full pass of positive hits puts their keys at the end of
+            # the LRU in last-touch order. Immediately repeating that
+            # sequence in the same synchronous quote leaves it unchanged.
+            # No such claim is made across phases, quotes or time steps.
+            cache = None
+            if (len(plan.waves) > 1 and type(self.routes) is TargetRoutes
+                    and self.routes.routing_policy in ("min_hops", "min_propagation")):
+                host = self.routes.network.host
+                if hasattr(host.net, "fast_device_index"):
+                    candidate = getattr(host.net, "_path_route_cache", None)
+                    if (type(candidate) is PathRouteCache and candidate.start is not None and candidate.start <= host.now < candidate.deadline
+                            and type(host.now) is Time and self.time == host.now):
+                        cache = candidate
+            repeat = None
             for wave in plan.waves:
+                # The planner has already constructed and routed every wave.
+                # Only source, destination and actual bytes are read below.
+                if cache is not None:
+                    key = tuple((r["path"][0], r["path"][-1], size) for r, size in wave)
+                if repeat is not None and key == repeat:
+                    self.repeated_waves += 1
+                    total += limit
+                    if paths is not None:
+                        paths.append(paths[-1])
+                    continue
+                if cache is not None:
+                    hits, builds = cache.hits, cache.snapshot_builds
+                    lookups = 0
+                    edge_count = len(self.routes.edges)
                 limit = Time()
                 wave_paths = [] if paths is not None else None
                 for route, size in wave:
                     source, target = route["path"][0], route["path"][-1]
                     if size and source != target:
+                        if cache is not None:
+                            lookups += 1
                         route = self.routes.route(source, target, size)
                         limit = max(limit, self._p2p(plan, route, size, operator.operation))
                         if wave_paths is not None:
@@ -109,6 +143,12 @@ class BatchCommunication:
                 if paths is not None:
                     paths.append(tuple(wave_paths))
                 total += limit
+                if cache is not None:
+                    repeat = key if (lookups > 0 and cache.hits - hits == lookups
+                                      and cache.snapshot_builds == builds and len(self.routes.edges) == edge_count
+                                      and getattr(self.routes, "_checked_supply", None) == (cache, builds)
+                                      and cache.marker == (host.net.revision, id(host.net.edges),
+                                                          id(host.net.link_frames))) else None
         if paths is not None:
             self.signature.append((operator.operation, operator.participants, operator.bytes,
                 plan.estimate.mode, plan.policy.model_dump_json(), plan.selection,
@@ -116,8 +156,8 @@ class BatchCommunication:
         return total
 
     def _path_signature(self, route, size):
-        # Plan waves can use a directed edge many times. Keep every
-        # route lookup (including the native retention order), and reuse
+        # Plan waves can use a directed edge many times. Preserve
+        # the native retention order, and reuse
         # immutable evidence only inside this quote, never across frames.
         key = (tuple(route["path"]), tuple(route["resources"]),
                route["bandwidth_gbps"], route["latency_ns"])
