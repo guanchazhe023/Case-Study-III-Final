@@ -438,7 +438,7 @@ class VLLMSchedulerProcess:
         try:
             if getattr(self, "_fast_steps", False) and command[0] in ("plan_step", "complete_step"):
                 # Step commands contain only time, ID and scalar flags.
-                self._connection.send_bytes(pickle.dumps(command))
+                self._connection.send(command) if isinstance(self._connection,_LocalLane) else self._connection.send_bytes(pickle.dumps(command))
             else:
                 self._connection.send(command)
             timeout_s = (
@@ -619,6 +619,26 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         elif source_model.model_type == "glm_moe_dsa" and scheduler_config.pipeline_parallel_size > 1:
             ranges = pipeline_layer_ranges_for_model(source_model, scheduler_config.pipeline_parallel_size)
             pipeline_partition_value = ",".join(str(end - first) for first, end in ranges)
+        if os.environ.get("W41_TEST_INLINE") == "1":
+            if not session_storage or source_model.model_id!="moonshotai/Kimi-K3" or role!="colocated":
+                raise ValueError("only the isolated K3 test is supported")
+            inline_config=tempfile.TemporaryDirectory(prefix="w41-k3-model-")
+            (Path(inline_config.name)/"config.json").write_bytes(config_file.read_bytes())
+            startup=(replace(scheduler_config,model=inline_config.name),source_root,pool_name,max_batched_tokens,max_requests,
+                     kv_block_size_tokens,available_memory_by_rank,supported_layouts_by_rank,role,True)
+            if export_k3_session_state:startup+= (True,)
+            with _cli_lock:
+                lane=_LocalLane(startup)
+            self._connection=lane
+            self._process=lane
+            self._closed=False
+            self._temporary_model_directory=inline_config
+            self._finalizer=weakref.finalize(self,lane.close)
+            self.runtime_info=self._parse_ready(lane.recv())
+            self._startup_request=startup_request
+            self._startup_model_sha256=startup_model
+            self._startup_available=True
+            return
         temporary = tempfile.TemporaryDirectory(prefix="midlayer-vllm030-model-")
         model_root = Path(temporary.name)
         (model_root / "config.json").write_bytes(config_file.read_bytes())
@@ -708,7 +728,7 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
             raise RuntimeError("invalid fenced scheduler continuation")
         command = ("complete_for_resume", step.schedule.step_id, end)
         try:
-            self._connection.send_bytes(pickle.dumps(command))
+            self._connection.send(command) if isinstance(self._connection,_LocalLane) else self._connection.send_bytes(pickle.dumps(command))
             self._fenced_command = command
         except BaseException:
             self._force_close()
@@ -1998,3 +2018,385 @@ def _finalize_worker(
             process.join(_SHUTDOWN_TIMEOUT_S)
         if temporary_model_directory is not None:
             temporary_model_directory.cleanup()
+
+
+# This path is ONLY for a standalone CPU CLI with matching Python and environment.
+import threading
+_cli_lock=threading.Lock()
+_cli_cpu=None
+_cli_native={}
+class _LocalLane:
+    def __init__(self,startup):
+        self.response=None
+        self.active=True
+        if (not isinstance(startup, tuple) or len(startup) not in (9, 10, 11)
+                or any(flag is not True for flag in startup[9:])):
+            raise ValueError("invalid isolated 0.30 startup packet")
+        (requested, source_root, pool_name, max_batch, max_requests, block_size,
+         budgets, layouts, role) = startup[:9]
+        session_storage = len(startup) >= 10
+        export_k3_session_state = len(startup) == 11
+        if role not in ("colocated", "prefill", "decode") and worker_role_operator_group(role) != "attention":
+            raise ValueError("invalid isolated 0.30 Scheduler role")
+        global _cli_cpu
+        import copy
+        key=hashlib.sha256(pickle.dumps((Path(requested.model,'config.json').read_bytes(),
+            replace(requested,model="content-addressed-k3"),source_root,pool_name,max_batch,max_requests,block_size,
+            budgets,layouts,role,session_storage,export_k3_session_state,
+            os.environ.get('VLLM_PP_LAYER_PARTITION')))).hexdigest()
+        if key not in _cli_native:
+            identity = vllm030_source_identity(source_root)
+            if _cli_cpu is None:_cli_cpu=_install_cpu_device_guard()
+            baseline=_cli_cpu
+            from src.serving.backend.vllm import VLLMBackend
+            from src.serving.kv_cache.vllm_allocation import allocate_vllm030_model_cache, vllm030_worker_cache_specs
+            from src.serving.parallelism.parallel_config import ParallelConfig as MidlayerParallel
+            from src.serving.schedule.backend_protocol import BackendConfig
+            from src.serving.workload.model_config import load_model_config
+            from vllm.config import (
+                CacheConfig, DeviceConfig, ModelConfig, ParallelConfig, SchedulerConfig, SpeculativeConfig, VllmConfig,
+            )
+            from vllm.config.kv_transfer import KVTransferConfig
+            from vllm.v1.core.sched.scheduler import Scheduler
+            from vllm.v1.structured_output import StructuredOutputManager
+            model = load_model_config(requested.model)
+            hybrid_session = session_storage and model.model_id == "moonshotai/Kimi-K3"
+            if export_k3_session_state and not hybrid_session:
+                raise ValueError("K3 session state export requires the pinned Kimi-K3 cache source")
+            if hybrid_session and (role != "colocated" or requested.async_scheduling
+                    or requested.data_parallel_size != 1 or requested.mtp_num_speculative_tokens
+                    or requested.simple_cpu_offload_bytes_per_rank is not None or not requested.enable_chunked_prefill):
+                raise ValueError("K3 native session storage requires synchronous colocated DP1 and chunked prefill")
+            if session_storage and not hybrid_session and (
+                    role != "colocated" or requested.async_scheduling or requested.data_parallel_size != 1
+                    or requested.mtp_num_speculative_tokens or requested.simple_cpu_offload_bytes_per_rank is not None):
+                raise NotImplementedError(
+                    "Fast Mode vLLM 0.30 session storage requires synchronous colocated DP1 "
+                    "without speculative decoding or host KV offload")
+            target_model = ModelConfig(
+                    model=requested.model, skip_tokenizer_init=True, enforce_eager=True,
+                    dtype=requested.dtype, max_model_len=requested.max_model_len,
+                    trust_remote_code=requested.trust_remote_code, runner="generate")
+            target_parallel = ParallelConfig(tensor_parallel_size=requested.tensor_parallel_size,
+                pipeline_parallel_size=requested.pipeline_parallel_size, enable_expert_parallel=requested.enable_expert_parallel)
+            speculative = (None if not requested.mtp_num_speculative_tokens else SpeculativeConfig(
+                method=requested.speculative_method, num_speculative_tokens=requested.mtp_num_speculative_tokens,
+                **({"model": requested.dspark_draft_model} if requested.speculative_method == "dspark" else {}),
+                target_model_config=target_model, target_parallel_config=target_parallel,
+                parallel_drafting=False, disable_padded_drafter_batch=False,
+                use_local_argmax_reduction=False, draft_sample_method="greedy"))
+            cache_config = CacheConfig(
+                block_size=block_size, gpu_memory_utilization=requested.gpu_memory_utilization,
+                cache_dtype="fp8_ds_mla" if model.model_type == "deepseek_v4" else "auto",
+                enable_prefix_caching=requested.enable_prefix_caching,
+                **({"mamba_block_size": requested.max_model_len} if model.model_id == "moonshotai/Kimi-K3" else {}))
+            simple_cpu_bytes = requested.simple_cpu_offload_bytes_per_rank
+            if simple_cpu_bytes is None:
+                kv_transfer = None
+            else:
+                kv_transfer = KVTransferConfig(
+                    kv_connector="SimpleCPUOffloadConnector", kv_role="kv_both",
+                    kv_buffer_device="cpu", kv_load_failure_policy="fail",
+                    kv_connector_extra_config={
+                        "cpu_bytes_to_use": simple_cpu_bytes * target_parallel.world_size,
+                        "cpu_bytes_to_use_per_rank": simple_cpu_bytes,
+                        "lazy_offload": False,
+                        "kv_offload_backend": "cpu",
+                    })
+            native = VllmConfig(
+                model_config=target_model,
+                scheduler_config=SchedulerConfig(
+                    max_model_len=requested.max_model_len, is_encoder_decoder=False,
+                    max_num_batched_tokens=max_batch, max_num_seqs=max_requests,
+                    enable_chunked_prefill=requested.enable_chunked_prefill,
+                    long_prefill_token_threshold=requested.long_prefill_token_threshold,
+                    async_scheduling=requested.async_scheduling),
+                cache_config=cache_config,
+                device_config=DeviceConfig(device="cpu"),
+                parallel_config=target_parallel,
+                speculative_config=None if requested.speculative_method == "dspark" else speculative,
+                kv_transfer_config=kv_transfer,
+            )
+            if requested.speculative_method == "dspark":
+                # The CPU SDK cannot construct the full V2/Triton runner config.
+                # Attach the independently native-validated SpeculativeConfig only
+                # for allocator/Scheduler control-plane projection, as in its SDK
+                # reference test. This does not bind a runner or model execution.
+                native.speculative_config = speculative
+            if requested.async_scheduling:
+                # CpuPlatform disables async because CPU model execution does not
+                # need it. This guarded process executes no model; restore the
+                # target GPU Scheduler control-plane mode before construction.
+                native.scheduler_config.async_scheduling = True
+            if requested.chunked_prefill_override is not None:
+                # CPU MLA can rewrite these fields for its runner. This process
+                # only schedules the simulated GPU model, so retain the Cell policy.
+                native.scheduler_config.enable_chunked_prefill = requested.chunked_prefill_override
+                native.scheduler_config.max_num_batched_tokens = max_batch
+            assert hybrid_session
+            _cli_native[key]=(native,model,identity)
+        native,model,identity=_cli_native[key]
+        baseline=_cli_cpu
+        native=copy.deepcopy(native)
+        hybrid_session=True
+        if hybrid_session:
+            from astermind.engine.compute.hybrid_session import start_hybrid_k3_session
+
+            effective, control = start_hybrid_k3_session(
+                native, model, requested, pool_name, role, budgets, layouts, source_root, identity,
+                export_step_state=export_k3_session_state,
+            )
+            _verify_no_accelerator_access(baseline)
+
+            self.control=control
+            self.it=_local_commands(self,control,baseline)
+            next(self.it)
+            self.response=("ready",effective,control.runtime_info)
+            return
+        raise RuntimeError("K3 only")
+    def send(self,item):
+        if item[0] in ("ok","error"):
+            if self.response is not None:raise RuntimeError("reply not consumed")
+            self.response=item
+            return
+        if not self.active or self.response is not None:raise RuntimeError("busy")
+        try:self.it.send(item)
+        except StopIteration:
+            self.active=False
+            if item[0]!="close":raise
+        except BaseException:
+            self.active=False
+            raise
+    def recv(self):
+        data,self.response=self.response,None
+        if data is None:raise RuntimeError("missing response")
+        return data
+    def poll(self,t):return self.response is not None
+    def is_alive(self):return self.active
+    def close(self):
+        self.active=False
+        self.it.close()
+    def terminate(self):self.close()
+    def join(self,t):pass
+
+def _local_commands(connection: Connection, control_plane: Any,
+                              baseline_libraries: frozenset[str]) -> None:
+    pending_steps: deque[Any] = deque()
+    commands_since_device_audit = 0
+    fast_steps = False
+    last_waiters = None
+
+    def compact_state():
+        # A private ordered pipe delivers every pair in full. Only its
+        # piggyback snapshots use this encoding. Ordinary explicit queries
+        # still return a complete independent list, even with a backlog.
+        nonlocal last_waiters
+        capture = getattr(control_plane, "compact_transport_snapshot", None)
+        state = capture() if capture is not None else control_plane.storage_snapshot(True)
+        if "waiting_request_ids" not in state:
+            last_waiters = None
+            return state
+        waiting = state["waiting_request_ids"]
+        if len(waiting) <= 16:
+            last_waiters = None
+        elif waiting == last_waiters:
+            state["waiting_request_ids"] = None
+        else:
+            last_waiters = waiting
+        return state
+
+    while True:
+        command = yield
+        if not isinstance(command, tuple) or not command:
+            raise TypeError("vLLM scheduler command must be a non-empty tuple")
+        name = command[0]
+        if name == "add_request":
+            if len(command) != 2:
+                raise ValueError("add_request command has invalid arity")
+            control_plane.add_request(command[1])
+            result = None
+        elif name == "add_requests":
+            if len(command) != 2 or not isinstance(command[1], tuple):
+                raise ValueError("add_requests command is invalid")
+            control_plane.add_requests(command[1])
+            result = None
+        elif name == "omit_fast_record_history":
+            if (len(command) != 1 or pending_steps or control_plane.specs
+                    or not control_plane.runtime_info.get("session_storage")):
+                raise ValueError("Fast summary must precede admission")
+            control_plane._omit_record_history = True
+            result = None
+        elif name in ("enable_fast_steps", "enable_fast_transport"):
+            if (len(command) != 1 or pending_steps or
+                    control_plane.scheduler_config.scheduler_version != "0.30.0"):
+                raise ValueError("expected idle vLLM 0.30 control plane")
+            fast_steps = True
+            if name == "enable_fast_steps":
+                control_plane._fast_steps_enabled = True
+            elif control_plane.runtime_info.get("session_storage"):
+                # No change to grouped scheduling or page accounting.
+                control_plane._fast_grouped_transport = True
+            result = None
+        elif name == "plan_step":
+            if len(command) != 2:
+                raise ValueError("plan_step command has invalid arity")
+            result = control_plane.plan_step(command[1])
+            if result is not None:
+                pending_steps.append(result)
+        elif name == "enable_modeled_simple_cpu_offload":
+            if len(command) != 1 or pending_steps:
+                raise ValueError("SimpleCPU modeling requires an unused Scheduler")
+            control_plane.enable_modeled_simple_cpu_offload()
+            result = None
+        elif name == "take_modeled_simple_cpu_releases":
+            if len(command) != 1 or pending_steps:
+                raise ValueError("SimpleCPU release query requires no pending steps")
+            result = control_plane.take_modeled_simple_cpu_releases()
+        elif name == "probe_simple_cpu_connector":
+            if len(command) != 2 or pending_steps:
+                raise ValueError("SimpleCPU probe requires requests and no pending steps")
+            result = control_plane.probe_simple_cpu_connector(command[1])
+        elif name == "drain_steps":
+            if len(command) != 2:
+                raise ValueError("drain_steps command has invalid arity")
+            result = control_plane.drain_steps(command[1])
+            steps_by_id = {step.schedule.step_id: step
+                for step in (*pending_steps, *result[0])}
+            pending_ids = control_plane.pending_step_ids()
+            if len(steps_by_id) != len(pending_steps) + len(result[0]):
+                raise RuntimeError("vLLM drain returned a duplicate step ID")
+            pending_steps.clear()
+            pending_steps.extend(steps_by_id[step_id] for step_id in pending_ids)
+        elif name in ("complete_step", "complete_for_resume"):
+            if name == "complete_for_resume":
+                if (len(command) != 3 or not fast_steps or len(pending_steps) != 1
+                        or pending_steps[0].finished_request_ids
+                        or not control_plane.runtime_info.get("session_storage")):
+                    raise ValueError("invalid native Fast continuation")
+                command = (*command, False, False, False)
+            if len(command) != 6:
+                raise ValueError("complete_step command has invalid arity")
+            if not pending_steps:
+                raise RuntimeError("no pending vLLM step to complete")
+            if pending_steps[0].schedule.step_id != command[1]:
+                raise ValueError(
+                    "vLLM completion step ID does not match the oldest "
+                    "pending step")
+            result = control_plane.complete_step(
+                pending_steps[0],
+                command[2],
+                execute_model=command[3],
+                execute_transfers=command[4],
+                sample_tokens=command[5],
+            )
+            pending_steps.popleft()
+        elif name in ("retain_pd_kv", "release_pd_kv", "reserve_pd_destination"):
+            if len(command) != 2:
+                raise ValueError("PD cache command has invalid arity")
+            if name == "retain_pd_kv":
+                result = control_plane.retain_pd_kv(command[1])
+            elif name == "release_pd_kv":
+                result = control_plane.release_pd_kv(command[1])
+            else:
+                result = control_plane.reserve_pd_destination(command[1])
+        elif name in _SESSION_STORAGE_COMMANDS and control_plane.runtime_info.get("session_storage") is True:
+            result = getattr(control_plane, name)(*command[1:])
+        elif name == "has_work":
+            if len(command) != 1:
+                raise ValueError("has_work command has invalid arity")
+            result = control_plane.has_work()
+        elif name == "measure_scheduler_service":
+            if len(command) not in (5, 6):
+                raise ValueError(
+                    "Scheduler service measurement command has invalid arity")
+            if pending_steps:
+                raise RuntimeError(
+                    "Scheduler service measurement requires no pending steps")
+            arguments = dict(sample_count=command[1], requests_per_batch=command[2],
+                prompt_tokens=command[3], output_tokens=command[4])
+            include_step_records = len(command) == 6
+            if include_step_records:
+                if command[5] is not True or control_plane.scheduler_config.scheduler_version != "0.30.0":
+                    raise ValueError("source-bound Scheduler step measurements require explicit0.30 opt-in")
+                import inspect
+                scheduler_type = type(control_plane.scheduler)
+                source_root = Path(control_plane.runtime_info["source_identity"]["source_root"]).resolve()
+                source_files = []
+                for parent in scheduler_type.__mro__:
+                    if not parent.__module__.startswith("vllm.v1.core.sched."):
+                        continue
+                    source_file = inspect.getsourcefile(parent)
+                    if source_file is None:
+                        raise RuntimeError("actual Scheduler class has no source file")
+                    source_path = Path(source_file).resolve()
+                    relative = source_path.relative_to(source_root)
+                    source_files.append({"class": parent.__module__ + "." + parent.__name__,
+                        "path": str(source_path), "relative_path": str(relative),
+                        "sha256": hashlib.sha256(source_path.read_bytes()).hexdigest()})
+                if not source_files:
+                    raise RuntimeError("actual Scheduler class source is outside the pinned checkout")
+                source = {"source_identity": control_plane.runtime_info["source_identity"],
+                    "scheduler_class": scheduler_type.__name__,
+                    "scheduler_constructor": scheduler_type.__module__ + "." + scheduler_type.__name__,
+                    "scheduler_source_files": source_files, "worker_pid": os.getpid(),
+                    "control_workload": {"platform": "cpu",
+                        "enable_prefix_caching": control_plane.scheduler.cache_config.enable_prefix_caching,
+                        "log_stats": control_plane.scheduler.log_stats,
+                        "admission_batch_sizes": [command[2]]}}
+                arguments["include_step_records"] = True
+            result = control_plane.measure_scheduler_service(**arguments)
+            if include_step_records:
+                for entry in source_files:
+                    if hashlib.sha256(Path(entry["path"]).read_bytes()).hexdigest() != entry["sha256"]:
+                        raise RuntimeError("Scheduler source changed during the measurement")
+                result = {"samples": result, "source": source}
+        elif name == "close":
+            if len(command) != 1:
+                raise ValueError("close command has invalid arity")
+            if pending_steps:
+                raise RuntimeError(
+                    "cannot close vLLM Scheduler with pending steps")
+            if control_plane.scheduler_config.scheduler_version == "0.30.0":
+                control_plane.close()
+            else:
+                control_plane.assert_mtp_contract_exhausted()
+            _verify_no_accelerator_access(baseline_libraries)
+            connection.send(("ok", None))
+            break
+        else:
+            raise ValueError(f"unknown vLLM scheduler command: {name!r}")
+        commands_since_device_audit += 1
+        if commands_since_device_audit == _DEVICE_AUDIT_COMMAND_INTERVAL:
+            _verify_no_accelerator_access(baseline_libraries)
+            commands_since_device_audit = 0
+        else:
+            _verify_no_cuda_context()
+        if name == "complete_for_resume":
+            # The existing complete_step above (including device audit) has
+            # finished. Keep both snapshots and the native plan, even None.
+            updated = compact_state()
+            planned = control_plane.plan_step(command[2])
+            if planned is not None:
+                pending_steps.append(planned)
+            commands_since_device_audit += 1
+            if commands_since_device_audit == _DEVICE_AUDIT_COMMAND_INTERVAL:
+                _verify_no_accelerator_access(baseline_libraries)
+                commands_since_device_audit = 0
+            else:
+                _verify_no_cuda_context()
+            packet = getattr(control_plane, "_wire_step", None)
+            if planned is not None and packet is not None and packet.step is planned:
+                planned = packet.step
+            pair = result, updated, planned, compact_state()
+            connection.send(("ok", pair))
+        elif fast_steps and name in ("plan_step", "complete_step"):
+            # Send only after native schedule/update and all device checks.
+            # No speculative plan: arrivals can still join the next batch.
+            if control_plane.runtime_info.get("session_storage") is True:
+                packet = getattr(control_plane, "_wire_step", None)
+                if name == "plan_step" and packet is not None and packet.step is result:
+                    result = packet.step
+                result = (result, compact_state())
+            connection.send(("ok", result))
+        else:
+            connection.send(("ok", result))
