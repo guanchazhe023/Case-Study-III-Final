@@ -39,6 +39,9 @@ for anchor,label in [
     if label == "ready":
         assert src.count(anchor)==1
         src=src.replace(anchor,'\n        _stamp("ready")'+anchor)
+        clone = '            control.runtime_info["worker_pid"] = os.getpid()'
+        if clone in src:
+            src = src.replace(clone, clone + '\n            globals()["_stamp"]("ready")')
     else:
         before(anchor, f'_stamp("{label}")')
 before("                request_runner = RequestWorker(control_plane, cell_compute, command[5], audit_device)",

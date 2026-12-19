@@ -128,6 +128,7 @@ class BoundCommunicationPlan:
         self.capacities = None
         self.prepare_ms = 0.
         self._shape_prices = {}
+        self.private_local = False
         self._binding = None
         self._partial = FrameQuoteMemo()
         self._requires_quote = set()
@@ -207,6 +208,12 @@ class BoundCommunicationPlan:
             node.satellite_id for node in quote.routes.frame.node_states.values()
             if node.attributes.get('intra_hierarchy'))
         self.cell_owners = {quote.routes.topology.devices[rank].satellite for rank in self.pricing.devices}
+        # PrivateRoutes has no host LRU and no time-dependent route choice.
+        # Limit the generic quote shortcut to a single satellite. All live
+        # operators still enter the Engine at their actual release ticks.
+        from ..cell_network import PrivateRoutes
+        self.private_local = (type(quote.routes) is PrivateRoutes and len(self.cell_owners) == 1
+                              and self._isolated())
         self.local.clear()
         self.inter.clear()
         self.pairs.clear()
@@ -368,8 +375,8 @@ class BoundCommunicationPlan:
                 self.direct = self.direct_factory(self, quote)
             except (UnsupportedFormation, NoRouteError):
                 self.stats['direct_fallback'] += 1
-        # Never cache a price produced by a generic estimator or a partial
-        # binding. RankProgram and placement belong to this executor. Every
+        # Outside immutable private paths, only fully bound prices can be
+        # reused. RankProgram and placement belong to this executor. Every
         # directed edge is rebound before comparing actual cost functions,
         # including each EP peer. Equal deadlines or satellite IDs alone
         # are insufficient. Retain objects rather than recyclable id()s.
@@ -382,7 +389,7 @@ class BoundCommunicationPlan:
         )
         binding = (self.pricing.program, tuple(self.pairs.items()),
                    tuple(self.local_classes.items()), type(self.direct))
-        if not self._cacheable or binding != self._binding:
+        if self.private_local or not self._cacheable or binding != self._binding:
             self._shape_prices.clear()
         self._binding = binding
         self.prepare_ms = (perf_counter() - stamp) * 1000
@@ -411,13 +418,14 @@ class BoundCommunicationPlan:
         # DirectGroups._histograms. DP totals alone would alias distinct
         # replica distributions. Observers require all original calls.
         shape = None
-        if self._cacheable and observe is None:
+        private = self.private_local and self._isolated()
+        if (self._cacheable or private) and observe is None:
             shape = tuple(batch.replica_tokens), tuple(batch.replica_logits)
             cached = self._shape_prices.get(shape)
             if cached is not None:
                 self.stats["shape_hits"] += 1
                 return cached, self.deadline
-        if (observe is None and (not self._cacheable or shape in self._requires_quote)
+        if (observe is None and not private and (not self._cacheable or shape in self._requires_quote)
                 and self._isolated()):
             # Even one non-bindable transfer requires the original Comm
             # planner. Keep its route witnesses and replay its LRU touches
@@ -481,12 +489,14 @@ class BoundCommunicationPlan:
                         reference = BatchCommunication(runtime)
                     total += max(self.pricing._expert_seconds(reference, group, batch) for group in groups)
             total += sum(max(map(duration, phase), default=0.) for phase in boundary)
-        if shape is not None and reference is not None:
+        if shape is not None and reference is not None and not self.private_local:
             # A registered profile can decline a particular payload.
             if len(self._requires_quote) < 1024:
                 self._requires_quote.add(shape)
-        if shape is not None and reference is None:
-            if len(self._shape_prices) >= 1024:
+        elif shape is not None:
+            if self.private_local and len(self._shape_prices) >= 128:
+                self._shape_prices.pop(next(iter(self._shape_prices)))
+            elif len(self._shape_prices) >= 1024:
                 self._shape_prices.clear()
             self._shape_prices[shape] = total
             self.stats["shape_inserts"] += 1

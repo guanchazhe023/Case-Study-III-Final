@@ -1,8 +1,8 @@
 """One disposable, CPU-only model inspection per Fast simulation.
 
-Only the vLLM registry's model class description is published. Workers read it
-via the ordinary registry loader (including the module hash check). No weights,
-KV pages, timings, scheduler objects or model instances are transferred.
+The registry loader checks the model class metadata. On Linux the case-local
+server can also fork a pristine CPU scheduler. Each fork owns its mutations.
+No weights, populated KV pages, timings or states from past cases are loaded.
 """
 from contextvars import ContextVar
 from pathlib import Path
@@ -108,12 +108,16 @@ def start(root, cells, identities, share_imports=False):
     if len(hashes) != 1:
         return None
     arch = json.loads((root / cells[0].model).read_bytes()).get("architectures")
-    if arch not in (["Qwen3ForCausalLM"], ["KimiK3ForConditionalGeneration"]):
+    if arch not in (["Qwen3ForCausalLM"], ["Qwen3MoeForCausalLM"], ["LlamaForCausalLM"],
+                    ["DeepseekV3ForCausalLM"], ["KimiK3ForConditionalGeneration"]):
         return None
+    automatic = share_imports is None
+    if automatic:
+        share_imports = len(cells) > 1 and hasattr(os, "fork") and Path("/proc/self/task").is_dir()
     try:
         return CaseModelInfo(Path(source).resolve(), Path(python).absolute(), hashes.pop(), arch[0], share_imports)
     except OSError:
-        if share_imports:
+        if share_imports and not automatic:
             raise
         return None  # No speculative helper available. Native startup remains authoritative.
 

@@ -69,7 +69,7 @@ edit(server,tags([
     ('            children = set()', 'preloaded'),
     ('                read_end, write_end = os.pipe()', 'fork'),
     ('                os.close(handle)', 'fork.end'),
-    ('                        sdk._vllm030_pipe_worker(handle, str(root/"ready"))','child'),
+    ('                        if clone is None:', 'child'),
     ('        with self.lock:\n            self.pipe.send((env[','queue'),
     ('            self.pipe.send((env[','lock'),
 ]))

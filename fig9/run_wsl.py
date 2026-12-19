@@ -11,6 +11,7 @@ root=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser()
 p.add_argument("--distro",default="AsterMind-11-95f3838ff7b1")
 p.add_argument("--output",type=Path)
+p.add_argument("--source-revision",help="Use a committed engine for a cold A/B run with the same measurement scripts")
 p.add_argument("--time-startup",action="store_true",help="Measure cold Qwen3 worker initialization in the disposable archive")
 p.add_argument("--deep-startup",action="store_true",help="Trace parent, preload server and worker initialization in the scratch copy")
 p.add_argument("--no-preinspect",action="store_true",help="Use original cold initialization for --fresh")
@@ -20,6 +21,9 @@ p.add_argument("--ring",type=int,choices=[16,32,64,96,128])
 p.add_argument("--sharechat-seconds",type=int,help="Replay a ShareChat weekday window on the ring")
 p.add_argument("--sharechat-start",type=int,default=0,help="Start second in the ShareChat weekday trace")
 p.add_argument("--context-limit",type=int,default=40960)
+p.add_argument("--load-rates",type=int,nargs="+",help="Independent constant-rate pulses on the ring, in requests/s")
+p.add_argument("--pulse-seconds",type=int,default=4)
+p.add_argument("--lengths",type=int,nargs=2,default=[32768,16],metavar=("INPUT","OUTPUT"))
 p.add_argument("--dynamic-pairs",action="store_true",help="Send 2N simultaneous unpinned requests per ring burst")
 p.add_argument("--time-selection",action="store_true",help="Time route selection and capture representative Cell estimates in the scratch archive")
 p.add_argument("--time-replay",action="store_true",help="Measure exclusive main wall time and Cell CPU in the scratch archive")
@@ -33,6 +37,7 @@ mode.add_argument("--startup-ab",action="store_true",help="Compare Kimi-K3 Fast 
 mode.add_argument("--fresh",choices=["request","batch"],help="Build an independent orbital Fast case and measure QoS")
 mode.add_argument("--test",action="store_true",help="Run runtime tests without replay")
 mode.add_argument("--test-fast",action="store_true",help="Run Fast and startup tests without replay")
+mode.add_argument("--scenario",type=Path,help="Pass an unmodified config to scripts/run_fast_offline.py")
 mode.add_argument("--requests", choices=["optical","static","control","native"])
 mode.add_argument("--wildchat-window", type=int, help="Start second of a 300 s window from the full WildChat trace")
 p.add_argument("--trace", type=Path, help="Compressed-day session_requests.jsonl for --wildchat-window")
@@ -43,6 +48,11 @@ mode.add_argument("--optical",action="store_true",help="Check one two-satellite 
 mode.add_argument("--cell-only",action="store_true",help="Compare against archived engine results")
 mode.add_argument("--ablation",action="store_true",help="Hold workload and physical links fixed and isolate local compaction")
 args=p.parse_args()
+if args.load_rates:
+    if (not args.ring or args.sharechat_seconds or args.dynamic_pairs or min(args.load_rates)<1
+            or min(args.lengths)<1 or args.lengths[1]<2 or sum(args.lengths)>args.context_limit
+            or not 1<=args.pulse_seconds<=60 or len(args.load_rates)>60):
+        p.error("use --load-rates with a ring, positive rates, valid token lengths and 1–60 s pulses")
 if args.sharechat_seconds is not None and not (
         args.fresh=="request" and args.ring and args.trace and 0<args.sharechat_seconds<=86400
         and not (args.time_selection or args.dynamic_pairs)):
@@ -79,6 +89,10 @@ if not (args.test or args.test_fast or args.detail or args.optical or args.basel
 rev="3254279f2361a45ffc89551924eb9478ece81614"
 tmp=args.collect or "/tmp/fig9-"+uuid.uuid4().hex
 import re
+if args.source_revision:
+    if not re.fullmatch("[0-9a-f]{7,40}",args.source_revision):
+        p.error("provide a local Git commit hash")
+    rev=sp.check_output(["git","rev-parse","--verify",args.source_revision+"^{commit}"],cwd=root,text=True).strip()
 if not re.fullmatch("/tmp/fig9-[a-z0-9-]+",tmp):
     raise ValueError(tmp)
 def linux(*cmd,**kw):
@@ -91,9 +105,23 @@ if not args.collect:
         if src.wait(): raise RuntimeError("git archive failed")
     overlay=io.BytesIO()
     with tarfile.open(fileobj=overlay,mode="w") as tar:
+        if args.scenario:
+            tar.add(args.scenario,arcname="scenario.json")
         if args.fresh:
             tar.add(root/"fig9"/"fresh_case.py",arcname="fresh_case.py")
             tar.add(root/"fig9"/"scale_case.py",arcname="scale_case.py")
+            if args.load_rates:
+                pulses = dict(rates=args.load_rates,seconds=args.pulse_seconds,max_len=args.context_limit)
+                if args.trace:
+                    from sharechat import pressure_lengths
+                    pulses.update(pressure_lengths(args.trace,max(args.load_rates)*args.pulse_seconds,
+                                                   args.context_limit,981037))
+                else:
+                    pulses["lengths"]=args.lengths
+                payload = __import__("json").dumps(pulses).encode()
+                entry = tarfile.TarInfo("pulses.json")
+                entry.size = len(payload)
+                tar.addfile(entry,io.BytesIO(payload))
             if args.sharechat_seconds:
                 from sharechat import prepare
                 doc = prepare(args.trace,args.sharechat_seconds,args.context_limit,args.sharechat_start)
@@ -132,7 +160,7 @@ if not args.collect:
                               cwd=root).decode().split("\0")
         names+=sp.check_output(["git","ls-files","--others","--exclude-standard","-z",
                                "astermind","tests"],cwd=root).decode().split("\0")
-        for name in ([] if args.baseline_test else names):
+        for name in ([] if args.baseline_test or args.source_revision else names):
             if name.endswith(".py") and (root/name).is_file():
                 tar.add(root/name,arcname=name)
     linux("tar","-xf","-","-C",tmp,input=overlay.getvalue())
@@ -203,6 +231,10 @@ export XDG_CACHE_HOME=$PWD/fresh-cache HF_HOME=$PWD/fresh-cache/hf
 python -u {'memory_probe.py ' if args.ring else ''}fresh_case.py {args.fresh} {'--no-preinspect' if args.no_preinspect else ''} {'--share-imports' if args.share_imports else ''}
 {'cp memory.csv fresh/' if args.ring else ''}
 tar -czf fresh.tgz fresh"""
+    if args.scenario:
+        run = """export XDG_CACHE_HOME=$PWD/fresh-cache HF_HOME=$PWD/fresh-cache/hf
+python -u scripts/run_fast_offline.py scenario.json fresh --compress-trace
+tar -czf fresh.tgz fresh"""
     if args.startup_ab:
         flags = "--placement cell --cells 2 --workers 2 --request-level --count-events"
         run = ("export FIG9_STAGE_PROBE=light\npython stage_probe.py\n"
@@ -248,7 +280,7 @@ if args.startup_ab:
         assert old["summary"][key]==new["summary"][key],key
     print("Kimi-K3 matched",old["completed"],old["summary"]["counts"],old["init"],new["init"])
     sys.exit(0)
-if args.fresh:
+if args.fresh or args.scenario:
     payload=linux("cat",tmp+"/fresh.tgz",stdout=sp.PIPE).stdout
     args.output.mkdir(parents=True,exist_ok=False)
     with tarfile.open(fileobj=io.BytesIO(payload),mode='r:gz') as tar:

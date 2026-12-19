@@ -61,7 +61,10 @@ def main():
                         help="Cache up to 4096 exact compute estimates per Cell for batches of at most 12 rows")
     parser.add_argument("--compress-trace", action="store_true", help="Store the communication log losslessly in compressed chunks")
     startup = parser.add_mutually_exclusive_group()
-    startup.add_argument("--share-cpu-imports", action="store_true", help="Case-local Linux CPU preloader for homogeneous native Fast Cells")
+    startup.add_argument("--share-cpu-imports", action="store_true", default=None,
+                         help="Require case-local CPU sharing (automatic on eligible multi-Cell Linux runs)")
+    startup.add_argument("--no-share-cpu-imports", action="store_false", dest="share_cpu_imports",
+                         help="Start separate native worker interpreters")
     startup.add_argument("--no-preinspect", action="store_true", help="Inspect the model independently in each worker")
     args = parser.parse_args()
     if args.output.exists():
@@ -84,6 +87,7 @@ def main():
         print("Warning. " + message, file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=False)
     with Simulation(cfg, preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports) as sim:
+        settings["share_cpu_imports"] = sim.share_cpu_imports
         settings["routing_policy"] = sim.host.spec.routing_policy
         summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops,
                                           cache_estimates=args.cache_estimates, compress_trace=args.compress_trace)

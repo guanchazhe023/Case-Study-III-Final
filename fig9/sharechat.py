@@ -3,6 +3,22 @@ import json
 from collections import Counter
 from hashlib import sha256
 
+
+def pressure_lengths(path, count, max_len, seed):
+    """Sample whole prompt/output/byte tuples for independent-turn pressure tests."""
+    from random import Random
+    pairs, digest = [], sha256()
+    with path.open("rb") as file:
+        for line in file:
+            digest.update(line)
+            r = json.loads(line)
+            n, m = r["prompt_tokens"], r["output_tokens"]
+            if n+m <= max_len and m > 1:
+                assert r["output_bytes"] == 4*m
+                pairs.append((n,m,r["input_bytes"]))
+    return dict(samples=Random(seed).sample(pairs,count),eligible=len(pairs),
+                source_sha256=digest.hexdigest(),seed=seed)
+
 def prepare(path, seconds, max_len, start_s=0):
     if not 0 <= start_s < start_s+seconds <= 86400:
         raise ValueError("window must lie within one trace day")

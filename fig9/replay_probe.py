@@ -118,7 +118,7 @@ def patch_scratch():
         path.write_text(src)
 
     replace(driver, [
-        ("        if len(commands) > 1:", "        self.probe.widths[len(commands)] += 1\n        if len(commands) > 1:"),
+        ("        split = len(commands) > 1", "        self.probe.widths[len(commands)] += 1\n        split = len(commands) > 1"),
         ("self._receive(key, future.result())", "self._receive(key, self.probe.wait(future))"),
         ("self._receive(key, self.sim.cells[key].cell_worker.advance_requests(*args))",
          "self._receive(key, self.probe.single(self.sim.cells[key].cell_worker.advance_requests, args))"),

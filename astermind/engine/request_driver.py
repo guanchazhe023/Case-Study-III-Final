@@ -170,7 +170,12 @@ class RequestDriver:
                 capacity = cfg.num_kv_blocks * cfg.kv_block_size_tokens * cfg.kv_bytes_per_token
             options = dict(capacity=capacity, storage=cell.storage_enabled, max_model_len=cell.max_model_len)
             commands[key] = (at, boundary, self.arrivals.pop(key, ()), self.replies.pop(key, ()), options)
-        if len(commands) > 1:
+        # Native Cells already have independent pipes and processes. Send all
+        # grants first, then consume the same replies in deterministic order.
+        # Keep the threaded path for synchronous third-party adapters.
+        split = len(commands) > 1 and all(
+            hasattr(type(self.sim.cells[k].cell_worker), "submit_advance") for k in commands)
+        if len(commands) > 1 and not split:
             if self.pool is None:
                 self.pool = ThreadPoolExecutor(max_workers=len(self.sim.cells))
             pending = {k: self.pool.submit(self.sim.cells[k].cell_worker.advance_requests, *args)
@@ -178,8 +183,19 @@ class RequestDriver:
             for key, future in pending.items():
                 self._receive(key, future.result())
         else:
-            for key, args in commands.items():
-                self._receive(key, self.sim.cells[key].cell_worker.advance_requests(*args))
+            pending = {}
+            try:
+                if split:
+                    for key, args in commands.items():
+                        worker = self.sim.cells[key].cell_worker
+                        worker.submit_advance(*args)
+                        pending[key] = worker
+                for key, args in commands.items():
+                    pending.pop(key, None)
+                    self._receive(key, self.sim.cells[key].cell_worker.advance_requests(*args))
+            finally:
+                for worker in pending.values():
+                    worker._force_close()
         return bool(commands)
 
     def close(self):

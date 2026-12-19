@@ -1,5 +1,6 @@
 """Opt-in Linux CPU dependency sharing, restricted to one simulation."""
 from pathlib import Path
+from dataclasses import replace
 from multiprocessing import get_context, reduction
 import os
 import select
@@ -57,9 +58,9 @@ class Server:
         finally:
             remote.close()
 
-    def spawn(self, child, env):
+    def spawn(self, child, env, startup):
         with self.lock:
-            self.pipe.send((env["VLLM_CACHE_ROOT"], env.get("VLLM_PP_LAYER_PARTITION")))
+            self.pipe.send((env["VLLM_CACHE_ROOT"], env.get("VLLM_PP_LAYER_PARTITION"), startup))
             reduction.send_handle(self.pipe, child.fileno(), self.process.pid)
             if not self.pipe.poll(180):
                 raise TimeoutError("vLLM import server did not respond")
@@ -89,6 +90,12 @@ class Server:
 def check_single_thread():
     if len(list(Path("/proc/self/task").iterdir())) != 1:
         raise RuntimeError("refusing to fork a multithreaded vLLM interpreter")
+
+
+def template_inputs(startup):
+    """Compare every scheduler/allocator input except the random model directory."""
+    requested, *args = startup
+    return (replace(requested, model="<case>"), *args, (Path(requested.model)/"config.json").read_bytes())
 
 
 def run(fd, source, arch, root):
@@ -125,6 +132,10 @@ def run(fd, source, arch, root):
             gc.collect()
             gc.freeze()
             children = set()
+            pristine = None
+            # Only the existing CPU session path can use an empty, synchronous
+            # native scheduler. No RPC or admission ever runs in the parent.
+            allow_template = arch != "KimiK3ForConditionalGeneration"
             while True:
                 command = conn.recv()
                 if command == "confirm":
@@ -139,8 +150,30 @@ def run(fd, source, arch, root):
                             children.remove(command)
                     conn.send(None)
                     continue
-                cache, partition = command
+                cache, partition, startup = command
                 handle = reduction.recv_handle(conn)
+                requested = startup[0]
+                clone = None
+                if (allow_template and len(startup) == 10 and startup[9] is True
+                        and not requested.async_scheduling and not requested.mtp_num_speculative_tokens
+                        and not requested.dspark_draft_model and not requested.trust_remote_code
+                        and requested.simple_cpu_offload_bytes_per_rank is None):
+                    key = template_inputs(startup)
+                    if pristine is None:
+                        if partition is not None:
+                            os.environ["VLLM_PP_LAYER_PARTITION"] = partition
+                        # Keep config.json alive independently of any one Cell.
+                        (root/"config.json").write_bytes(key[-1])
+                        packet = (replace(requested, model=str(root)), *startup[1:])
+                        empty = sdk._vllm030_pipe_worker(None, str(root/"ready"), prepare=packet)
+                        pristine = key, empty
+                        template_partition = partition
+                        os.environ.pop("VLLM_PP_LAYER_PARTITION", None)
+                        import astermind.engine.compute.fast_mode.prefix
+                        gc.collect()
+                        gc.freeze()
+                    if partition == template_partition and key == pristine[0]:
+                        clone = pristine
                 check_single_thread()
                 read_end, write_end = os.pipe()
                 pid = os.fork()
@@ -151,7 +184,10 @@ def run(fd, source, arch, root):
                         os.environ["VLLM_CACHE_ROOT"] = cache
                         if partition is not None:
                             os.environ["VLLM_PP_LAYER_PARTITION"] = partition
-                        sdk._vllm030_pipe_worker(handle, str(root/"ready"))
+                        if clone is None:
+                            sdk._vllm030_pipe_worker(handle, str(root/"ready"))
+                        else:
+                            sdk._vllm030_pipe_worker(handle, str(root/"ready"), pristine=clone)
                     except BaseException:
                         traceback.print_exc()
                         os._exit(1)

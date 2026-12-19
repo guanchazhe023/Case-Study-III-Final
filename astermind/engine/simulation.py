@@ -30,7 +30,7 @@ class Simulation:
         on_batch_complete=None,
         cell_init_workers=None,
         preinspect_model=True,
-        share_cpu_imports=False,
+        share_cpu_imports=None,
     ):
         self.cells = {}
         self._model_inspection = None
@@ -69,7 +69,7 @@ class Simulation:
         on_batch_complete=None,
         cell_init_workers=None,
         preinspect_model=True,
-        share_cpu_imports=False,
+        share_cpu_imports=None,
     ):
         from astermind.engine.startup_resources import startup_policy
 
@@ -99,9 +99,10 @@ class Simulation:
                 cell_factory is None and network_factory is None):
             from src.serving.backend.case_model_info import start
             self._model_inspection = start(self.root, config.cells, self.native_inputs["cells"], share_cpu_imports)
-        if share_cpu_imports:
-            if self._model_inspection is None:
-                raise ValueError("CPU import sharing requires homogeneous Fast DP1 native session Cells")
+        if share_cpu_imports and self._model_inspection is None:
+            raise ValueError("CPU import sharing requires homogeneous Fast DP1 native session Cells")
+        self.share_cpu_imports = bool(self._model_inspection and self._model_inspection.server is not None)
+        if self.share_cpu_imports:
             self._import_server = self._model_inspection
             self._model_inspection = None
         report("physics")

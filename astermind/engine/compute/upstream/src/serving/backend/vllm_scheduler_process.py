@@ -703,11 +703,18 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         entry = ("import sys; sys.path.insert(0, sys.argv[2]); "
                  "from src.serving.backend.vllm_scheduler_process "
                  "import _vllm030_pipe_worker; _vllm030_pipe_worker(int(sys.argv[1]), sys.argv[3])")
+        startup = (scheduler_config, source_root, pool_name, max_batched_tokens,
+                   max_requests, kv_block_size_tokens, available_memory_by_rank,
+                   supported_layouts_by_rank, role)
+        if export_k3_session_state:
+            startup = (*startup, True, True)
+        elif session_storage:
+            startup = (*startup, True)
         try:
             if inspection is not None and inspection.server is not None:
                 if not info_path:
                     raise ValueError("CPU import server requires identical native worker inputs")
-                process = inspection.server.spawn(child, environment)
+                process = inspection.server.spawn(child, environment, startup)
             else:
                 process = subprocess.Popen(
                     [str(python_executable), "-c", entry, str(child.fileno()),
@@ -726,13 +733,6 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         self._finalizer = weakref.finalize(
             self, _finalize_worker, parent, self._process, temporary)
         try:
-            startup = (scheduler_config, source_root, pool_name, max_batched_tokens,
-                         max_requests, kv_block_size_tokens, available_memory_by_rank,
-                         supported_layouts_by_rank, role)
-            if export_k3_session_state:
-                startup = (*startup, True, True)
-            elif session_storage:
-                startup = (*startup, True)
             parent.send(startup)
             self.runtime_info = self._parse_ready(self._receive(_STARTUP_TIMEOUT_S))
             self._startup_request = startup_request
@@ -781,6 +781,25 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         result = self._rpc(("advance_requests", now, limit, arrivals, replies, options))
         self.cell_batches += result["counts"]["batches"]
         return result
+
+    def submit_advance(self, *args):
+        """Send one private grant. advance_requests consumes the reply in Cell order."""
+        if (self._closed or getattr(self, "_fenced_command", None) is not None
+                or getattr(self, "_resume", None) is not None):
+            raise RuntimeError("cannot issue another Cell grant")
+        self._startup_available = False
+        self._next_snapshot = None
+        command = ("advance_requests", *args)
+        try:
+            if not self._process.is_alive():
+                raise RuntimeError("vLLM scheduler process exited unexpectedly")
+            self._connection.send(command)
+            self._fenced_command = command
+            if self.cell_messages is not None:
+                self.cell_messages["advance_requests"] += 1
+        except BaseException:
+            self._force_close()
+            raise
 
     def omit_fast_record_history(self):
         if self._session_storage:
@@ -845,7 +864,9 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
                 if pending != command:
                     raise RuntimeError("scheduler interaction inside a sealed batch interval")
                 self._fenced_command = None
-                return self._parse_response(self._receive(_COMMAND_TIMEOUT_S))
+                timeout = (_PRODUCTION_TRACE_COMMAND_TIMEOUT_S if command[0] == "advance_requests"
+                           else _COMMAND_TIMEOUT_S)
+                return self._parse_response(self._receive(timeout))
             except BaseException:
                 self._force_close()
                 raise
@@ -1635,11 +1656,22 @@ def _scheduler_worker(
 _SESSION_STORAGE_COMMANDS = frozenset(("prepare_history", "storage_snapshot", "inspect_prefix", "abort_request"))
 
 
-def _vllm030_pipe_worker(fd: int, info_path: str = "") -> None:
+def _vllm030_pipe_worker(fd: int | None, info_path: str = "", *, prepare=None, pristine=None):
     """Private SDK process entry; trusted local IPC, no model execution."""
-    connection = Connection(fd)
+    connection = Connection(fd) if fd is not None else None
     try:
-        startup = connection.recv()
+        startup = connection.recv() if connection is not None else prepare
+        if pristine is not None:
+            from .case_fork import template_inputs
+            expected, (effective, control, baseline) = pristine
+            if template_inputs(startup) != expected:
+                raise ValueError("Cell startup differs from the pristine scheduler configuration")
+            vllm030_source_identity(startup[1])
+            _verify_no_accelerator_access(baseline)
+            control.runtime_info["worker_pid"] = os.getpid()
+            connection.send(("ready", effective, control.runtime_info))
+            _serve_scheduler_commands(connection, control, baseline)
+            return
         if (not isinstance(startup, tuple) or len(startup) not in (9, 10, 11)
                 or any(flag is not True for flag in startup[9:])):
             raise ValueError("invalid isolated 0.30 startup packet")
@@ -1740,6 +1772,8 @@ def _vllm030_pipe_worker(fd: int, info_path: str = "") -> None:
             native.scheduler_config.enable_chunked_prefill = requested.chunked_prefill_override
             native.scheduler_config.max_num_batched_tokens = max_batch
         if hybrid_session:
+            if prepare is not None:
+                raise ValueError("hybrid session cannot use a pristine scheduler")
             from astermind.engine.compute.hybrid_session import start_hybrid_k3_session
 
             effective, control = start_hybrid_k3_session(
@@ -1839,15 +1873,21 @@ def _vllm030_pipe_worker(fd: int, info_path: str = "") -> None:
                 control = StorageControlPlane.from_native_030(
                     scheduler, effective, requested, info, attention_layout=session_layout)
         _verify_no_accelerator_access(baseline)
+        if prepare is not None:
+            return effective, control, baseline
         connection.send(("ready", effective, control.runtime_info))
         _serve_scheduler_commands(connection, control, baseline)
     except EOFError:
+        if connection is None:
+            raise
         return
     except BaseException as exc:
-        connection.send(("error", type(exc).__name__, str(exc), traceback.format_exc()))
+        if connection is not None:
+            connection.send(("error", type(exc).__name__, str(exc), traceback.format_exc()))
         raise
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def _serve_scheduler_commands(connection: Connection, control_plane: Any,

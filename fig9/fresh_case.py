@@ -107,6 +107,24 @@ if ring_cells:
     seed=981037
     reqs,duration,step=ring(data,orbit,ring_cells,int(os.environ["RING_BURSTS"]),seed,
                             dynamic_pairs=os.getenv("FIG9_DYNAMIC_PAIRS")=="1")
+if Path("pulses.json").exists():
+    pulses = json.loads(Path("pulses.json").read_bytes())
+    samples = pulses.pop("samples",None)
+    for cell in data["cells"]:
+        cell["max_model_len"]=pulses["max_len"]
+    data["requests"]=reqs=[]
+    for group, rate in enumerate(pulses["rates"]):
+        for i in range(rate*pulses["seconds"]):
+            rid=f"r{group:03}-{i:03}"
+            if samples is None:
+                n, m = pulses["lengths"]
+                size = n*4
+            else:
+                n,m,size = samples[i]
+            reqs.append(dict(id=rid,session_id="s"+rid,context_id=rid,user_device="gateway",
+                             arrival_ns=(10+step*group)*10**9+i*10**9//rate,
+                             input_tokens=n,output_tokens=m,input_bytes=size,output_bytes_per_token=4))
+    write("pulses.json",pulses)
 real = Path("sharechat.json").exists()
 if real:
     meta=json.loads(Path("sharechat.json").read_bytes())

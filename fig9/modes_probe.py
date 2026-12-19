@@ -10,12 +10,21 @@ from stage_probe import Sections, clock
 def attach(control, compute, mode):
     global work, steps
     work, steps = Sections(clock), []
+    inventory = Counter()
     for method in ("plan_step", "complete_step"):
         work.wrap(control, method, method)
     if mode == "detail":
         from astermind.engine.compute import runtime
         work.wrap(runtime, "prepare_scheduled_step", "build")
         work.wrap(compute.execution, "predict_local_plan", "compute")
+        predict_plan = compute.execution.predict_local_plan
+        def observe_plan(plan):
+            inventory.clear()
+            for call in plan.calls:
+                spec = call.kernel_spec
+                inventory[(str(spec.kind.value) + "/" + str(getattr(spec, "variant", "")))] += 1
+            return predict_plan(plan)
+        compute.execution.predict_local_plan = observe_plan
         work.wrap(compute, "_local_plans", "communication")
     else:
         work.wrap(compute.predictor, "estimate", "compute")
@@ -29,8 +38,18 @@ def attach(control, compute, mode):
         before = work.times.copy()
         result = original(step)
         phases=[(r.phase,r.scheduled_tokens,r.computed_tokens) for r in step.schedule.requests]
-        steps.append(dict(tokens=step.schedule.token_count, calls=len(getattr(result, "calls", {})),
-                          ns=work.times-before,rows=phases))
+        row = dict(tokens=step.schedule.token_count, calls=len(getattr(result, "calls", {})),
+                   ns=work.times-before,rows=phases)
+        if mode == "detail":
+            row["kernels"] = dict(inventory)
+        else:
+            row.update(stage_compute_s=result.stage_compute_s, communication_s=result.communication_s)
+            if compute.network and not compute.network.live:
+                program = compute.network.pricing.program
+                row["stage_transfers"] = [dict(Counter(
+                    t.role for t in stage if t.payload(result,program.tp))) for stage in program.stages]
+                row["layers"] = len(compute.predictor.layers)
+        steps.append(row)
         return result
     compute.predict = predict
 
@@ -108,6 +127,7 @@ def measure(data, mode, model, row, tokens):
                    output_tokens=sim.request_view(req["id"])["generated_tokens"],
                    method=scheduler.detail_config.compute_mode if scheduler.detail_config else "fast_mode")
         assert rec["worker"]!=os.getpid() and rec["status"]=="completed" and rec["output_tokens"]==tokens
+        rec["simulated_e2e_ns"] = result["requests"][req["id"]]["metrics"]["e2e_ns"]
         if summary is not None:
             rec["counts"]=summary.report()["counts"]
         else:
@@ -142,7 +162,8 @@ def run(data):
     if probe=="qwen8":
         row=dict(id="qwen8-test",cell=data["cells"][0]["id"],user_device="user",arrival_ns=10**9,
                  input_tokens=128,input_bytes=512,output_tokens=4,output_bytes_per_token=4)
-        for mode in ("shared","midlayer","roofline"):
+        row.update(session_id="q8",context_id=row["id"])
+        for mode in ("request","shared","midlayer","roofline"):
             attempt(mode,model="qwen8",tokens=4)
         return
     if probe=="prefill":

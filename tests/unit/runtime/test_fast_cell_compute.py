@@ -31,6 +31,61 @@ def step(index, *, phase="decode", history=9, count=1):
 
 
 class CellComputeTests(TestCase):
+    def test_grant_is_sent_once_and_uses_long_timeout(self):
+        from collections import Counter
+        worker = object.__new__(rpc.VLLM030SchedulerProcess)
+        worker._closed = False
+        worker._process = Mock()
+        worker._connection = Mock()
+        worker.cell_messages = Counter()
+        worker._receive = Mock(return_value=("ok", {"counts":{"batches":11}}))
+        args = (3, 7, [], [], {})
+        worker.submit_advance(*args)
+        worker._receive.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "another Cell"):
+            worker.submit_advance(*args)
+        worker.advance_requests(*args)
+        worker._connection.send.assert_called_once_with(("advance_requests", *args))
+        worker._receive.assert_called_once_with(rpc._PRODUCTION_TRACE_COMMAND_TIMEOUT_S)
+        self.assertEqual(worker.cell_messages, {"advance_requests":1})
+        self.assertEqual(worker.cell_batches, 11)
+
+    def test_private_price_distinguishes_order_logits_and_observers(self):
+        from collections import Counter
+        from astermind.engine.compute.fast_mode.comm_reuse import BoundCommunicationPlan, UnsupportedFormation
+        plan = object.__new__(BoundCommunicationPlan)
+        policy = NS(intra_hierarchy=None)
+        plan.routes = NS(frame=NS(revision=7))
+        plan.runtime = NS(_refresh=lambda:plan.routes, active={}, tasks={}, policy=policy,
+                          shared_bandwidth=False, capacities={}, loop=NS(now_s=0))
+        plan.revision, plan.capacities, plan._hierarchy = 7, plan.runtime.capacities, None
+        plan._policy_fields = vars(policy).copy()
+        plan._shape_prices = {}
+        plan.deadline = None
+        plan.inputs = ()
+        plan.boundaries = plan.maxima = ((),)
+        plan.direct = None
+        plan.pricing = NS(program=NS(tp=1, dp=2, experts=(("group",),)),
+                          _expert_seconds=Mock(side_effect=lambda ref, group, b: 2*b.replica_tokens[0]+b.replica_logits[1]))
+        plan.stages = ((),)
+        plan.stats = Counter()
+        plan.private_local, plan._cacheable = True, False
+        batch = NS(replica_tokens=(1,3),replica_logits=(1,1))
+        self.assertEqual(plan.price(batch), plan.price(batch))
+        batch.replica_tokens = (3,1)
+        self.assertEqual(plan.price(batch)[0], 7)
+        batch.replica_logits = (1,0)
+        self.assertEqual(plan.price(batch)[0], 6)
+        self.assertEqual(plan.price(batch, observe=Mock())[0], 6)
+        self.assertEqual(plan.pricing._expert_seconds.call_count, 4)
+        for i in range(140):
+            batch.replica_tokens = (i,1)
+            plan.price(batch)
+        self.assertEqual(len(plan._shape_prices),128)
+        plan.routes.frame.revision += 1
+        with self.assertRaises(UnsupportedFormation):
+            plan.price(batch)
+
     def test_request_and_pp_share_one_live_optical_link(self):
         from astermind.builder.config import SimulationConfig
         from astermind.engine.clock import Time

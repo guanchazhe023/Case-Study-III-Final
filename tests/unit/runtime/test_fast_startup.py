@@ -15,6 +15,32 @@ from src.serving.backend import case_model_info as info
 
 
 class FastStartupTests(TestCase):
+    def test_template_key_ignores_only_ephemeral_directory(self):
+        from src.serving.backend.case_fork import template_inputs
+        from src.serving.backend.vllm import VLLMSchedulerConfig
+        with TemporaryDirectory() as left, TemporaryDirectory() as right:
+            for p in left, right:
+                (Path(p)/"config.json").write_bytes(b"model A")
+            def key(p, tp=2, budget=1):
+                return template_inputs((VLLMSchedulerConfig(model=p, tensor_parallel_size=tp),
+                                        "source", "main", 128, 32, 16, (budget,), (), "colocated", True))
+            self.assertEqual(key(left), key(right))
+            self.assertNotEqual(key(left), key(right, tp=4))
+            self.assertNotEqual(key(left), key(right, budget=2))
+            (Path(right)/"config.json").write_bytes(b"model B")
+            self.assertNotEqual(key(left), key(right))
+
+    @skipUnless(sys.platform=="linux","Linux case fork server")
+    def test_automatic_sharing_requires_eligible_multi_cell(self):
+        with patch.object(info, "CaseModelInfo") as factory:
+            for cells, enable in ((self.cells, True), (self.cells[:1], False)):
+                info.start(ROOT, cells, self.ids, None)
+                self.assertIs(factory.call_args.args[-1], enable)
+            info.start(ROOT, self.cells, self.ids, False)
+            self.assertIs(factory.call_args.args[-1], False)
+            self.ids["a"]["files"]["model"]["sha256"] = "other"
+            self.assertIsNone(info.start(ROOT, self.cells, self.ids, None))
+
     def setUp(self):
         self.env = patch.dict(os.environ, ORBITServe_VLLM030_SOURCE="/src",
                               ORBITServe_VLLM030_PYTHON="/python")
