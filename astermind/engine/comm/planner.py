@@ -8,6 +8,7 @@ from .estimator import Estimate
 from .formation import FormationEstimator
 from .frame_surrogate import NoRouteError
 from .task import CommunicationTask
+from .operator import CommunicationOperator
 from .policy import resolve_task_policy
 from .registered_profiles import collective_startup, route_scope
 from .topology_collective import layered_plan
@@ -89,7 +90,16 @@ def _from_layers(task, policy, selection, routes, network):
 
 def plan_communication(network, policy, operator, time_s, routes=None):
     routes=routes or network.routes(network.frame_at(time_s))
-    task=CommunicationTask(**asdict(operator))
+    # Fast operators carry immutable rank tuples, including a potentially
+    # quadratic EP matrix. Keep the current payload without recursively
+    # copying every integer. Retain the original path for mutable adapters.
+    if (type(operator) is CommunicationOperator
+            and type(operator.participants) is tuple and type(operator.ring_order) is tuple
+            and type(operator.partition_bytes) is tuple and type(operator.traffic_matrix_bytes) is tuple
+            and all(type(row) is tuple for row in operator.traffic_matrix_bytes)):
+        task = CommunicationTask(**vars(operator))
+    else:
+        task = CommunicationTask(**asdict(operator))
     if (len(task.participants) < 2 or len(set(task.participants)) != len(task.participants)
             or type(task.bytes) is not int or task.bytes < 0):
         raise ValueError('expected distinct participants and nonnegative integer bytes')

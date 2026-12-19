@@ -137,6 +137,14 @@ class DeviceNetworkState(NetworkState):
                 "owners": (a.satellite, b.satellite),
                 "schedule": tuple(getattr(link, "capacity_schedule_ns", ())),
             }
+            if getattr(link, "islsim_config", None) is not None:
+                if (physical is not None or a.satellite == b.satellite or
+                        self.ground_owners.intersection(metadata["owners"]) or metadata["schedule"]):
+                    raise ValueError("fixed ISLSim requires a static satellite-to-satellite link")
+                from astermind.engine.comm.isl_service import ISLService
+                optical = ISLService.optical_capacity(link.distance_km, metadata["bandwidth_bps"], link.islsim_config)
+                metadata.update(optical=optical, bandwidth_bps=optical["bandwidth_bps"],
+                                latency_s=Time(link.distance_km / C_KM_PER_S))
             if a.satellite != b.satellite and physical is not None:
                 if link.availability_windows is not None:
                     raise ValueError(
@@ -406,6 +414,8 @@ class DeviceNetworkState(NetworkState):
         data = self.metadata(edge, source, target)
         if data is None:
             return {"bandwidth_bps": 0.0, "direction_blocked": True}
+        if "optical" in data:
+            return dict(data["optical"], budget_evaluated=True)
         rate = data["bandwidth_bps"]
         for at, multiplier in data.get("schedule", ()):
             if Time.from_ns(at) <= time_s:

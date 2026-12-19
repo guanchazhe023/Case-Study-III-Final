@@ -15,6 +15,39 @@ from .runtime import create_midlayer_runtime, prepare_scheduled_step
 
 
 class ServingScheduler:
+    request_driver = None
+    on_first_execution = None
+    cell_worker = None
+    detail_config = None
+    worker_stats = None
+
+    def supports_cell_compute(self):
+        from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
+
+        control = getattr(self.backend, "_control_plane", None)
+        executor = self.batch_executor
+        fast = getattr(executor, "predictor_config", None)
+        detail = self.detail_config
+        return isinstance(control, VLLM030SchedulerProcess) and (
+            (fast is not None and fast["dp"] == 1 and executor._small_batch_cache is None)
+            or (detail is not None and detail.data_parallel_size == 1 and not detail.host_launch_profile_file))
+
+    def bind_cell_compute(self, placement, *, request_paths=None):
+        """Select a single existing native process, never spawn a second worker."""
+        if placement == "engine" or self.cell_worker is not None:
+            return
+        if not self.supports_cell_compute():
+            if placement == "cell":
+                raise ValueError(f"{self.cell_id}: Cell compute requires colocated device-only DP1 vLLM 0.30 without batch cache")
+            return
+        from .cell_network import private_paths
+        control, executor = self.backend._control_plane, self.batch_executor
+        fast, detail = getattr(executor, "predictor_config", None), self.detail_config
+        mode, config = ("fast", fast) if fast is not None else ("detail", detail)
+        paths = request_paths if request_paths is not None else private_paths(executor)
+        control.bind_cell_compute((mode, config, paths))
+        self.cell_worker = executor.cell_worker = control
+
     def __init__(self, cell_id: str, loop: CellEventLoop, backend, execution,
                  on_complete: Callable[[CellCompletion], None], *, max_model_len: int,
                  on_output: Callable[[CellTokenOutput], None] | None = None,
@@ -142,7 +175,16 @@ class ServingScheduler:
         if request.prefix_hit_tokens and self._native_only_prefix:
             raise ValueError("hybrid prefix hits are discovered by the native scheduler; omit the prefix hint")
         history = self.history_store.prepare(request)
-        if history is not None:
+        if self.request_driver is not None:
+            if history is not None and not self.storage_enabled:
+                self.history_store.abort(request)
+                raise NotImplementedError("session caching requires the storage adapter")
+            self.request_driver.admit(self.cell_id, request, history)
+            self._register_request(request)
+            return
+        packed = (self.cell_worker is not None and self._fast_session_storage
+                  and self.cell_worker._fast_steps)
+        if history is not None and not packed:
             if not self.storage_enabled:
                 self.history_store.abort(request)
                 raise NotImplementedError("session caching requires the storage adapter")
@@ -154,10 +196,18 @@ class ServingScheduler:
         native = RequestSpec(request.cell_ready_time_s, request.request_id,
                              request.input_tokens, request.output_tokens, request.prefix_hit_tokens)
         try:
-            self.backend.add_request(native)
+            if packed:
+                self.backend.add_request(native, cell_history=history)
+            else:
+                self.backend.add_request(native)
         except BaseException:
             self.history_store.abort(request)
             raise
+        self._register_request(request)
+        self._record_load()
+        self._request_dispatch()
+
+    def _register_request(self, request):
         self._requests[request.request_id] = request
         self._progress[request.request_id] = {
             "first_execution_s": None, "first_token_s": None, "last_token_s": None,
@@ -166,8 +216,6 @@ class ServingScheduler:
         if self._last_queue_view is not None:
             self._last_queue_view = None
         self._waiting.add(request.request_id)
-        self._record_load()
-        self._request_dispatch()
 
     def _request_dispatch(self):
         if self._closed or self._inflight is not None or self._dispatch_pending or self._migration_pause is not None:
@@ -182,12 +230,17 @@ class ServingScheduler:
             return
         # Native vLLM 0.30 plan_step itself checks has_work before schedule.
         # Avoid a separate process round trip for every productive Fast step.
-        native_resume = continuing and self._native_fast_plan
-        if not native_resume and not self.backend.has_work():
+        native_check = self.cell_worker is not None or (continuing and self._native_fast_plan)
+        if not native_check and not self.backend.has_work():
             return
-        step = self.backend.plan_step(self.loop.now_s)
+        if self.cell_worker is not None:
+            step, plan = self.cell_worker.plan_cell_batch(self.loop.now_s)
+            if plan is not None and self.detail_config is not None:
+                self.worker_stats = plan.stats
+        else:
+            step = self.backend.plan_step(self.loop.now_s)
         if step is None:
-            if native_resume and not self.backend.has_work():
+            if native_check and not self.backend.has_work():
                 return
             if not self.storage_enabled:
                 raise RuntimeError("native backend has work but made no causal progress")
@@ -213,10 +266,11 @@ class ServingScheduler:
             self._record_load()
             return
         self._blocked = False
-        prompt_lengths = tuple(self._requests[row.request_id].input_tokens for row in step.schedule.requests)
-        prepare_batch = getattr(self.batch_executor, "prepare_batch", None)
-        plan = (prepare_batch(step, prompt_lengths) if prepare_batch is not None
-                else prepare_scheduled_step(self.execution, step, source_prompt_lengths=prompt_lengths))
+        if self.cell_worker is None:
+            prompt_lengths = tuple(self._requests[row.request_id].input_tokens for row in step.schedule.requests)
+            prepare_batch = getattr(self.batch_executor, "prepare_batch", None)
+            plan = (prepare_batch(step, prompt_lengths) if prepare_batch is not None
+                    else prepare_scheduled_step(self.execution, step, source_prompt_lengths=prompt_lengths))
         start = self.loop.now_s
         self._inflight = (step, start)
         for request_id in step.schedule.preempted_request_ids:
@@ -228,12 +282,17 @@ class ServingScheduler:
             progress = self._progress[scheduled.request_id]
             if progress["first_execution_s"] is None:
                 progress["first_execution_s"] = start
+                if self.on_first_execution:
+                    self.on_first_execution(scheduled.request_id, start)
         self._apply_kv(step, releasing=False)
         self._record_load()
-        pool = self.execution.deployment.worker_pools[step.schedule.pool_name]
-        replica_tokens = [0] * pool.parallel_plan.config.data_parallel_size
-        for row in step.schedule.requests:
-            replica_tokens[row.data_parallel_rank] += row.scheduled_tokens
+        if self.cell_worker is not None:  # Colocated DP=1
+            replica_tokens = [step.schedule.token_count]
+        else:
+            pool = self.execution.deployment.worker_pools[step.schedule.pool_name]
+            replica_tokens = [0] * pool.parallel_plan.config.data_parallel_size
+            for row in step.schedule.requests:
+                replica_tokens[row.data_parallel_rank] += row.scheduled_tokens
         self.batch_executor.start_batch(self.cell_id, step.schedule.step_id, plan,
                                        self.execution, self._complete_step,
                                        token_count=step.schedule.token_count, pool_name=step.schedule.pool_name,
@@ -359,6 +418,8 @@ class ServingScheduler:
                 if progress["first_token_s"] is None:
                     progress["first_token_s"] = end
                 progress["last_token_s"] = end
+                if self._on_output is None:
+                    continue
                 if token_start and count_only is not None:
                     # first_then_rest sends the tail at request completion.
                     # Skip only the unused output record in summary mode.
@@ -405,6 +466,43 @@ class ServingScheduler:
             else:
                 self._dispatch()
 
+    def request_progress(self, request_id):
+        """Read only work committed on the Engine timeline."""
+        if request_id not in self._progress:
+            return {}
+        phase = "active"
+        if request_id in self._completed:
+            phase = "completed"
+        elif request_id in self._failed:
+            phase = "failed"
+        elif request_id in self._waiting:
+            phase = "waiting"
+        elif self._inflight is not None:
+            for row in self._inflight[0].schedule.requests:
+                if row.request_id == request_id:
+                    phase = row.phase
+                    break
+        return dict(cell_phase=phase, generated_tokens=self._progress[request_id]["generated_tokens"])
+
+    def load_view(self):
+        """Committed state only. Safe even with a fenced prediction in flight."""
+        inflight_ids = () if self._inflight is None else tuple(
+            item.request_id for item in self._inflight[0].schedule.requests)
+        if self.request_driver is not None:
+            inflight_ids = tuple(key for key in self._requests
+                                 if key not in self._waiting and key not in self._completed and key not in self._failed)
+        return {
+            "cell_id": self.cell_id, "time_s": self.loop.now_s,
+            "pending_request_count": len(self._requests) - len(self._completed) - len(self._failed),
+            "waiting_request_count": len(self._waiting),
+            "scheduled_active_request_count": len(self._requests) - len(self._completed) - len(self._failed) - len(self._waiting),
+            "in_flight_request_ids": inflight_ids,
+            "kv_allocated_bytes": self._kv_bytes,
+            "completed_request_count": len(self._completed),
+            "failed_request_count": len(self._failed),
+            "blocked": self._blocked,
+        }
+
     def snapshot(self, *, compact_storage=False):
         pool = self.execution.deployment.worker_pools[self.backend.config.pool_name]
         args = (True,) if compact_storage else ()
@@ -412,21 +510,11 @@ class ServingScheduler:
         if storage is not None:
             self._waiting = set(storage["waiting_request_ids"])
             self._kv_bytes = storage["referenced_bytes"]
-        inflight_ids = () if self._inflight is None else tuple(
-            item.request_id for item in self._inflight[0].schedule.requests)
         return {
-            "cell_id": self.cell_id, "pool_name": pool.name, "time_s": self.loop.now_s,
-            "pending_request_count": len(self._requests) - len(self._completed) - len(self._failed),
-            "waiting_request_count": len(self._waiting),
-            "scheduled_active_request_count": len(self._requests) - len(self._completed) - len(self._failed) - len(self._waiting),
-            "in_flight_request_ids": inflight_ids,
-            "kv_allocated_bytes": self._kv_bytes,
-            "completed_request_count": len(self._completed),
+            **self.load_view(), "pool_name": pool.name,
             "load_source": "adapter_view_of_native_steps_and_kv_events",
             "storage": storage,
-            "blocked": self._blocked,
             "migration_paused": self._migration_pause,
-            "failed_request_count": len(self._failed),
             "pool_failure": self._pool_failure,
             "state_records": self.state_records,
             "parallelism": {
@@ -452,7 +540,7 @@ class ServingScheduler:
                         model_config_sha256=self.execution.model.config_sha256,
                         compute_mode=getattr(self.batch_executor, "compute_mode", self.execution.prediction_method),
                         runtime_inputs=contract(self.execution.runtime_inputs)),steps=self.steps, load_history=self.load_history, final_load=self.snapshot(),
-                    execution_performance=self.execution.performance_stats(),
+                    execution_performance=self.worker_stats or self.execution.performance_stats(),
                     scheduler_runtime=runtime if isinstance(runtime, dict) else asdict(runtime))
 
     _last_queue_view = None

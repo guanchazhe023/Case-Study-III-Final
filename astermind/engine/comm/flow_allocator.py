@@ -32,11 +32,22 @@ class FlowAllocator:
     def rates(self, demands, capacities):
         if not demands: return {}
         ids=list(demands)
-        keys=list(dict.fromkeys(k for demand in demands.values() for k in demand))
-        array=lambda values:(ctypes.c_double*len(values))(*values)
-        result=array([0.]*len(ids))
-        status=self.lib.comm_allocate(len(ids),len(keys),array([capacities[k] for k in keys]),
-            array([demands[i].get(k,0.) for i in ids for k in keys]),result)
+        # Preserve first-use resource order and the exact native accumulation
+        # order. ctypes zeroes the buffer; only visit each flow's actual path
+        # in Python. Both membership and coefficients may change every tick.
+        columns = {}
+        for row in demands.values():
+            for key in row:
+                columns.setdefault(key, len(columns))
+        n, m = len(ids), len(columns)
+        capacity = (ctypes.c_double * m)(*(capacities[k] for k in columns))
+        costs = (ctypes.c_double * (n * m))()
+        for i, identity in enumerate(ids):
+            offset = i * m
+            for key, coefficient in demands[identity].items():
+                costs[offset + columns[key]] = coefficient
+        result = (ctypes.c_double * n)()
+        status=self.lib.comm_allocate(n, m, capacity, costs, result)
         if status: raise RuntimeError(f"FlowSim allocation failed ({status})")
         return dict(zip(ids,result))
 

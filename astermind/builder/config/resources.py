@@ -101,12 +101,16 @@ class Link(Contract):
     # None = always available; () = never available. Windows are [start, end).
     availability_windows: tuple[AvailabilityWindow, ...] | None = None
     distance_km: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    # Explicit opt-in for a fixed optical ISL. An empty object uses ISLSim defaults.
+    islsim_config: dict | None = None
     capacity_schedule_ns: tuple[
         tuple[Nanoseconds, Annotated[float, Field(ge=0, allow_inf_nan=False)]], ...
     ] = ()
 
     @model_validator(mode="after")
     def validate_windows(self):
+        if self.islsim_config is not None and self.distance_km is None:
+            raise ValueError("a fixed ISLSim link requires distance_km")
         if any(
             a[0] >= b[0]
             for a, b in zip(self.capacity_schedule_ns, self.capacity_schedule_ns[1:])

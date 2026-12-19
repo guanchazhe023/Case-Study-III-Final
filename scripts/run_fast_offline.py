@@ -59,6 +59,10 @@ def main():
     parser.add_argument("--keep-hops", action="store_true", help="Keep individual orbital hop observations")
     parser.add_argument("--cache-estimates", action="store_true",
                         help="Cache up to 4096 exact compute estimates per Cell for batches of at most 12 rows")
+    parser.add_argument("--compress-trace", action="store_true", help="Store the communication log losslessly in compressed chunks")
+    startup = parser.add_mutually_exclusive_group()
+    startup.add_argument("--share-cpu-imports", action="store_true", help="Case-local Linux CPU preloader for homogeneous native Fast Cells")
+    startup.add_argument("--no-preinspect", action="store_true", help="Inspect the model independently in each worker")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output directory")
@@ -74,15 +78,19 @@ def main():
             or any(cell.deployment != "colocated" for cell in cfg.cells)):
         parser.error("This summary requires Fast Mode, colocated Cells and no migrations")
     settings = describe_run(cfg)
+    settings.update(preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports,
+                    compress_trace=args.compress_trace)
     for message in settings["warnings"]:
         print("Warning. " + message, file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=False)
-    with Simulation(cfg) as sim:
+    with Simulation(cfg, preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports) as sim:
         settings["routing_policy"] = sim.host.spec.routing_policy
         summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops,
-                                          cache_estimates=args.cache_estimates)
+                                          cache_estimates=args.cache_estimates, compress_trace=args.compress_trace)
         ready = perf_counter()
         result = sim.run()
+        settings.update(timeline_granularity=result["measurement"]["timeline_granularity"],
+                        output_delivery=result["measurement"]["output_delivery"])
         ended = perf_counter()
         report = summary.report()
     hits = report.pop("scheduler_hit_tokens")

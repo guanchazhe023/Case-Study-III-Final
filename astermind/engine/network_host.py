@@ -32,6 +32,14 @@ class DeviceRuntimeHost(_EventEngine):
             network.bind_formation_distances(config, topology)
         self.orbital_frames = getattr(config, "fast_orbital_route_frames", None)
         self.fast_mode = getattr(config, "compute_mode", None) == "fast_mode"
+        # One allocator for ingress, egress and every Cell's PP traffic.
+        # Offline frame tables explicitly model independent transfers.
+        profiles = getattr(getattr(physical, "spec", None), "link_profiles", {})
+        self.shared_links = self.orbital_frames is None and (
+            not self.fast_mode
+            or any(getattr(c, "fast_link_contention", False) for c in getattr(config, "cells", ()))
+            or any(getattr(link, "islsim_config", None) is not None for link in topology.links)
+            or any(getattr(p, "capacity_model", None) == "islsim" for p in profiles.values()))
         if (device_frames := getattr(config, "fast_device_route_frames", None)) is not None:
             from astermind.engine.state.prepared_route_frames import PreparedRouteFrames
 
@@ -93,7 +101,7 @@ class DeviceCommunicationRuntime(RuntimeCellNetwork):
         else:
             self.communication_policy = RuntimeCommunication(
                 frames, host.timeline, host.comm_policy,
-                shared_bandwidth=not getattr(host, "fast_mode", False))
+                shared_bandwidth=getattr(host, "shared_links", not getattr(host, "fast_mode", False)))
         host.communication_policy = self.communication_policy
         self.pending = {}
 

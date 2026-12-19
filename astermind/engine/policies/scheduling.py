@@ -22,6 +22,11 @@ def _geometric_distance(self, source, target, path):
 
 
 def select_cell(self, request):
+    snapshots = getattr(self, "selection_snapshots", None)
+    if snapshots is not None:
+        selected = snapshots.select(self, request)
+        if selected is not None:
+            return selected
     if getattr(self.config, "fast_orbital_route_frames", None) is not None and case_study_policy(self.config.cell_selection):
         return select_orbital_cell(self, request, self.config.cell_selection)
     candidates = []

@@ -17,6 +17,7 @@ class _EventEngine:
             limit = Time(spec.time_horizon_s)
             self.end = limit if self.end is None else min(self.end, limit)
         self.heap, self.log = [], ClockLog()
+        self.request_driver = None
         self.sequence, self.now = 0, Time()
         self._integer_keys = False
 
@@ -36,13 +37,28 @@ class _EventEngine:
 
     def run(self, *, stop_when=None):
         integer = self._integer_keys
-        while self.heap:
+        driver = self.request_driver
+        while True:
+            queue = self.heap
+            if driver is not None:
+                if driver.heap and (not queue or driver.heap[0][:3] < queue[0][:3]):
+                    queue = driver.heap
+                # Drain all ties (including uploads and network completions)
+                # before authorizing any new local scheduler decision.
+                if not queue or queue[0][0] > (self.now.ticks if integer else self.now):
+                    boundary = queue[0][0] if queue else None
+                    if integer and boundary is not None:
+                        boundary = Time.from_ticks(boundary)
+                    if driver.advance(boundary):
+                        continue
+            if not queue:
+                break
             # Drain callbacks at the last request's tick before ending the run.
-            if stop_when is not None and self.heap[0][0] > (self.now.ticks if integer else self.now) and stop_when():
+            if stop_when is not None and queue[0][0] > (self.now.ticks if integer else self.now) and stop_when():
                 break
             if self.controller and hasattr(self.controller, 'poll'):
                 self.controller.poll(self)
-            time, priority, sequence, kind, request_id, payload = heapq.heappop(self.heap)
+            time, priority, sequence, kind, request_id, payload = heapq.heappop(queue)
             if integer:
                 time = Time.from_ticks(time)
             if self.end is not None and time > self.end:

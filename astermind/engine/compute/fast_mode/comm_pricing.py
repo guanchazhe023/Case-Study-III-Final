@@ -89,10 +89,11 @@ class RankCommunicationPricing:
         dispatch = sum(count * float(quote(op)) for op, count in operations[:-1])
         return group.repetitions * (dispatch + float(quote(operations[-1][0])))
 
-    def runtime_phases(self, batch):
+    def runtime_phases(self, batch, *, detail=None):
         """Release operations in forward order within the original compute budget."""
         program = self.program
-        layers, output = program.p.estimate(batch.rows, runtime_detail=True)
+        layers, output = (detail if detail is not None else
+                          program.p.estimate(batch.rows, runtime_detail=True))
 
         def operators(transfers):
             for transfer in transfers:

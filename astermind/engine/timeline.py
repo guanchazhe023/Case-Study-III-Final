@@ -2,8 +2,8 @@
 
 The timeline is deliberately small at its public interface: every subsystem
 registers an absolute-time event and the timeline executes events in
-``(time, priority, sequence)`` order.  Cells may keep dependency state, but
-they do not own another clock or event queue.
+``(time, priority, sequence)`` order. In request mode, private Cell queues
+advance only inside Engine grants on this same integer clock.
 """
 
 from __future__ import annotations

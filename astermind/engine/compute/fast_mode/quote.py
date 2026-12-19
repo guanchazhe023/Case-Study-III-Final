@@ -40,7 +40,8 @@ def _mixed_local_ns(routes, route, size, policy, cell_id):
 
 def mixed_runtime_waves(runtime, operator):
     """Keep V1's mixed-task waves and submit their P2Ps on the same runtime."""
-    if runtime.policy.task_timeout_s is not None:
+    private = getattr(runtime, "private_gpu_paths", False)
+    if runtime.policy.task_timeout_s is not None and not private:
         return None  # Keep V1's single deadline for the whole operator.
     routes = runtime._refresh()
     owners = {routes.frame.node_states[rank].satellite_id for rank in operator.participants}
@@ -49,10 +50,12 @@ def mixed_runtime_waves(runtime, operator):
     try:
         plan = plan_communication(runtime.network, runtime.policy, operator, runtime.loop.now_s, routes)
     except NoRouteError:
+        if private:
+            raise
         return None  # The normal runtime owns the original missing-route behavior.
-    if plan.local_runtime or not any(
+    if plan.local_runtime or (not private and not any(
             _mixed_local_ns(routes, route, size, plan.policy, operator.cell_id) is not None
-            for wave in plan.waves for route, size in wave if size):
+            for wave in plan.waves for route, size in wave if size)):
         return None
     return tuple(tuple(
         CommunicationOperator("send_recv", None, (route["path"][0], route["path"][-1]),

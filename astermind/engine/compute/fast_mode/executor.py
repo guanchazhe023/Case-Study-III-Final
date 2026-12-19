@@ -22,7 +22,7 @@ from .comm_reuse import BoundCommunicationPlan, UnsupportedFormation
 from .comm_pricing import RankCommunicationPricing
 from .frame_forecast import forecast_routes
 from .hardware import Hardware
-from .predictor import Predictor, Row
+from .predictor import Predictor, scheduled_rows
 from .quote import BatchCommunication, mixed_runtime_waves
 from .v4_small_gemm import SmallFp8Gemm
 
@@ -54,7 +54,7 @@ class FastModeExecutor(RuntimeBatchExecutor):
             hardware_spec, compute_dtype=execution.model.compute_dtype,
             widen_fp8_to_bf16=widened_fp8,
         ).with_roofline(pool.hardware_id, config.fast_roofline)
-        self.link_contention = config.fast_link_contention
+        self.link_contention = config.fast_link_contention or getattr(self.comm, "shared_bandwidth", False)
         self.compute_timing_reference = "fp8_widened_bf16_reference_roofline" if widened_fp8 else None
         v4_small_gemm = (
             model_name in ("deepseek-v4-pro", "deepseek-v4-flash") and pool.hardware_id == "nvidia_h200"
@@ -75,11 +75,13 @@ class FastModeExecutor(RuntimeBatchExecutor):
         )
         if grouped_glm_ffn:
             self.compute_timing_reference = "glm52_grouped_shared_routed_ffn"
-        predictor = Predictor(model_name, model, parallel.tensor_parallel_size, parallel.data_parallel_size,
-                              parallel.expert_parallel_size, ranges, hardware=hardware,
-                              small_fp8_gemm=SmallFp8Gemm(hardware_spec, hardware) if v4_small_gemm else None,
-                              glm_dsa_bf16_timing=config.fast_glm_dsa_score == "bf16_timing_proxy",
-                              grouped_glm_ffn=grouped_glm_ffn)
+        self.predictor_config = dict(
+            name=model_name, model=model, tp=parallel.tensor_parallel_size, dp=parallel.data_parallel_size,
+            ep=parallel.expert_parallel_size, ranges=ranges, hardware=hardware,
+            small_fp8_gemm=SmallFp8Gemm(hardware_spec, hardware) if v4_small_gemm else None,
+            glm_dsa_bf16_timing=config.fast_glm_dsa_score == "bf16_timing_proxy",
+            grouped_glm_ffn=grouped_glm_ffn)
+        predictor = Predictor(**self.predictor_config)
         devices = tuple(self._device("main", rank) for rank in range(len(pool.ranks)))
         program = RankProgram(predictor, ranges, len(devices))
         if pool.hardware_id in PORTABLE_BATCH_HARDWARE:
@@ -119,9 +121,7 @@ class FastModeExecutor(RuntimeBatchExecutor):
         self._small_batch_cache = lru_cache(maxsize=4096)(self.predictor.estimate)
 
     def prepare_batch(self, step, source_prompt_lengths):
-        rows = tuple(Row(row.phase, row.scheduled_tokens, row.computed_tokens, row.data_parallel_rank,
-                         int(row.phase == "decode" or row.computed_tokens + row.scheduled_tokens >= length))
-                     for row, length in zip(step.schedule.requests, source_prompt_lengths, strict=True))
+        rows = scheduled_rows(step, source_prompt_lengths)
         if self._small_batch_cache is not None and len(rows) <= 12:
             return self._small_batch_cache(rows)
         return self.predictor.estimate(rows)
@@ -162,7 +162,10 @@ class FastModeExecutor(RuntimeBatchExecutor):
         crossing = None
         fallback = None
         quote_started = perf_counter()
-        if self.link_contention:
+        if getattr(components, "communication_s", None) is not None:
+            communication_s = components.communication_s
+            end, pricing = start + Time(compute_s + communication_s), "cell"
+        elif self.link_contention:
             communication_s, end, pricing = 0., None, "runtime"
         else:
             try:
@@ -247,12 +250,23 @@ class FastModeExecutor(RuntimeBatchExecutor):
 
     def _run_runtime_phases(self, components, state, complete):
         """Run the original rank operations at their compact-model readiness times."""
+        from ..cell_network import LocalSegment
         # Repeated layers in this batch can share a quote only while its
         # routing witnesses and frame remain valid. Keep the event sequence.
         if getattr(self.comm, "static_timing", False) and not self.link_contention:
             from .frame_quote import FrameQuoteMemo
             state["batch_memo"] = FrameQuoteMemo()
-        phases = iter(self.pricing.runtime_phases(components))
+        worker = getattr(self, "cell_worker", None)
+        if getattr(components, "runtime", None) is not None:
+            sequence, state["cell_plans"] = components.runtime
+            phases = iter(sequence)
+        elif worker is None:
+            phases = iter(self.pricing.runtime_phases(components))
+        else:
+            # Only runtime fallback needs per-layer slices. Request them at
+            # batch start, before scheduling any communication events.
+            detail = worker.cell_phase_detail(state["step"])
+            phases = iter(self.pricing.runtime_phases(components, detail=detail))
         identities = count()
         compute_ticks = 0
         record = state["record"]
@@ -262,6 +276,12 @@ class FastModeExecutor(RuntimeBatchExecutor):
             if not state["alive"]:
                 return
             for phase in phases:
+                if isinstance(phase, LocalSegment):
+                    compute_ticks += phase.compute_ticks
+                    duration = Time.from_ticks(phase.compute_ticks + phase.communication_ticks)
+                    self.loop.schedule(self.loop.now_s + duration, 1, "cell:local", guarded_advance,
+                                       owner_id=self.cell_id)
+                    return
                 if isinstance(phase, Time):
                     if phase:
                         compute_ticks += phase.ticks
@@ -319,14 +339,19 @@ class FastModeExecutor(RuntimeBatchExecutor):
         guarded_advance()
 
     def _submit_runtime_operator(self, state, operator, done, identity):
-        waves = mixed_runtime_waves(self.comm, operator) if self.portable_hardware else None
+        split = self.portable_hardware or getattr(self.comm, "private_gpu_paths", False)
+        waves = mixed_runtime_waves(self.comm, operator) if split else None
         if waves is None:
             if "batch_memo" in state:
                 state["tasks"].add(identity)
                 self.comm.submit(operator, done, lambda error: self._abort_batch(state, error),
                                  task_id=identity, batch_memo=state["batch_memo"])
                 return
-            self._submit_batch_task(state, operator, done, identity)
+            prepared = state.get("cell_plans", {}).get(operator)
+            if prepared is None:
+                self._submit_batch_task(state, operator, done, identity)
+            else:
+                self._submit_batch_task(state, operator, done, identity, prepared=prepared)
             return
 
         pending_waves = iter(enumerate(wave for wave in waves if wave))

@@ -47,7 +47,11 @@ def checkout():
 def _checkout(environment, modified):
     settings = _PROJECT / 'local/config/communication-modules.json'
     local = json.loads(settings.read_text(encoding='utf-8')).get('islsim', {}) if modified is not None else {}
-    location = environment or local.get('root') or _PROJECT.parent / 'ISLSim'
+    location = environment or local.get('root')
+    if not location:
+        location = _PROJECT.parent / 'ISLSim'
+        if not location.is_dir():
+            location = _PROJECT / 'astermind/builder/islsim'
     location = _path(location)
     if any(not (location / name).is_file() for name in _FILES):
         raise ISLSimUnavailable('ISLSim checkout unavailable; set ORBITSERVE_ISLSIM_ROOT '

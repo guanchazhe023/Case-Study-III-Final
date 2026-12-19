@@ -1746,11 +1746,15 @@ class VLLMBackend:
                 "vLLM runtime provenance is available only for from_model")
         return self._control_plane.runtime_info
 
-    def add_request(self, request: RequestSpec) -> None:
+    def add_request(self, request: RequestSpec, *, cell_history=...) -> None:
         if request.request_id in self._accepted_request_ids:
             raise ValueError(
                 f"duplicate vLLM request ID {request.request_id!r}")
-        self._control_plane.add_request(request)
+        # A request without a session still uses compact admission with None.
+        if cell_history is ...:
+            self._control_plane.add_request(request)
+        else:
+            self._control_plane.admit_cell_request(request, cell_history)
         self._accepted_request_ids.add(request.request_id)
 
     def _idle_dspark_source_inputs(self,draft):

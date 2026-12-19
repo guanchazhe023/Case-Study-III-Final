@@ -1,6 +1,18 @@
 """Opt-in Fast reporting for long offline jobs. No sampling of simulated work."""
 
 from collections import Counter
+from astermind.engine.record_store import CompressedRecords
+
+
+class _PackedTickTrace(CompressedRecords):
+    """Same timestamps as TickTrace, with sealed offline rows stored in chunks."""
+
+    def __init__(self, loop):
+        super().__init__(chunk_size=1024)
+        self.loop = loop
+
+    def append(self, row):
+        self._append_stamped(dict(row, time_ticks=str(self.loop.now_s.ticks)))
 
 
 class _CountOnly(list):
@@ -17,6 +29,16 @@ class _CountOnly(list):
             self.observe(row)
 
 
+def count_step(step, tokens, hits, content, counts):
+    for request in step.schedule.requests:
+        tokens[request.phase] += request.input_tokens + request.output_tokens
+        if request.scheduler_prefix_hit_tokens:
+            hits[request.request_id] += request.scheduler_prefix_hit_tokens
+        if request.content_prefix_hit_tokens:
+            content[request.request_id] += request.content_prefix_hit_tokens
+    counts["preemptions"] += len(step.schedule.preempted_request_ids)
+
+
 class FastSummary:
     """Attach once before Simulation.run(); keep full request and transfer results.
 
@@ -28,7 +50,8 @@ class FastSummary:
     """
 
     @classmethod
-    def for_offline(cls, simulation, *, keep_hops=False, cache_estimates=False):
+    def for_offline(cls, simulation, *, keep_hops=False, cache_estimates=False,
+                    compress_trace=False):
         """Opt into request-level output. Never infer geometry or session semantics.
 
         Choose safe transport optimizations per Cell. Keep the original
@@ -38,10 +61,16 @@ class FastSummary:
         if simulation.host.controller is not None:
             raise ValueError("offline summaries require no live controller")
         policy = simulation.network.communication_policy
+        if compress_trace:
+            from astermind.engine.comm.event_runtime import TickTrace
+            if type(policy.trace) is not TickTrace or policy.trace:
+                raise ValueError("Trace compression requires an empty native TickTrace")
         orbital = (getattr(policy, "static_timing", False)
                    and getattr(policy, "request_routes", None) is not None)
         summary = cls(simulation, compact_network=bool(orbital and not keep_hops),
                       compact_history=True, pair_steps=True, overlap_cells=True)
+        if compress_trace:
+            policy.trace = _PackedTickTrace(policy.trace.loop)
         if cache_estimates:
             for key, executor in simulation.executors.items():
                 if hasattr(executor, "enable_estimate_cache"):
@@ -100,7 +129,10 @@ class FastSummary:
         self.tokens = Counter()
         self.peak_bytes = Counter()
         self._caches = {}
+        self._planes = {}
         self.counts = Counter()
+        simulation._fast_summary = self
+        self.on_step = on_step
 
         def bind(obj, attr, name, observe=None):
             if getattr(obj, attr):
@@ -126,13 +158,7 @@ class FastSummary:
                 on_step(row)
 
         def native_step(step):
-            for request in step.schedule.requests:
-                self.tokens[request.phase] += request.input_tokens + request.output_tokens
-                if request.scheduler_prefix_hit_tokens:
-                    self.hit_tokens[request.request_id] += request.scheduler_prefix_hit_tokens
-                if request.content_prefix_hit_tokens:
-                    self.content_hits[request.request_id] += request.content_prefix_hit_tokens
-            self.counts["preemptions"] += len(step.schedule.preempted_request_ids)
+            count_step(step, self.tokens, self.hit_tokens, self.content_hits, self.counts)
 
         def load(row):
             key = row["cell_id"]
@@ -162,6 +188,8 @@ class FastSummary:
                     cell._count_output_only = simulation
             cell.load_history.peak_bytes = self.peak_bytes
             plane = getattr(cell.backend, "_control_plane", None)
+            if hasattr(plane, "cell_compute_pid"):
+                self._planes[key] = plane
             if pair_steps and on_step is None:
                 from src.serving.backend.vllm import VLLMBackend
                 from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
@@ -189,6 +217,11 @@ class FastSummary:
             self.counts["hop_misses"] = self.hop_times.misses
             self.counts["hop_boundary_fallbacks"] = self.hop_times.crossings
         extra = {}
+        workers = {k: {"pid": p.cell_compute_pid, "batches": p.cell_batches,
+                       "messages": dict(p.cell_messages)}
+                   for k, p in self._planes.items() if p.cell_compute_pid is not None}
+        if workers:
+            extra["cell_compute"] = workers
         if self._caches:
             extra["estimate_cache"] = {k: c.cache_info()._asdict() for k, c in self._caches.items()}
         return dict(**extra, compact_network=self.compact_network, compact_history=self.compact_history,

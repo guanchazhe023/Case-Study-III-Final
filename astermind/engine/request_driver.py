@@ -1,0 +1,189 @@
+"""Request milestones and conservative grants for independent native Cells."""
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+import heapq
+
+from .clock import Time
+from .timeline import GlobalTimeline, nanoseconds
+
+REPLAY = "gateway:replay"
+ARRIVE = "cell:arrival"
+PREFILL = "request:prefill"
+DECODE = "request:decode_complete"
+RESPONSE = "gateway:response"
+
+
+def select_request_paths(sim):
+    """Resolve once per simulation. Never mix two delivery contracts in a run."""
+    cfg = sim.config
+    if cfg.timeline_granularity == "batch":
+        return None
+    summary = getattr(sim, "_fast_summary", None)
+    if (cfg.compute_mode != "fast_mode" or cfg.compute_placement == "engine"
+            or sim.host.controller or cfg.migrations or sim.executor.boundary_listeners
+            or getattr(summary, "on_step", None) is not None
+            or any(not hasattr(c, "supports_cell_compute") or not c.supports_cell_compute()
+                   or c.batch_executor._on_batch_complete for c in sim.cells.values())):
+        reason = "requires offline Fast colocated DP1 vLLM 0.30 without batch observers or migrations"
+    else:
+        from .compute.cell_network import private_paths
+        paths = {key: private_paths(cell.batch_executor, requests=True)
+                 for key, cell in sim.cells.items()}
+        if all(paths.values()):
+            return paths
+        reason = "requires private, fixed intra-satellite GPU paths"
+    if cfg.timeline_granularity == "request":
+        raise ValueError("request timeline " + reason)
+    return None
+
+
+class RequestDriver:
+    """A request heap and the network heap use one clock and one tie breaker."""
+    def __init__(self, sim):
+        self.sim, self.host = sim, sim.host
+        self.heap = []
+        self.ready = {}
+        self.arrivals, self.replies = defaultdict(list), defaultdict(list)
+        self.counts = Counter()
+        self.pool = None
+        self.summary = getattr(sim, "_fast_summary", None)
+        public = GlobalTimeline(host=self)
+        public.events = sim.loop.events
+        # The original loop is now private to the network and environment.
+        sim.loop.events = deque(maxlen=0)
+        sim.loop = public
+        sim._admission_fence = None
+        if self.summary:
+            self.summary.paired_cells.clear()
+        for cell in sim.cells.values():
+            cell.request_driver = self
+        self.host.request_driver = self
+
+    @property
+    def now(self):
+        return self.host.now
+
+    def push(self, time, priority, kind, payload):
+        self.host.sequence += 1
+        stamp = time.ticks if self.host._integer_keys else time
+        heapq.heappush(self.heap, (stamp, priority, self.host.sequence, kind, None, payload))
+
+    def emit(self, at, kind, rid, action, priority=0):
+        self.sim.loop.schedule(at, priority, kind, action, owner_id=rid,
+                               metadata={"request_id": rid, "cell": self.sim.state[rid].get("cell")})
+
+    def admit(self, key, request, history):
+        self.arrivals[key].append((request, history))
+        self.ready[key] = self.now
+
+    def _network(self, key, identity, op):
+        def reply(result=None, error=None):
+            self.replies[key].append((identity, result, error))
+            self.ready[key] = self.now
+        self.counts["isl_operations"] += 1
+        self.sim.network.communication_policy.submit(
+            op, reply, lambda error: reply(error=error), task_id=identity)
+
+    def _prefill(self, cell, rid):
+        cell._waiting.discard(rid)
+        cell._progress[rid]["first_execution_s"] = self.now
+        self.sim._update_request(rid, "prefill_started", prefill_start_ns=nanoseconds(self.now),
+                                 prefill_start_ticks=str(self.now.ticks))
+
+    def _complete(self, cell, result):
+        rid = result.request_id
+        cell._completed.add(rid)
+        cell._waiting.discard(rid)
+        cell._progress[rid].update(generated_tokens=result.generated_tokens,
+                                   first_token_s=result.first_token_time_s,
+                                   last_token_s=result.last_token_time_s,
+                                   prefill_active_s=result.prefill_active_s,
+                                   decode_active_s=result.decode_active_s)
+        cell.history_store.complete(cell._requests[rid], result.generated_tokens)
+        if result.first_token_time_s is not None:
+            self.sim.state[rid].update(first_token_generated_ns=nanoseconds(result.first_token_time_s),
+                                       first_token_generated_ticks=str(result.first_token_time_s.ticks))
+        self.sim._completed(result)
+        if len(cell._requests) > len(cell._completed) + len(cell._failed):
+            self.ready[cell.cell_id] = self.now
+
+    def _failure(self, cell, failure):
+        rid = failure["request_id"]
+        cell._failed.add(rid)
+        cell._waiting.discard(rid)
+        cell.history_store.abort(cell._requests[rid])
+        self.sim._cell_failure(failure)
+        if not cell._blocked and len(cell._requests) > len(cell._completed) + len(cell._failed):
+            self.ready[cell.cell_id] = self.now
+
+    def _receive(self, key, packet):
+        cell = self.sim.cells[key]
+        self.counts["worker_calls"] += 1
+        self.counts.update(packet["counts"])
+        cell._kv_bytes, cell._blocked = packet["kv"], packet["blocked"]
+        if packet["next_at"] is not None:
+            self.ready[key] = packet["next_at"]
+        for rid, at in packet["starts"]:
+            self.emit(at, PREFILL, rid, lambda r=rid: self._prefill(cell, r), 1)
+        for result in packet["completed"]:
+            self.emit(result.completion_time_s, DECODE, result.request_id,
+                      lambda r=result: self._complete(cell, r), 2)
+        for at, identity, operator in packet["releases"]:
+            self.host.push(at, 31, "external_callback",
+                           payload=lambda i=identity, op=operator: self._network(key, i, op))
+        for failure in packet["failures"]:
+            self.host.push(failure["time_s"], 32, "external_callback",
+                           payload=lambda f=failure: self._failure(cell, f))
+        summary = self.summary
+        if summary:
+            summary.counts.update(packet["counts"])
+            summary.tokens.update(packet["tokens"])
+            summary.hit_tokens.update(packet["hits"])
+            summary.content_hits.update(packet["content"])
+            summary.peak_bytes[key] = max(summary.peak_bytes[key], packet["peak"])
+            cell.steps.count += packet["counts"]["batches"]
+            cell.batch_executor.records.count += packet["counts"]["batches"]
+            cell.load_history.count += packet["counts"]["load_samples"]
+
+    def advance(self, boundary):
+        """No batch callback in either host heap. Grants end before external inputs."""
+        if not self.ready:
+            return False
+        if self.host.end is not None and (boundary is None or boundary > self.host.end):
+            boundary = Time.from_ticks(self.host.end.ticks + 1)
+        # A parent can release another Cell's already uploaded turn directly.
+        # In that case use the earliest possible local completion as lookahead.
+        if self.sim._parent_waiters and len(self.sim.cells) > 1:
+            bound = Time.from_ticks(min(self.ready.values()).ticks + 1)
+            boundary = min(boundary, bound) if boundary is not None else bound
+        commands = {}
+        for key, at in sorted(tuple(self.ready.items())):
+            if boundary is not None and at >= boundary:
+                continue
+            if at < self.now:
+                raise RuntimeError("missed Cell execution window")
+            del self.ready[key]
+            cell = self.sim.cells[key]
+            cfg = cell.backend.config
+            capacity = cell._kv_capacity
+            if capacity is None:
+                capacity = cfg.num_kv_blocks * cfg.kv_block_size_tokens * cfg.kv_bytes_per_token
+            options = dict(capacity=capacity, storage=cell.storage_enabled, max_model_len=cell.max_model_len)
+            commands[key] = (at, boundary, self.arrivals.pop(key, ()), self.replies.pop(key, ()), options)
+        if len(commands) > 1:
+            if self.pool is None:
+                self.pool = ThreadPoolExecutor(max_workers=len(self.sim.cells))
+            pending = {k: self.pool.submit(self.sim.cells[k].cell_worker.advance_requests, *args)
+                       for k, args in commands.items()}
+            for key, future in pending.items():
+                self._receive(key, future.result())
+        else:
+            for key, args in commands.items():
+                self._receive(key, self.sim.cells[key].cell_worker.advance_requests(*args))
+        return bool(commands)
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.shutdown()
+        self.heap.clear()
+

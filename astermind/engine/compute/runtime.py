@@ -258,7 +258,14 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
     config = resolve_batch_token_budget(config)
     if isinstance(config.watermark, bool) or not math.isfinite(config.watermark) or not 0 <= config.watermark < 1:
         raise ValueError("watermark must be in [0, 1)")
-    hardware = HWSpec(config.root / config.hardware_file)
+    hardware_path = config.root / config.hardware_file
+    if fast_mode:
+        from src.serving.backend.case_model_info import current
+        case = current.get()
+        if case is not None:
+            # HWSpec deep-copies dictionary inputs and validates every instance.
+            hardware_path = case.hardware.load(hardware_path)
+    hardware = HWSpec(hardware_path)
     if hardware.hardware_id != config.hardware_id:
         raise ValueError("Cell hardware_id does not match the selected hardware profile")
     parallel = ParallelConfig(data_parallel_size=config.data_parallel_size,

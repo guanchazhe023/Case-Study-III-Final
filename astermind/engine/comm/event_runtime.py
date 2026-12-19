@@ -10,6 +10,7 @@ from astermind.engine.clock import Time
 from astermind.engine.timeline import nanoseconds
 from time import perf_counter
 from .flow_allocator import FlowAllocator
+from .isl_service import ISLService
 from .frame_surrogate import NoRouteError,CommunicationRouting
 from .planner import plan_communication
 from .operator import OperatorEstimate
@@ -39,6 +40,7 @@ class RuntimeCommunication(CommunicationRouting):
     def __init__(self,network,loop,policy,allocator=None,*,shared_bandwidth=True):
         self.network,self.loop,self.policy=network,loop,policy
         self.shared_bandwidth = shared_bandwidth
+        self.isl = ISLService() if shared_bandwidth else None
         self.allocator = allocator or (FlowAllocator() if shared_bandwidth else
                                       SimpleNamespace(provenance='independent_path_quote'))
         self.tasks={};self.flows={};self.active={};self.capacities={};self.rates={}
@@ -111,7 +113,7 @@ class RuntimeCommunication(CommunicationRouting):
                 self.trace.append(dict(kind='service',id=identity,task=f['task'],attempt_id=f['attempt'],
                     start_ns=self.last_ns,end_ns=self.now_ns,start_ticks=str(self.last_time.ticks),
                     end_ticks=str(self.loop.now_s.ticks),application_bytes=sent,rate_gbps=rate*8,
-                    resources=[str(k) for k in f['budget']['demand']]))
+                    resources=list(f['trace_demand'])))
             if rate>0 and f['remaining']<=max(1e-9,f['size']*1e-12):finished.append(f)
         self.last_time=self.loop.now_s
         self.last_ns=self.now_ns
@@ -135,10 +137,16 @@ class RuntimeCommunication(CommunicationRouting):
 
     def _rebalance(self):
         self.generation+=1;generation=self.generation
-        demands={i:dict(f['budget']['demand']) for i,f in self.active.items()}
-        capacities=dict(self.capacities)
+        # FlowSim reads the current budgets synchronously and never mutates
+        # them. Preserve defensive copies for user-supplied allocators.
+        demands={i:f['budget']['demand'] for i,f in self.active.items()}
+        capacities=self.capacities
         if self.shared_bandwidth:
+            if type(self.allocator) is not FlowAllocator:
+                demands = {i: dict(row) for i, row in demands.items()}
+                capacities = dict(capacities)
             started=perf_counter();self.rates=self.allocator.rates(demands,capacities)
+            self.isl.publish(demands, self.rates)
             self.stats['allocation_wall_s']+=perf_counter()-started;self.stats['rate_allocations']+=1
         else:
             # Use the resource limit of each path in isolation. The original
@@ -155,8 +163,8 @@ class RuntimeCommunication(CommunicationRouting):
                     self._trace_capacities={str(k):v for k,v in capacities.items()}
                 self._trace_capacity_source=self.capacities
             self.trace.append(dict(kind='allocation',capacities=self._trace_capacities,
-                flows={i:dict(rate_bytes_per_ns=self.rates[i],demand={str(k):v for k,v in d.items()})
-                       for i,d in demands.items()}))
+                flows={i:dict(rate_bytes_per_ns=self.rates[i],demand=f['trace_demand'].copy())
+                       for i,f in self.active.items()}))
         self.stats['peak_active_flows']=max(self.stats['peak_active_flows'],len(self.active))
         waits=[f['remaining']/self.rates[i] for i,f in self.active.items() if self.rates[i]>0]
         if waits:
@@ -219,7 +227,13 @@ class RuntimeCommunication(CommunicationRouting):
                     bandwidth_gbps=route['bandwidth_gbps'],latency_ns=route['latency_ns'],duration_ns=duration,
                     intra_competition=shared,**details))
             self._later(duration,lambda:self._arrive(f,attempt),'comm:intra_complete');return
-        f['budget']=path_budget(routes,route,f['size'],self.policy);f['state']='startup'
+        f['budget']=(self.isl.budget(routes,route,f['size'],self.policy,self.capacities)
+                     if self.isl else path_budget(routes,route,f['size'],self.policy))
+        if self.policy.trace_service:
+            # Resource membership and costs are invariant within an attempt.
+            # Network changes validate this contract; retries replace it.
+            f['trace_demand'] = {str(k):v for k,v in f['budget']['demand'].items()}
+        f['state']='startup'
         def admit():
             if not self._valid(f,attempt):return
             self._settle()
@@ -275,7 +289,8 @@ class RuntimeCommunication(CommunicationRouting):
                 else:self._attempt(f)
             elif f['state'] in ('sending','startup'):
                 route=dict(path=f['budget']['path'],resources=f['path_keys'])
-                updated=path_budget(routes,route,f['size'],self.policy)
+                updated=(self.isl.budget(routes,route,f['size'],self.policy,self.capacities)
+                         if self.isl else path_budget(routes,route,f['size'],self.policy))
                 if updated['demand']!=f['budget']['demand']:
                     self._fail(f['task'],'protocol/resource membership changed during active attempt')
                 else:
@@ -340,12 +355,12 @@ class RuntimeCommunication(CommunicationRouting):
                                    plan.selection['hardware_by_gpu'], self.capacities)
         return current, local_routes, limits
 
-    def submit(self,operator,on_complete,on_failure=None,*,task_id=None,deadline_s=None):
+    def submit(self,operator,on_complete,on_failure=None,*,task_id=None,deadline_s=None,prepared=None):
         self.serial+=1;identity=task_id or f'communication-{self.serial}'
         self._register(identity,on_failure,deadline_s)
         try:
             self._settle();routes=self._refresh()
-            plan=plan_communication(self.network,self.policy,operator,self.loop.now_s,routes=routes)
+            plan=prepared or plan_communication(self.network,self.policy,operator,self.loop.now_s,routes=routes)
             task = self.tasks[identity]
             task['policy'] = plan.policy
             if plan.local_runtime:
@@ -424,4 +439,6 @@ class RuntimeCommunication(CommunicationRouting):
         return identity
 
     def close(self):
+        if self.isl:
+            self.isl.publish({}, {})
         self.closed=True;self.active.clear();self.flows.clear();self.tasks.clear();self.generation+=1

@@ -105,20 +105,45 @@ def _unwind(parent, source, target):
     return tuple(reversed(path))
 
 
-def min_hops(graph, source, target):
-    adjacency = graph.adjacency
+def _hop_tree(adjacency, source, target=None, *, retain_edges=False):
+    """Share BFS discovery and tie order between a point query and an entire row."""
     restricted = isinstance(adjacency, _QueryAdjacency)
     neighbors = adjacency.candidates if restricted else lambda node: adjacency.get(node, ())
     parent, queue = {source: None}, deque([source])
     while queue:
         node = queue.popleft()
         if node == target:
-            return _unwind(parent, source, target)
+            break
         for edge in neighbors(node):
             if edge.target not in parent and (not restricted or adjacency.allows(edge)):
-                parent[edge.target] = node
+                parent[edge.target] = edge if retain_edges else node
                 queue.append(edge.target)
-    return None
+    return parent
+
+
+def min_hops(graph, source, target):
+    return _unwind(_hop_tree(graph.adjacency, source, target), source, target)
+
+
+def satellite_hop_tree(net, snapshot, source):
+    """All non-ground targets share the same ground-transit restriction."""
+    adjacency = _QueryAdjacency(snapshot.adjacency, net, source, source, None, frozenset())
+    return _hop_tree(adjacency, source, retain_edges=True)
+
+
+def route_from_tree(tree, target):
+    """Materialize the native LRU entry only when this pair is first queried."""
+    if target not in tree:
+        return None
+    nodes, edges = [target], []
+    while (edge := tree[nodes[-1]]) is not None:
+        edges.append(edge)
+        nodes.append(edge.source)
+    edges.reverse()
+    distance = 0.0
+    for edge in edges:
+        distance += edge.distance_km
+    return SelectedRoute(tuple(reversed(nodes)), tuple(e.key for e in edges), distance, "min_hops")
 
 
 def min_propagation(graph, source, target):

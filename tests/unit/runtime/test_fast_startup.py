@@ -1,0 +1,229 @@
+"""Case-local metadata handoff never shares a scheduler or an earlier case."""
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from types import SimpleNamespace as NS
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from astermind.common.bootstrap import activate
+ROOT = activate()
+from src.serving.backend import case_model_info as info
+
+
+class FastStartupTests(TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, ORBITServe_VLLM030_SOURCE="/src",
+                              ORBITServe_VLLM030_PYTHON="/python")
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        sub = patch.object(info.subprocess, "Popen")
+        self.launch = sub.start()
+        self.addCleanup(sub.stop)
+        self.launch.return_value.poll.return_value = 0
+        self.cells = [NS(id=k, deployment="colocated", parallel=NS(dp=1),
+                         scheduler_adapter="vllm_0_30", prefix_caching=True,
+                         model="configs/model/qwen3-8b.json") for k in ("a","b")]
+        self.ids = {k:{"files":{"model":{"sha256":"same"}}} for k in ("a","b")}
+
+    def start_case(self):
+        case = info.start(ROOT, self.cells, self.ids)
+        self.assertIsNotNone(case)
+        self.addCleanup(case.close)
+        return case
+
+    def test_parallel_cases_and_failed_creation_restore_context(self):
+        a, b = self.start_case(), self.start_case()
+        self.assertNotEqual(a.root, b.root)
+        self.assertEqual(self.launch.call_count, 2)
+        gate = Barrier(2, timeout=5)
+        def create(cell):
+            gate.wait()
+            return info.current.get().root
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paths = list(pool.map(lambda c: c.call(create, self.cells[0]), [a,b]))
+        self.assertEqual(paths, [a.root,b.root])
+        with self.assertRaisesRegex(ValueError, "fail"):
+            a.call(lambda cell: (_ for _ in ()).throw(ValueError("fail")), self.cells[0])
+        self.assertIsNone(info.current.get())
+
+    def test_identity_mismatch_late_cache_and_private_copy(self):
+        case = self.start_case()
+        src, exe, sha = case.key
+        self.assertIsNone(case.for_worker(src,exe,"other"))
+        self.assertIsNone(case.for_worker(src/"other",exe,sha))
+        self.assertIsNone(case.for_worker(src,exe/"other",sha))
+        ready = Path(case.for_worker(src,exe,sha))
+        with TemporaryDirectory() as private, patch.dict(os.environ,VLLM_CACHE_ROOT=private):
+            self.assertFalse(info.seed_private_cache(ready))
+            (case.root/"inspecting").touch()
+            self.assertFalse(info.seed_private_cache(ready,timeout=0))
+            ready.mkdir()
+            (ready/"metadata.json").write_bytes(b"private-data")
+            self.assertTrue(info.seed_private_cache(ready))
+            file = Path(private)/"modelinfos/metadata.json"
+            self.assertEqual(file.read_bytes(),b"private-data")
+            file.write_bytes(b"changed")
+            self.assertEqual((ready/"metadata.json").read_bytes(),b"private-data")
+
+    def test_unfinished_helper_reaped_and_next_case_starts_empty(self):
+        self.launch.return_value.poll.return_value = None
+        a = info.start(ROOT, self.cells, self.ids)
+        (a.root/"ready").mkdir()
+        a.close()
+        self.launch.return_value.terminate.assert_called_once()
+        self.launch.return_value.wait.assert_called_once()
+        self.assertFalse(a.root.exists())
+        b = self.start_case()
+        self.assertFalse((b.root/"ready").exists())
+
+    def test_mixed_models_and_unsupported_config_do_not_preinspect(self):
+        self.ids["b"]["files"]["model"]["sha256"] = "different"
+        self.assertIsNone(info.start(ROOT,self.cells,self.ids))
+        self.cells[0].prefix_caching = False
+        self.assertIsNone(info.start(ROOT,self.cells[:1],self.ids))
+        self.launch.assert_not_called()
+
+    def test_launch_failure_preserves_cold_path(self):
+        self.launch.side_effect = OSError("helper unavailable")
+        self.assertIsNone(info.start(ROOT,self.cells,self.ids))
+
+    def test_hardware_yaml_parsed_once_per_case_but_instances_are_private(self):
+        import yaml
+        from src.kernel.hardware_spec import HWSpec
+        path=ROOT/"configs/hardware/nvidia_h200.yaml"
+        first, second = self.start_case(), self.start_case()
+        with patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                configs=list(pool.map(first.hardware.load, [path]*12))
+            self.assertEqual(parse.call_count,1)
+            self.assertIsNot(configs[0],second.hardware.load(path))
+            self.assertEqual(parse.call_count,2)
+        a,b=HWSpec(configs[0]),HWSpec(configs[1])
+        self.assertEqual(a._source_config,HWSpec(path)._source_config)
+        self.assertIsNot(a.resources,b.resources)
+        a._source_config["features"]["kernel_memory_model"]="test-only"
+        self.assertEqual(b._source_config,configs[0])
+        self.assertNotEqual(a._source_config,b._source_config)
+
+    def test_changed_hardware_same_path(self):
+        inputs=info.HardwareInputs()
+        with TemporaryDirectory() as folder:
+            p=Path(folder)/"device.yaml"
+            p.write_text("size: 1")
+            self.assertEqual(inputs.load(p),{"size":1})
+            p.write_text("size: 2")
+            self.assertEqual(inputs.load(p),{"size":2})
+
+    @skipUnless(sys.platform=="linux","Linux file change monitor")
+    def test_watch_invalidates_all_readers_on_write_or_replace(self):
+        from src.serving.backend.case_release import watch_release
+        for operation in ("write","replace","create"):
+            with self.subTest(operation=operation), TemporaryDirectory() as folder:
+                root=Path(folder)
+                (root/"pkg").mkdir()
+                src=root/"pkg"/"code.py"
+                src.write_text("old")
+                alt=root/"new.py"
+                alt.write_text("new")
+                watch=watch_release(root)
+                self.assertIsNotNone(watch)
+                try:
+                    watch.check(root)
+                    with self.assertRaises(RuntimeError):
+                        watch.check(root/"pkg")
+                    if operation=="write":
+                        src.write_text("new")
+                        src.write_text("old")
+                    elif operation=="replace":
+                        alt.replace(src)
+                    else:
+                        (root/"pkg"/"other.py").touch()
+                    for _ in range(2):
+                        with self.assertRaisesRegex(RuntimeError,"source changed"):
+                            watch.check(root)
+                finally:
+                    watch.close()
+
+    @skipUnless(sys.platform=="linux","Linux file change monitor")
+    def test_unwatchable_release_retains_full_validation(self):
+        from src.serving.backend import case_release, vllm_scheduler_process as sdk
+        with TemporaryDirectory() as folder:
+            root=Path(folder)
+            (root/"alias").symlink_to(root)
+            self.assertIsNone(case_release.watch_release(root))
+            with patch.object(sdk,"_PACKAGED_RELEASE",True), patch.object(sdk,"_case_release",None):
+                sdk.begin_case_release(root)
+                self.assertIsNone(sdk._case_release)
+                with patch.object(sdk,"vllm030_source_identity"),patch.object(
+                    sdk,"_package_python_manifest",return_value=(1,"bad")):
+                    with self.assertRaisesRegex(RuntimeError,"pinned source"):
+                        sdk.vllm030_allocator_source_identity(root)
+
+    @skipUnless(sys.platform=="linux","Linux file change monitor")
+    def test_confirm_revalidates_and_discards_guard_after_failure(self):
+        from src.serving.backend import vllm_scheduler_process as sdk
+        with TemporaryDirectory() as folder, patch.object(sdk,"_PACKAGED_RELEASE",True), \
+                patch.object(sdk,"_case_release",None), patch.object(sdk,"vllm030_source_identity") as verify:
+            root=Path(folder)
+            sdk.begin_case_release(root)
+            self.assertIsNotNone(sdk._case_release)
+            verify.side_effect=RuntimeError("mismatch")
+            with self.assertRaisesRegex(RuntimeError,"mismatch"):
+                sdk.confirm_case_release(root)
+            self.assertEqual(verify.call_count,2)
+            self.assertIsNone(sdk._case_release)
+
+    def test_import_server_lifetime_and_environment(self):
+        with patch("src.serving.backend.case_fork.Server") as launch:
+            case = info.start(ROOT,self.cells,self.ids,share_imports=True)
+            with self.assertRaisesRegex(RuntimeError,"broken"):
+                try:
+                    self.assertIs(case.server,launch.return_value)
+                    self.assertEqual(launch.call_args.args[-1]["CUDA_VISIBLE_DEVICES"],"")
+                    self.assertEqual(launch.call_args.args[-1]["OMP_NUM_THREADS"],"1")
+                    raise RuntimeError("broken")
+                finally:
+                    case.close()
+            launch.return_value.close.assert_called_once()
+            self.assertFalse(case.root.exists())
+
+    def test_refuse_multithreaded_template(self):
+        from src.serving.backend.case_fork import check_single_thread
+        with patch.object(Path,"iterdir",return_value=iter(["1","2"])):
+            with self.assertRaisesRegex(RuntimeError,"multithreaded"):
+                check_single_thread()
+
+    def test_worker_timeout_then_exit(self):
+        from src.serving.backend.case_fork import Child, select, subprocess
+        if not hasattr(select, "poll"):
+            self.skipTest("requires poll")
+        reader, writer = os.pipe()
+        child = Child(101,reader,None)
+        try:
+            self.assertIsNone(child.poll())
+            with self.assertRaises(subprocess.TimeoutExpired):
+                child.wait(0)
+        finally:
+            os.close(writer)
+        self.assertEqual(child.wait(1),0)
+        self.assertEqual(child.poll(),0)
+        self.assertIsNone(child.fd)
+
+    def test_compressed_trace_matches_native_rows_across_chunks(self):
+        from astermind.engine.comm.event_runtime import TickTrace
+        from astermind.engine.compute.fast_mode.summary import _PackedTickTrace
+        loop = NS(now_s=NS(ticks=0))
+        plain, packed = TickTrace(loop), _PackedTickTrace(loop)
+        for i in range(2050):
+            loop.now_s.ticks = 12345678901234567890 + i
+            row = dict(kind="service", id=i, resources=["a","b"], rate=1.25)
+            plain.append(row)
+            packed.append(row)
+        self.assertEqual(len(packed.chunks),2)
+        self.assertEqual(list(packed),list(plain))
+        self.assertEqual(packed[-1],plain[-1])
+

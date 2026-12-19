@@ -2,6 +2,7 @@
 from dataclasses import asdict, replace
 from astermind.engine.clock import Time
 from astermind.engine.compute.executor_base import NetworkBatchExecutor
+from astermind.engine.compute.cell_compute import TimedPlan
 from astermind.engine.comm.operator import CommunicationOperator
 from astermind.engine.comm.native_intra import clear_native_contexts, native_enabled
 from astermind.engine.compute.ep_routing import direct_ep_matrices
@@ -59,11 +60,12 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
         state['failure'](failure)
         if self._on_batch_boundary:self._on_batch_boundary()
 
-    def _submit_batch_task(self,state,operator,callback,identity):
+    def _submit_batch_task(self,state,operator,callback,identity, *, prepared=None):
         if not state['alive']:return
         state['tasks'].add(identity)
         try:
-            self.comm.submit(operator,callback,lambda error:self._abort_batch(state,error),task_id=identity)
+            options = {} if prepared is None else {"prepared": prepared}
+            self.comm.submit(operator,callback,lambda error:self._abort_batch(state,error),task_id=identity, **options)
         except Exception as error:
             if not state['alive']:raise
             self._abort_batch(state,error)
@@ -71,12 +73,14 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
     def _start_batch(self,cell_id,step_id,components,execution,on_complete,*,token_count,
                     pool_name,on_next_batch,replica_tokens,state):
         clear_native_contexts(getattr(self.comm,'network',None),self.cell_id,f'{self.cell_id}/{pool_name}/')
-        if not isinstance(components,KernelPlan):raise ValueError("runtime requires an unpriced KernelPlan")
+        if not isinstance(components,(KernelPlan, TimedPlan)):raise ValueError("runtime requires a kernel plan")
         if execution.host_runtime_prepare_profiles is not None:
             raise NotImplementedError("Host runtime preparation is outside this executor")
-        predictions=execution.predict_local_plan(components)
-        if any(c.call_id in predictions for c in components.calls if c.kernel_spec.kind is KernelKind.COMMUNICATION):
-            raise ValueError("local prediction must exclude communication")
+        predictions = None
+        if isinstance(components, KernelPlan):
+            predictions=execution.predict_local_plan(components)
+            if any(c.call_id in predictions for c in components.calls if c.kernel_spec.kind is KernelKind.COMMUNICATION):
+                raise ValueError("local prediction must exclude communication")
         pool=execution.deployment.worker_pools[pool_name]
         dp=pool.parallel_plan.config.data_parallel_size
         counts=(token_count,) if dp==1 and replica_tokens is None else replica_tokens
@@ -115,20 +119,27 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
             if not left:start()
         for replica,operator in pending:
             if not state['alive']:break
-            self._bind_input_distribution(operator,execution,pool)
+            prepared = components.local.get(None) if isinstance(components, TimedPlan) else None
+            if prepared is None:
+                self._bind_input_distribution(operator,execution,pool)
             self._submit_batch_task(state,operator,lambda estimate,r=replica:delivered(r,estimate),
-                                    f"{cell_id}/{pool_name}/{step_id}/input/{replica}")
+                                    f"{cell_id}/{pool_name}/{step_id}/input/{replica}", prepared=prepared)
 
     def _run_plan(self,step_id,plan,predictions,execution,pool_name,on_complete,on_next_batch,state,replica_tokens):
         start_time=self.loop.now_s
         start_ns=nanoseconds(start_time)
-        inputs=_plan_schedule_inputs(plan);calls=inputs[1]
-        logical=tuple(_logical_schedule(plan,*inputs))
+        timed = isinstance(plan, TimedPlan)
+        if timed:
+            calls, logical = plan.calls, plan.logical
+            routed = {}
+        else:
+            inputs=_plan_schedule_inputs(plan);calls=inputs[1]
+            logical=tuple(_logical_schedule(plan,*inputs))
+            routed = direct_ep_matrices(
+                calls, execution, pool_name, step_id,
+                replica_tokens=replica_tokens, source_nodes=plan.wide_ep_source_nodes,
+            )
         policy = getattr(self.comm, "policy", None)
-        routed = direct_ep_matrices(
-            calls, execution, pool_name, step_id,
-            replica_tokens=replica_tokens, source_nodes=plan.wide_ep_source_nodes,
-        )
         if routed and native_enabled(policy, self.cell_id):
             raise NotImplementedError("Direct WideEP requires surrogate communication")
         host_end={};gaps=None
@@ -139,10 +150,13 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
         rows={};last={};successors={};remaining={};operators={};records=[]
         end_times={};host_ready={};launch_gaps={}
         for key,deps,position,_ in logical:
-            call=calls[key[0]];communication=call.kernel_spec.kind is KernelKind.COMMUNICATION
+            call=calls[key[0]]
+            kind = call.kind if timed else call.kernel_spec.kind
+            communication=kind is KernelKind.COMMUNICATION
             deps=set(deps)
             if communication:
-                operator=self._operator(call,execution,step_id)
+                local = plan.local.get(call.call_id) if timed else None
+                operator=local[0] if local else self._operator(call,execution,step_id)
                 if key[0] in routed:
                     matrix = routed[key[0]]
                     operator = replace(operator, operation="all_to_all", algorithm=None,
@@ -153,20 +167,21 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                 prediction=None
             else:
                 self._device(call.pool_name,call.rank)
-                resources=call_reserved_resource_ids(call);prediction=predictions[call.call_id].t_total_s
+                resources=call.resources if timed else call_reserved_resource_ids(call)
+                prediction=call.duration if timed else predictions[call.call_id].t_total_s
             for resource in resources:
                 if resource in last:deps.add(last[resource])
                 last[resource]=key
             gap=Time(gaps.observe(call.kernel_spec.hardware_id,tuple((lane,None) for lane in call_host_lanes(call)))) if gaps else Time()
             host_ready[key]=start_time+host_end.get(key,Time())
             launch_gaps[key]=gap
-            row=dict(pool_name=pool_name,call_id=call.call_id,occurrence=key[1],rank=call.rank,kind=call.kernel_spec.kind.value,
+            row=dict(pool_name=pool_name,call_id=call.call_id,occurrence=key[1],rank=call.rank,kind=kind.value,
                 communication=communication,dependencies=sorted(deps),position=position,start_time_ns=None,
                 end_time_ns=None,native_prediction_s=prediction,host_ready_time_ns=nanoseconds(host_ready[key]),
                 host_ready_time_ticks=str(host_ready[key].ticks),launch_gap_ticks=str(gap.ticks),launch_gap_ns=nanoseconds(gap))
             rows[key]=row;records.append(row);remaining[key]=len(deps)
             for dep in deps:successors.setdefault(dep,[]).append(key)
-        if len(rows)!=plan.logical_call_count or not rows:raise ValueError("KernelPlan did not expand completely")
+        if len(rows)!=(len(logical) if timed else plan.logical_call_count) or not rows:raise ValueError("KernelPlan did not expand completely")
         batch=dict(cell_id=self.cell_id,pool_name=pool_name,step_id=step_id,start_time_ticks=str(start_time.ticks),start_time_ns=start_ns,end_time_ns=None,calls=records,
             native_batch_duration_s=None,native_communication_duration_charged_s=0.,model="native compute and runtime surrogate communication")
         state['record']=batch
@@ -208,8 +223,10 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                 row["start_time_ns"]=nanoseconds(self.loop.now_s)
                 row["start_time_ticks"]=str(self.loop.now_s.ticks)
                 if row["communication"]:
+                    local = plan.local.get(key[0]) if timed else None
                     self._submit_batch_task(state,operators[key],lambda estimate:finish(key,estimate),
-                        f"{self.cell_id}/{pool_name}/{step_id}/{key[0]}/{key[1]}")
+                        f"{self.cell_id}/{pool_name}/{step_id}/{key[0]}/{key[1]}",
+                        prepared=local[1] if local else None)
                 else:self.loop.schedule(self.loop.now_s+row["native_prediction_s"],1,"kernel:complete",lambda:finish(key))
             self.loop.schedule(max(self.loop.now_s,when),3,"kernel:start",begin)
         for key in rows:

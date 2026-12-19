@@ -126,10 +126,9 @@ class TargetNetworkFrames:
             revision=net.revision,
             node_states=nodes, established_topology_graph=graph, expand=expand,
             shared_capacity_pools_bps=pools)
-        if net.indexed_fast_routes:
-            # This projection assigns the same hierarchy object to every
-            # device of an owner. No per-operator global scan is necessary.
-            frame.intra_by_owner = getattr(self.network.topology, "intra_hierarchies", {})
+        # frame_at assigns a single hierarchy to every device of each owner.
+        # Preserve that index for collective planning on all device frames.
+        frame.intra_by_owner = getattr(self.network.topology, "intra_hierarchies", {})
         return frame
 
     def _policy(self):

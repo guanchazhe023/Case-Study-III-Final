@@ -46,6 +46,9 @@ Use append/extend and read operations only; sealed values are immutable.
     def append(self, row):
         from astermind.engine.clock import stamp
         stamp(row)
+        self._append_stamped(row)
+
+    def _append_stamped(self, row):
         self.tail.append(row)
         while len(self.tail) > self.chunk_size:
             rows = self.tail[:self.chunk_size]

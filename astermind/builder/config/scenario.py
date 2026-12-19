@@ -54,6 +54,10 @@ class SimulationConfig(ComputeModeConfig):
     # Explicit trace replay semantics. A declared parent is a candidate for
     # a local prefix, not a hard dependency on another turn's completion.
     fast_cell_local_history: bool = False
+    # Cell workers predict compute. Routing and event publication stay in Engine.
+    compute_placement: Literal["auto", "cell", "engine"] = "auto"
+    # Native colocated Cells default to request delivery. Select batch for streaming.
+    timeline_granularity: Literal["auto", "request", "batch"] = "auto"
     # Physical edge ID -> declared rigid separation. Empty means measured
     # positions everywhere, including arbitrarily small sample differences.
     fast_formation_distances_km: dict[str, Annotated[float, Field(gt=0, allow_inf_nan=False)]] = Field(default_factory=dict)

@@ -35,6 +35,13 @@ class Row:
 K3_NATIVE_READ_H200 = Hardware()
 
 
+def scheduled_rows(step, prompt_lengths):
+    """Keep chunked-prefill logits identical across local and worker execution."""
+    return tuple(Row(r.phase, r.scheduled_tokens, r.computed_tokens, r.data_parallel_rank,
+                     int(r.phase == "decode" or r.computed_tokens + r.scheduled_tokens >= length))
+                 for r, length in zip(step.schedule.requests, prompt_lengths, strict=True))
+
+
 @dataclass(frozen=True, slots=True)
 class BatchEstimate:
     replica_tokens: tuple
@@ -357,7 +364,8 @@ class Predictor:
                 projection += self._linear(heads * latent * (nope + value), prefill_context)
         return projection, context, 0.
 
-    def estimate(self, rows, *, runtime_detail=False):
+    def estimate(self, rows, *, runtime_detail=False, with_detail=False):
+        runtime_detail = runtime_detail or with_detail
         rows = tuple(rows)
         replicas = [[] for _ in range(self.dp)]
         for r in rows:
@@ -409,7 +417,9 @@ class Predictor:
                 _, _, _, ffn, route, restore = max(
                     (replica[kind] for replica in per_replica), key=lambda values: values[3])
                 layers.append((attention, route, max(0., ffn - route - restore), restore))
-            return tuple(layers), output
+            detail = tuple(layers), output
+            if not with_detail:
+                return detail
         stage_components = []
         if len(per_replica) == 1:
             # Keep the exact summation order (including Python float sum).
@@ -423,4 +433,5 @@ class Predictor:
                                                   for values in per_replica) for i in range(4)))
         times = [sum(row) for row in stage_components]
         times[-1] += output
-        return BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows)
+        batch = BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows)
+        return (batch, detail) if with_detail else batch

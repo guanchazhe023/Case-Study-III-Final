@@ -169,6 +169,7 @@ class BoundCommunicationPlan:
         frame_bound = ((target_routes or getattr(quote.routes, "frame_bound_paths", False)) and
                        quote.routes.frame.valid_until_s is not None and
                        quote.time < quote.routes.frame.valid_until_s)
+        fixed_network = fixed_network or getattr(quote.routes, "fixed_cell_paths", False)
         if not (fixed_network or frame_bound):
             raise UnsupportedFormation('timing reuse requires a fixed network or frame-bound paths')
         policy = runtime.policy
