@@ -23,7 +23,7 @@ p.add_argument("--sharechat-start",type=int,default=0,help="Start second in the 
 p.add_argument("--context-limit",type=int,default=40960)
 p.add_argument("--load-rates",type=int,nargs="+",help="Independent constant-rate pulses on the ring, in requests/s")
 p.add_argument("--pulse-seconds",type=int,default=4)
-p.add_argument("--lengths",type=int,nargs=2,default=[32768,16],metavar=("INPUT","OUTPUT"))
+p.add_argument("--lengths",type=int,nargs=2,metavar=("INPUT","OUTPUT"))
 p.add_argument("--dynamic-pairs",action="store_true",help="Send 2N simultaneous unpinned requests per ring burst")
 p.add_argument("--time-selection",action="store_true",help="Time route selection and capture representative Cell estimates in the scratch archive")
 p.add_argument("--time-replay",action="store_true",help="Measure exclusive main wall time and Cell CPU in the scratch archive")
@@ -48,6 +48,10 @@ mode.add_argument("--optical",action="store_true",help="Check one two-satellite 
 mode.add_argument("--cell-only",action="store_true",help="Compare against archived engine results")
 mode.add_argument("--ablation",action="store_true",help="Hold workload and physical links fixed and isolate local compaction")
 args=p.parse_args()
+if args.lengths is None:
+    args.lengths = (128,4) if args.probe=="qwen8" else (32768,16)
+if args.probe=="qwen8" and (min(args.lengths)<1 or sum(args.lengths)>4096):
+    p.error("Qwen8 probe requires a positive prompt and output within the 4096 token context")
 if args.load_rates:
     if (not args.ring or args.sharechat_seconds or args.dynamic_pairs or min(args.load_rates)<1
             or min(args.lengths)<1 or args.lengths[1]<2 or sum(args.lengths)>args.context_limit
@@ -215,7 +219,7 @@ for k in ("requests","decisions","transfers","compute_completions"):
 assert a["external_sha256"]==b["external_sha256"] and a["config_sha256"]==b["config_sha256"]
 print("ISLSim comparison passed")'"""
     if args.probe:
-        run = (f"export FIG9_PROBE={args.probe}\npython -u profile_case.py probe --probe --cells 1 "
+        run = (f"export FIG9_PROBE={args.probe} FIG9_PROMPT={args.lengths[0]} FIG9_OUTPUT={args.lengths[1]}\npython -u profile_case.py probe --probe --cells 1 "
                "--limit 1000000 --placement cell" + (" --trace probe.jsonl" if args.trace else ""))
     if args.fresh:
         run = f"""unset FIG9_REUSE_INFO FIG9_STAGE_PROBE

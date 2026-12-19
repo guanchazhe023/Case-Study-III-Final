@@ -163,11 +163,12 @@ def run(data):
         print("result",str(rec)[:420],flush=True)
         return "error" not in rec
     if probe=="qwen8":
+        prompt, output = int(os.environ["FIG9_PROMPT"]), int(os.environ["FIG9_OUTPUT"])
         row=dict(id="qwen8-test",cell=data["cells"][0]["id"],user_device="user",arrival_ns=10**9,
-                 input_tokens=128,input_bytes=512,output_tokens=4,output_bytes_per_token=4)
+                 input_tokens=prompt,input_bytes=4*prompt,output_tokens=output,output_bytes_per_token=4)
         row.update(session_id="q8",context_id=row["id"])
         for mode in ("request","shared","midlayer","roofline"):
-            attempt(mode,model="qwen8",tokens=4)
+            attempt(mode,model="qwen8",tokens=output)
         return
     if probe=="prefill":
         for mode in ("midlayer","roofline"):

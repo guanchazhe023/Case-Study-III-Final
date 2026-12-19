@@ -1,0 +1,502 @@
+{
+  "revisions": {
+    "reference": "b55e9fe",
+    "speed_only": "8ee50eb",
+    "final": "0118ecb"
+  },
+  "sharechat": {
+    "start_s": 4400,
+    "seconds": 240,
+    "source_sha256": "da021ead3210bea33da015b4df4216252f56c405aff803b5673e83079e89bf8c",
+    "reference": {
+      "cells": 128,
+      "requests": 627,
+      "completed": 598,
+      "failed": 29,
+      "batches": 501557,
+      "output_tokens": 501181,
+      "total_s": 72.04804848399999,
+      "replay_s": 32.48705972100004,
+      "select_s": 0.07511730499993519,
+      "init_s": 18.792379918999927,
+      "peak_pss_mib": 9047.4677734375,
+      "peak_worker_uss_mib": 8203.53515625,
+      "peak_swap_mib": 0.0
+    },
+    "speed_only": {
+      "cells": 128,
+      "requests": 627,
+      "completed": 598,
+      "failed": 29,
+      "batches": 501557,
+      "output_tokens": 501181,
+      "total_s": 43.531969018,
+      "replay_s": 14.699980673999999,
+      "select_s": 0.0639879549999165,
+      "init_s": 14.36250001,
+      "peak_pss_mib": 4311.0,
+      "peak_worker_uss_mib": 3372.34765625,
+      "peak_swap_mib": 0.0
+    },
+    "final": {
+      "cells": 128,
+      "requests": 627,
+      "completed": 598,
+      "failed": 29,
+      "batches": 501557,
+      "output_tokens": 501181,
+      "total_s": 40.789432519,
+      "replay_s": 15.947572316999995,
+      "select_s": 0.07112609299993267,
+      "init_s": 10.368562733000005,
+      "peak_pss_mib": 4122.23828125,
+      "peak_worker_uss_mib": 3259.34765625,
+      "peak_swap_mib": 0.0
+    },
+    "reference_matches_speed_only": [
+      "scenario.json",
+      "requests.json",
+      "failures.json",
+      "qos.json",
+      "workload.json",
+      "counts",
+      "network",
+      "events",
+      "batches",
+      "selections"
+    ],
+    "all_failures_over_context": true,
+    "changed_cell": 12,
+    "changed_slo": 0,
+    "before_qos": {
+      "requests": 627,
+      "completed": 598,
+      "input_tokens": 2247308,
+      "output_tokens": 501181,
+      "slo_count": 598,
+      "ttft_ms": {
+        "mean": 62.3478506722408,
+        "p50": 16.002788,
+        "p95": 318.918649,
+        "p99": 577.011445,
+        "maximum": 787.168886
+      },
+      "tpot_ms": {
+        "mean": 2.134282623744368,
+        "p50": 2.088329221438646,
+        "p95": 2.396169221889055,
+        "p99": 2.575297222424795,
+        "maximum": 2.694465222260749
+      },
+      "e2e_ms": {
+        "mean": 1900.0056069464883,
+        "p50": 1282.131531,
+        "p95": 6140.09695,
+        "p99": 10440.556094,
+        "maximum": 14714.066459
+      },
+      "scope": "generation",
+      "failed": 29
+    },
+    "final_qos": {
+      "requests": 627,
+      "completed": 598,
+      "input_tokens": 2247308,
+      "output_tokens": 501181,
+      "slo_count": 598,
+      "ttft_ms": {
+        "mean": 64.30318939130434,
+        "p50": 16.383199,
+        "p95": 329.345177,
+        "p99": 593.521248,
+        "maximum": 807.937973
+      },
+      "tpot_ms": {
+        "mean": 2.135166171445643,
+        "p50": 2.0892127644569816,
+        "p95": 2.3970527646176913,
+        "p99": 2.5761807648131265,
+        "maximum": 2.6953487649098475
+      },
+      "e2e_ms": {
+        "mean": 1902.7089256237457,
+        "p50": 1282.68885,
+        "p95": 6156.163798,
+        "p99": 10458.842096,
+        "maximum": 14732.47421
+      },
+      "scope": "generation",
+      "failed": 29
+    }
+  },
+  "detail": [
+    {
+      "prompt": 128,
+      "output": 4,
+      "e2e_ns": {
+        "request": 12594249,
+        "shared": 12594153,
+        "midlayer": 13781489,
+        "roofline": 12603214
+      },
+      "kernels": {
+        "VECTOR/vocab_parallel_embedding": 2,
+        "COMMUNICATION/None": 74,
+        "VECTOR/rmsnorm": 146,
+        "GEMM/gemm": 290,
+        "VECTOR/rotary": 72,
+        "KV_CACHE/paged_kv_cache": 72,
+        "VECTOR/fa3_prepare_varlen": 2,
+        "FLASH_ATTN/prefill": 72,
+        "VECTOR/elementwise/fill/int32/{'element_count': 1, 'dtype_bytes': 4, 'elements': 1}": 72,
+        "VECTOR/add_rmsnorm": 144,
+        "VECTOR/silu": 72,
+        "VECTOR/vllm_logits_row_select": 2,
+        "VECTOR/vllm_logits_fp32_cast": 2,
+        "VECTOR/vllm_plain_greedy_sample": 4
+      },
+      "transfers": [
+        {
+          "embedding": 1,
+          "attention": 36,
+          "ffn": 36,
+          "logits": 1
+        }
+      ]
+    },
+    {
+      "prompt": 2048,
+      "output": 8,
+      "e2e_ns": {
+        "request": 47800603,
+        "shared": 47800379,
+        "midlayer": 43640390,
+        "roofline": 41454586
+      },
+      "kernels": {
+        "VECTOR/vocab_parallel_embedding": 2,
+        "COMMUNICATION/None": 74,
+        "VECTOR/rmsnorm": 146,
+        "GEMM/gemm": 290,
+        "VECTOR/rotary": 72,
+        "KV_CACHE/paged_kv_cache": 72,
+        "VECTOR/fa3_prepare_varlen": 2,
+        "FLASH_ATTN/prefill": 72,
+        "VECTOR/elementwise/fill/int32/{'element_count': 1, 'dtype_bytes': 4, 'elements': 1}": 72,
+        "VECTOR/add_rmsnorm": 144,
+        "VECTOR/silu": 72,
+        "VECTOR/vllm_logits_row_select": 2,
+        "VECTOR/vllm_logits_fp32_cast": 2,
+        "VECTOR/vllm_plain_greedy_sample": 4
+      },
+      "transfers": [
+        {
+          "embedding": 1,
+          "attention": 36,
+          "ffn": 36,
+          "logits": 1
+        }
+      ]
+    }
+  ],
+  "bench_final_traffic": {
+    "config": {
+      "rates": [
+        1024,
+        2048,
+        3072,
+        4096
+      ],
+      "seconds": 2,
+      "max_len": 40960,
+      "eligible": 366754,
+      "source_sha256": "da021ead3210bea33da015b4df4216252f56c405aff803b5673e83079e89bf8c",
+      "seed": 981037
+    },
+    "groups": [
+      {
+        "rate": 1024,
+        "rows": 2048,
+        "passed": 2048,
+        "slo_pct": 100.0,
+        "goodput": 1024.0,
+        "ttft_p95": 809.54,
+        "tpot_p95": 8.53,
+        "cells": 128,
+        "peak_outstanding": 1733,
+        "elapsed_s": 79.381,
+        "goodput_with_drain": 25.8,
+        "ttft_misses": 0,
+        "tpot_misses": 0,
+        "start_ns": 10000000000,
+        "finish_ns": 89380595210
+      },
+      {
+        "rate": 2048,
+        "rows": 4096,
+        "passed": 4009,
+        "slo_pct": 97.88,
+        "goodput": 2004.5,
+        "ttft_p95": 1630.49,
+        "tpot_p95": 27.2,
+        "cells": 128,
+        "peak_outstanding": 3917,
+        "elapsed_s": 82.466,
+        "goodput_with_drain": 48.61,
+        "ttft_misses": 87,
+        "tpot_misses": 0,
+        "start_ns": 130000000000,
+        "finish_ns": 212465585390
+      },
+      {
+        "rate": 3072,
+        "rows": 6144,
+        "passed": 4533,
+        "slo_pct": 73.78,
+        "goodput": 2266.5,
+        "ttft_p95": 3997.55,
+        "tpot_p95": 26.92,
+        "cells": 128,
+        "peak_outstanding": 6027,
+        "elapsed_s": 82.257,
+        "goodput_with_drain": 55.11,
+        "ttft_misses": 1611,
+        "tpot_misses": 0,
+        "start_ns": 250000000000,
+        "finish_ns": 332256826268
+      },
+      {
+        "rate": 4096,
+        "rows": 8192,
+        "passed": 4120,
+        "slo_pct": 50.29,
+        "goodput": 2060.0,
+        "ttft_p95": 7459.71,
+        "tpot_p95": 23.18,
+        "cells": 128,
+        "peak_outstanding": 8089,
+        "elapsed_s": 95.16,
+        "goodput_with_drain": 43.3,
+        "ttft_misses": 4072,
+        "tpot_misses": 0,
+        "start_ns": 370000000000,
+        "finish_ns": 465159806053
+      }
+    ],
+    "metrics": {
+      "cells": 128,
+      "requests": 20480,
+      "completed": 20480,
+      "failed": 0,
+      "batches": 3201845,
+      "output_tokens": 18572465,
+      "total_s": 331.58717308999996,
+      "replay_s": 296.097372394,
+      "select_s": 1.591706833001865,
+      "init_s": 14.641281061,
+      "peak_pss_mib": 7391.7080078125,
+      "peak_worker_uss_mib": 6111.1875,
+      "peak_swap_mib": 0.0
+    }
+  },
+  "bench_final_dense": {
+    "config": {
+      "rates": [
+        544,
+        960
+      ],
+      "seconds": 6,
+      "max_len": 40960,
+      "lengths": [
+        16384,
+        64
+      ]
+    },
+    "groups": [
+      {
+        "rate": 544,
+        "rows": 3264,
+        "passed": 3264,
+        "slo_pct": 100.0,
+        "goodput": 544.0,
+        "ttft_p95": 1431.81,
+        "tpot_p95": 69.08,
+        "cells": 128,
+        "peak_outstanding": 2739,
+        "elapsed_s": 7.821,
+        "goodput_with_drain": 417.36,
+        "ttft_misses": 0,
+        "tpot_misses": 0,
+        "start_ns": 10000000000,
+        "finish_ns": 17820587637
+      },
+      {
+        "rate": 960,
+        "rows": 5760,
+        "passed": 1473,
+        "slo_pct": 25.57,
+        "goodput": 245.5,
+        "ttft_p95": 6410.16,
+        "tpot_p95": 69.08,
+        "cells": 128,
+        "peak_outstanding": 5208,
+        "elapsed_s": 13.201,
+        "goodput_with_drain": 111.58,
+        "ttft_misses": 4287,
+        "tpot_misses": 0,
+        "start_ns": 130000000000,
+        "finish_ns": 143201097354
+      }
+    ],
+    "metrics": {
+      "cells": 128,
+      "requests": 9024,
+      "completed": 9024,
+      "failed": 0,
+      "batches": 52480,
+      "output_tokens": 577536,
+      "total_s": 127.25794585400001,
+      "replay_s": 98.50380205900001,
+      "select_s": 0.8364141990002736,
+      "init_s": 10.252244710000014,
+      "peak_pss_mib": 7881.5966796875,
+      "peak_worker_uss_mib": 6822.38671875,
+      "peak_swap_mib": 0.0
+    }
+  },
+  "bench_final_bracket": {
+    "config": {
+      "rates": [
+        640,
+        768
+      ],
+      "seconds": 6,
+      "max_len": 40960,
+      "lengths": [
+        16384,
+        64
+      ]
+    },
+    "groups": [
+      {
+        "rate": 640,
+        "rows": 3840,
+        "passed": 2704,
+        "slo_pct": 70.42,
+        "goodput": 450.6666666666667,
+        "ttft_p95": 2544.98,
+        "tpot_p95": 69.08,
+        "cells": 128,
+        "peak_outstanding": 3306,
+        "elapsed_s": 9.127,
+        "goodput_with_drain": 296.28,
+        "ttft_misses": 1136,
+        "tpot_misses": 0,
+        "start_ns": 10000000000,
+        "finish_ns": 19126567810
+      },
+      {
+        "rate": 768,
+        "rows": 4608,
+        "passed": 1900,
+        "slo_pct": 41.23,
+        "goodput": 316.6666666666667,
+        "ttft_p95": 4165.62,
+        "tpot_p95": 69.08,
+        "cells": 128,
+        "peak_outstanding": 4066,
+        "elapsed_s": 10.757,
+        "goodput_with_drain": 176.64,
+        "ttft_misses": 2708,
+        "tpot_misses": 0,
+        "start_ns": 130000000000,
+        "finish_ns": 140756590296
+      }
+    ],
+    "metrics": {
+      "cells": 128,
+      "requests": 8448,
+      "completed": 8448,
+      "failed": 0,
+      "batches": 50176,
+      "output_tokens": 540672,
+      "total_s": 117.30419978,
+      "replay_s": 86.75471003,
+      "select_s": 0.692120032999842,
+      "init_s": 14.246057681,
+      "peak_pss_mib": 7192.4765625,
+      "peak_worker_uss_mib": 6147.703125,
+      "peak_swap_mib": 0.0
+    }
+  },
+  "cli": {
+    "cell": {
+      "id": "cell000",
+      "model": "configs/model/llama-3.1-8b-instruct.json",
+      "hardware_id": "nvidia_a800",
+      "parallel": {
+        "dp": 1,
+        "tp": 1,
+        "sp": 1,
+        "pp": 2,
+        "ep": 1
+      },
+      "max_batched_tokens": 4096,
+      "max_requests": 32,
+      "prefix_caching": true,
+      "wide_ep_enabled": false
+    },
+    "cells": 16,
+    "requests": {
+      "completed": 27
+    },
+    "counts": {
+      "load_samples": 31269,
+      "preemptions": 0,
+      "batches": 15621,
+      "cell": 15621
+    }
+  },
+  "suites": {
+    "testref": [
+      "Ran 72 tests in 1.029s",
+      "OK",
+      "ERROR: test_every_sgp4_sample_and_mid_sample_uses_time_matched_geometry_and_budget (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_every_sgp4_sample_and_mid_sample_u",
+      "ERROR: test_fixed_capacity_can_stay_constant_while_geometry_changes (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_fixed_capacity_can_stay_constant_while_geometry_c",
+      "ERROR: test_transfer_integrates_each_sample_and_exact_capacity_boundary (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_transfer_integrates_each_sample_and_exact_cap",
+      "FAIL: test_whole_hierarchical_and_ragged_decomposition_keep_source_boundaries (tests.unit.runtime.test_comm_semantics.CommSemanticsTests.test_whole_hierarchical_and_ragged_decomposition_keep_source_bo",
+      "FAIL: test_default_terminal_detour_falls_back_from_whole_hierarchical_model (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_default_terminal_detour_falls_back_from_whole_hierarchical_m",
+      "FAIL: test_each_policy_selects_its_distinct_physical_path (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_each_policy_selects_its_distinct_physical_path) (policy='min_propagation')",
+      "FAIL: test_each_policy_selects_its_distinct_physical_path (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_each_policy_selects_its_distinct_physical_path) (policy='earliest_arrival')",
+      "FAIL: test_min_hops_ignores_internal_links_and_gates (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_min_hops_ignores_internal_links_and_gates)",
+      "FAIL: test_model_and_system_transfers_use_the_same_global_policy (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_model_and_system_transfers_use_the_same_global_policy) (policy='min_pro",
+      "FAIL: test_model_and_system_transfers_use_the_same_global_policy (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_model_and_system_transfers_use_the_same_global_policy) (policy='earlies",
+      "FAIL: test_omitted_policy_routes_by_propagation_for_scheduler_and_comm (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_omitted_policy_routes_by_propagation_for_scheduler_and_comm)",
+      "Ran 104 tests in 5.661s",
+      "FAILED (failures=8, errors=3)"
+    ],
+    "testfinal": [
+      "Ran 78 tests in 1.355s",
+      "OK",
+      "ERROR: test_every_sgp4_sample_and_mid_sample_uses_time_matched_geometry_and_budget (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_every_sgp4_sample_and_mid_sample_u",
+      "ERROR: test_fixed_capacity_can_stay_constant_while_geometry_changes (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_fixed_capacity_can_stay_constant_while_geometry_c",
+      "ERROR: test_transfer_integrates_each_sample_and_exact_capacity_boundary (tests.unit.runtime.test_network_time_consistency.NetworkTimeConsistencyTests.test_transfer_integrates_each_sample_and_exact_cap",
+      "FAIL: test_whole_hierarchical_and_ragged_decomposition_keep_source_boundaries (tests.unit.runtime.test_comm_semantics.CommSemanticsTests.test_whole_hierarchical_and_ragged_decomposition_keep_source_bo",
+      "FAIL: test_default_terminal_detour_falls_back_from_whole_hierarchical_model (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_default_terminal_detour_falls_back_from_whole_hierarchical_m",
+      "FAIL: test_each_policy_selects_its_distinct_physical_path (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_each_policy_selects_its_distinct_physical_path) (policy='min_propagation')",
+      "FAIL: test_each_policy_selects_its_distinct_physical_path (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_each_policy_selects_its_distinct_physical_path) (policy='earliest_arrival')",
+      "FAIL: test_min_hops_ignores_internal_links_and_gates (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_min_hops_ignores_internal_links_and_gates)",
+      "FAIL: test_model_and_system_transfers_use_the_same_global_policy (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_model_and_system_transfers_use_the_same_global_policy) (policy='min_pro",
+      "FAIL: test_model_and_system_transfers_use_the_same_global_policy (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_model_and_system_transfers_use_the_same_global_policy) (policy='earlies",
+      "FAIL: test_omitted_policy_routes_by_propagation_for_scheduler_and_comm (tests.unit.runtime.test_routing_policy.GlobalRoutingTests.test_omitted_policy_routes_by_propagation_for_scheduler_and_comm)",
+      "Ran 104 tests in 4.928s",
+      "FAILED (failures=8, errors=3)"
+    ],
+    "testvectors3": [
+      "Ran 78 tests in 0.800s",
+      "OK",
+      "Ran 6 tests in 0.004s",
+      "OK"
+    ]
+  }
+}

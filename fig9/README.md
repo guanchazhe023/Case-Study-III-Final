@@ -1,5 +1,7 @@
 # Fig. 9 单场景耗时分析
 
+[主仿真器 Fast 优化与 128 Cell 容量实测](Fast主流程优化.md) · [结构化对照数据](fast_validation.json)
+
 [128 Cell 选址开销与 Fast、Detail 算子估时对照](动态调度与Cell算子估时.md)
 
 [128 Cell 配置解析与发布包校验优化实测](128Cell启动优化实测.md)

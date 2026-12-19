@@ -50,4 +50,3 @@ class FastVectors(TestCase):
                 self.assertGreater(phases[1].ticks,0)
                 self.assertIsInstance(phases[-1],Time)
                 self.assertGreater(phases[-1].ticks,0)
-
