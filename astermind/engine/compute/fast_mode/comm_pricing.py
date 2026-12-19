@@ -94,6 +94,7 @@ class RankCommunicationPricing:
         program = self.program
         layers, output = (detail if detail is not None else
                           program.p.estimate(batch.rows, runtime_detail=True))
+        embedding, sampling = program.p.io_times(max(batch.replica_tokens), max(batch.replica_logits))
 
         def operators(transfers):
             for transfer in transfers:
@@ -121,9 +122,11 @@ class RankCommunicationPricing:
 
             final = stage_id == len(program.stages) - 1
             raw = [Time(value).ticks for row in layers[first:last] for value in row]
-            raw.append(Time(output if final else 0.).ticks)
+            before = Time(embedding).ticks if stage_id == 0 else 0
+            after = Time(sampling).ticks if final else 0
+            raw.append(Time(output).ticks - after if final else 0)
             original = Time(computation).ticks
-            budget, offset, emitted = sum(raw), 0, 0
+            budget, offset, emitted = before + sum(raw) + after, 0, 0
 
             def duration(weight):
                 nonlocal offset, emitted
@@ -136,6 +139,8 @@ class RankCommunicationPricing:
             def at(layer, *roles):
                 return replica_phase(chain.from_iterable(by_position[layer, role] for role in roles))
 
+            if before:
+                yield duration(before)
             yield at(None, "embedding")
             expert_ops = tuple(ops for group in groups if (ops := group_operations(group)))
             for layer in range(first, last):
@@ -156,6 +161,8 @@ class RankCommunicationPricing:
             yield at(None, "final-pair", "final-hidden", "final-all-reduce")
             yield duration(raw[-1])
             yield at(None, "logits")
+            if after:
+                yield duration(after)
             if emitted != original:
                 raise ValueError("runtime phases did not conserve the predicted stage compute time")
             for phase in boundary:

@@ -25,6 +25,7 @@ class Hardware:
     hbm_efficiency: float = .96
     fp16_flops: float | None = None
     widen_fp8_to_bf16: bool = False
+    fa3_gqa: bool = True
 
     @classmethod
     def from_hardware_spec(cls, spec, *, compute_dtype="bf16", widen_fp8_to_bf16=False):
@@ -33,7 +34,8 @@ class Hardware:
         return cls(bf16_flops=profile["bf16_flops"], fp8_flops=profile["fp8_flops"],
                    fp16_flops=profile["fp16_flops"] if compute_dtype == "fp16" else None,
                    hbm_bytes=profile["hbm_bytes_per_s"], widen_fp8_to_bf16=widen_fp8_to_bf16,
-                   hbm_efficiency=default_hbm)
+                   hbm_efficiency=default_hbm,
+                   fa3_gqa=spec.supports_source_contract("vllm_0_30_fa3_gqa_fresh_prefill"))
 
     def nominal_hbm_bytes(self, hardware_id):
         return _PROFILES[hardware_id]["hbm_bytes_per_s"]

@@ -174,6 +174,11 @@ class Predictor:
             self.family, self._source_family_attention)
         self.local_heads = m["num_attention_heads"] // tp
         self.hidden = m["hidden_size"]
+        self.fa3_gqa = self.family == "gqa" and hardware.fa3_gqa
+        # Per attention invocation the native FA3 program clears one INT32
+        # semaphore. Its sequence metadata is prepared once per stage below.
+        self.semaphore_s = hardware.roofline(0, 4) if self.fa3_gqa else 0.
+        self.residual_bytes = {"gqa": 4, "v4": 0}.get(self.family, 8) * self.hidden * BF16
         self.linear_dtype = BF16 if name in ("glm-5.2", "kimi-k3") else FP8_BLOCK
         self.routed_dtype = self.linear_dtype if self.family == "glm" else MXFP4
         if self.extra_layout is not None:
@@ -182,7 +187,42 @@ class Predictor:
 
         # Per deployment, never shared across models, hardware, or parallel
         # configurations. Attention still uses each request's actual history.
-        self._ffn_price = lru_cache(maxsize=1024)(self._ffn)
+        self._ffn_price = lru_cache(maxsize=1024)(self._gated_ffn)
+
+    def io_times(self, tokens, logits):
+        """Bandwidth lower bounds before embedding reduction and after logits gather.
+
+        A TP rank writes all hidden rows, looking up its share of the vocabulary.
+        Greedy selection sees the unpadded, gathered vocabulary on each rank.
+        Cast reads 16-bit and writes FP32, argmax reads FP32 and writes int64,
+        and the final conversion reads int64 and writes int32.
+        """
+        lookup_bytes = tokens * (8 + BF16 * self.hidden * (1 + 1 / self.tp))
+        sample_bytes = logits * ((BF16 + 4 + 4) * self.model["vocab_size"] + 8 + 8 + 4)
+        return self.hardware.roofline(0, lookup_bytes), self.hardware.roofline(0, sample_bytes)
+
+    def _gated_ffn(self, n, total, dense, *, split=False):
+        """Charge SiLU-and-multiply on actual dense or routed intermediate rows.
+
+        Gate and up are read once, the gated result is written once. The
+        surrounding GEMMs and the router retain their original estimates.
+        """
+        price = self._ffn(n, total, dense, split=split)
+        if dense:
+            elements = n * self.model["intermediate_size"] / self.tp
+        else:
+            width = self.model["moe_intermediate_size"]
+            assigned = self.dp1_peak if total == 1 and self.dp1_peak else total * self.top_k / self.ep
+            shard = width / self.tp if self.ep == 1 else width
+            if self.family == "k3" and self.ep == 1:
+                shard = max(256, shard)
+            shared = self.model.get("n_shared_experts") or self.model.get("num_shared_experts") or 0
+            elements = assigned * shard + n * shared * width / self.tp
+        activation = self.hardware.roofline(0, 3 * BF16 * elements)
+        if split:
+            ffn, route, restore = price
+            return ffn + activation, route, restore
+        return price + activation
 
     def _source_family_attention(self, n, rows, family):
         return mla_gqa.attention(family, self.model, self.tp, self.hardware, n, rows)
@@ -385,6 +425,10 @@ class Predictor:
         per_replica = []
         for local, n in zip(replicas, sizes, strict=True):
             attention = {key: self.layer_formula(n, local, key) for key in self.unique_attention} if n else {}
+            # Two residual updates per transformer layer. GQA already bills
+            # the two normalized hidden vectors in mla_gqa.attention; V4
+            # includes its multi-stream residual traffic in mhc_bytes.
+            residual = self.hardware.roofline(0, self.residual_bytes * n)
             ffn = {}
             values = {}
             for kind in self.unique_kinds:
@@ -403,12 +447,22 @@ class Predictor:
                     proj, attn, index = attention[self.attention_keys[kind]]
                     if self.family == "glm" and kind[1] != "full":
                         index = 0.
-                    values[kind] = (proj, attn, index, *ff)
+                    values[kind] = (proj + residual, attn + self.semaphore_s, index, *ff)
                 else:
                     values[kind] = (0., 0., 0., *ff)
             per_replica.append(values)
         vocab = ceil(self.model["vocab_size"] / 64) * 64 // self.tp
-        output = self._linear(self.hidden * vocab, max(logits), dtype=BF16) if max(logits) else 0.
+        n, selected = max(sizes), max(logits)
+        embedding, sampling = self.io_times(n, selected)
+        # One shared variable-length metadata setup per local attention stage.
+        # Account for the query offsets, context lengths and sequence indices.
+        metadata = (self.hardware.roofline(0, 4 * (3 * max(map(len, replicas)) + 1))
+                    if self.fa3_gqa else 0.)
+        # Final RMSNorm, selected-row read/write and row index. No logits
+        # projection, cast or sampling for incomplete prefill chunks.
+        output = self.hardware.roofline(0, 2 * self.hidden * BF16 * (n + selected) + 8 * selected)
+        if selected:
+            output += self._linear(self.hidden * vocab, selected, dtype=BF16) + sampling
         if runtime_detail:
             # Relative placement of compute within the original stage budget.
             layers = []
@@ -417,6 +471,11 @@ class Predictor:
                 _, _, _, ffn, route, restore = max(
                     (replica[kind] for replica in per_replica), key=lambda values: values[3])
                 layers.append((attention, route, max(0., ffn - route - restore), restore))
+            first = 0
+            for stage in self.stage_kinds:
+                attention, *rest = layers[first]
+                layers[first] = (attention + metadata, *rest)
+                first += sum(stage.values())
             detail = tuple(layers), output
             if not with_detail:
                 return detail
@@ -431,6 +490,8 @@ class Predictor:
             for counts in self.stage_kinds:
                 stage_components.append(tuple(max(sum(count * values[k][i] for k, count in counts.items())
                                                   for values in per_replica) for i in range(4)))
+        for stage, row in enumerate(stage_components):
+            stage_components[stage] = (row[0] + metadata + (embedding if stage == 0 else 0.), *row[1:])
         times = [sum(row) for row in stage_components]
         times[-1] += output
         batch = BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows)

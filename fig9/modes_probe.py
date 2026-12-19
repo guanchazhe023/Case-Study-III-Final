@@ -22,7 +22,10 @@ def attach(control, compute, mode):
             inventory.clear()
             for call in plan.calls:
                 spec = call.kernel_spec
-                inventory[(str(spec.kind.value) + "/" + str(getattr(spec, "variant", "")))] += 1
+                key = str(spec.kind.value) + "/" + str(getattr(spec, "variant", ""))
+                if getattr(spec, "variant", "") == "elementwise":
+                    key += "/" + str(spec.attributes.get("operation")) + "/" + str(spec.dtype) + "/" + str(dict(spec.shape))
+                inventory[key] += 1
             return predict_plan(plan)
         compute.execution.predict_local_plan = observe_plan
         work.wrap(compute, "_local_plans", "communication")
