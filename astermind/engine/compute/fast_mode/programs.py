@@ -6,7 +6,7 @@ are emitted to the normal runtime, and never acquire a sampled duration.
 """
 from collections import OrderedDict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .live import LiveGraph, LiveSchedule, clock_services
 from .geometry import DecodeProfile, RowProfiles, decode_key, projection_key
@@ -23,7 +23,7 @@ def _context_tile(tokens):
     return (tokens + width - 1) // width * width
 
 
-def _expert_load(execution, schedule, identity):
+def _expert_load(execution, schedule, identity, raw):
     """Same per-stage draws as Uni3Sim. Never freeze a prior step's routing."""
     model = execution.model
     routing = execution.runtime_inputs.expert_routing
@@ -48,6 +48,7 @@ def _expert_load(execution, schedule, identity):
             hot_expert_weight=routing.hot_expert_weight)
         # Expert weights have equal geometry. Keep multiplicities *within*
         # each linear shard; exchanging hot and cold ranks is not equivalent.
+        raw.append(counts)
         width = experts // len(ranks)
         loads.append(tuple(tuple(sorted(counts[i:i + width])) for i in range(0, experts, width)))
     return tuple(loads)
@@ -171,16 +172,44 @@ class ExpertServices:
         self.services = OrderedDict()
         self.programs = OrderedDict()
 
-    def bind(self, shape, loads):
+    @staticmethod
+    def _price(spec, counts, execution, remote):
+        # Rebuild just this routed kernel. Keep original expert IDs, the
+        # placement and the full per-expert draw, including inactive experts.
+        from astermind.engine.clock import ticks
+        from src.serving.kernel_lowering.kernel_predict import _predict_with_memory
+        owned = spec.attributes["owned_experts"]
+        local = [0] * len(counts)
+        for j in owned:
+            local[j] = counts[j]
+        updated = replace(spec, attributes=dict(spec.attributes, tokens_per_expert=counts,
+                                                local_tokens_per_expert=tuple(local)))
+        service = _predict_with_memory(updated, execution.hardware_by_id[spec.hardware_id],
+                                       execution.prediction_method, None).t_total_s
+        return ticks(service) if remote else service
+
+    def bind(self, shape, loads, raw, execution):
         program = self.programs.get(shape)
         if program is None:
             return None
-        graph, base, groups = program
+        graph, base, groups, specs = program
         prices = list(base)
-        for (stage, rank, geometry), indices in groups:
-            service = self.services.get((geometry, loads[stage][rank]))
+        for group, indices in groups:
+            stage, rank, geometry = group
+            key = geometry, loads[stage][rank]
+            service = self.services.get(key)
             if service is None:
-                return None
+                spec = specs.get(group)
+                if spec is None:
+                    return None
+                try:
+                    service = self._price(spec, raw[stage], execution, graph.remote)
+                except (ValueError, NotImplementedError):
+                    return None
+                self.services[key] = service
+                if len(self.services) > 1024:
+                    self.services.popitem(last=False)
+                execution.fast_plans.stats["expert_kernel_predictions"] += 1
             for index in indices:
                 prices[index] = service
         self.programs.move_to_end(shape)
@@ -191,7 +220,7 @@ class ExpertServices:
         parallel = pool.parallel_plan.config
         stages = {rank: s for s in range(parallel.pipeline_parallel_size)
                   for rank in pool.physical_ranks_for_pipeline_stage(s)}
-        groups, samples = {}, {}
+        groups, samples, specs = {}, {}, {}
         base = list(prices)
         for i, call in enumerate(calls):
             spec = call.kernel_spec
@@ -221,14 +250,32 @@ class ExpertServices:
             if key in samples and samples[key] != prices[i]:
                 return
             samples[key] = prices[i]
-            groups.setdefault((stage, rank, geometry), []).append(i)
+            group = stage, rank, geometry
+            groups.setdefault(group, []).append(i)
+            width = len(loads[stage][rank])
+            if (attr.get("mathematical_program") != "unquantized_bf16_grouped_swiglu_v1"
+                    or spec.launch is not None or call.memory_bindings is not None
+                    or tuple(attr["owned_experts"]) != tuple(range(rank * width, (rank+1) * width))
+                    or "tokens_per_expert" not in attr or spec.anonymous_l2_dirty_bytes
+                    or specs.setdefault(group, spec) != spec):
+                specs[group] = None
             base[i] = None
         if not groups:
             return
         self.services.update(samples)
         while len(self.services) > 1024:
             self.services.popitem(last=False)
-        self.programs[shape] = (graph, tuple(base), tuple(groups.items()))
+        # A launch, side-stream penalty or memory context can invalidate a
+        # stand-alone prediction. Verify the seed before enabling new loads.
+        for group, spec in specs.items():
+            if spec is not None:
+                try:
+                    check = self._price(spec, spec.attributes["tokens_per_expert"], execution, graph.remote)
+                except (ValueError, NotImplementedError):
+                    check = None
+                if check != prices[groups[group][0]]:
+                    specs[group] = None
+        self.programs[shape] = (graph, tuple(base), tuple(groups.items()), specs)
         if len(self.programs) > 64:
             self.programs.popitem(last=False)
 
@@ -252,6 +299,7 @@ class OperatorPrograms:
                         and execution._prediction_memo is not None and not execution.fresh_kernel_predictions)
 
     def key(self, step):
+        self.current_counts = []
         schedule = step.schedule
         if (not self.enabled or step.model_source_inputs is not None
                 or not schedule.requests or schedule.preempted_request_ids
@@ -274,7 +322,7 @@ class OperatorPrograms:
             if (execution.runtime_inputs.expert_routing.source_kind != "explicit_assumption"
                     or execution.model.num_experts % parallel.expert_parallel_size):
                 return None
-            routing = _expert_load(execution, schedule, self.routing_identity)
+            routing = _expert_load(execution, schedule, self.routing_identity, self.current_counts)
         # Explicit token content can change the vocabulary-shard work.
         source = getattr(step, "embedding_token_source", None)
         ids = None if source == "vllm_length_only_simulation" else step.embedding_token_ids
@@ -290,7 +338,8 @@ class OperatorPrograms:
         if entry is not None:
             self.entries.move_to_end(key)
         elif key[2]:
-            entry = self.experts.bind((key[0], key[1], key[3]), key[2])
+            entry = self.experts.bind((key[0], key[1], key[3]), key[2],
+                                      self.current_counts, self.execution)
             if entry is not None:
                 self.stats["expert_rebinds"] += 1
         if entry is None and self.decode:

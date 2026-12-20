@@ -178,6 +178,30 @@ class OperatorTests(TestCase):
             self.assertLess(abs(actual / expected - 1), .10)
         self.assertGreater(fast.fast_plans.stats["expert_rebinds"], 0)
 
+    def test_novel_expert_loads_use_native_kernel_with_current_draw(self):
+        from astermind.engine.clock import ticks
+        from src.kernel.kernel_spec import KernelKind
+        cfg = configuration("qwen3-30b-a3b", ep=True)
+        reference, fast = runtime(cfg, False), runtime(cfg, True)
+        programs = fast.fast_plans.programs
+        owners = {("main", rank): str(rank) for rank in (0, 1)}
+        for i, rows in enumerate(([(0, 512)], [(64, 0)], [(32, 128)], [(0, 128), (4, 0)])):
+            lengths = tuple(q + length if q else 8 for q, length in rows)
+            seed = batch(8*i, rows)
+            self.assertIsNone(programs.lookup(seed))
+            plan = prepare_scheduled_step(fast, seed, lengths)
+            predict_device_plan(plan, fast, owners, summary=True)
+            scheduled = batch(8*i+1, rows)
+            actual = programs.lookup(scheduled)
+            plan = prepare_scheduled_step(reference, scheduled, lengths)
+            expected, _, _ = predict_device_plan(plan, reference, owners)
+            prices = [(actual.logical.services[j], ticks(expected[c.call_id].t_total_s))
+                      for j, c in enumerate(plan.calls) if c.kernel_spec.kind is KernelKind.FUSED_MOE]
+            self.assertTrue(prices)
+            self.assertTrue(all(x == y for x, y in prices))
+        self.assertGreater(fast.fast_plans.stats["expert_kernel_predictions"], 0)
+        self.assertEqual(fast.fast_plans.stats["program_misses"], 4)
+
     def test_live_transfers_are_unpriced_and_rebound(self):
         execution = runtime(configuration(pp=2), True)
         programs = execution.fast_plans.programs
