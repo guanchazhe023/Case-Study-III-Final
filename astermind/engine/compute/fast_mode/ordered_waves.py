@@ -3,12 +3,13 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from .event_records import Occurrence
+from .task_history import DeliveryPaths, UsedTasks
 
 
 @dataclass(slots=True)
 class SeriesRecords:
     layout: object
-    starts: list
+    at: int
     prefix: str
     entry: str | None
     serial: int
@@ -22,7 +23,7 @@ class SeriesRecords:
         else:
             task = self.prefix + name
             identity = self.prefix + self.layout.ids[i]
-        return Occurrence(op, self.starts[i] - op.origin,
+        return Occurrence(op, self.at + self.layout.trace_offsets[i] - op.origin,
                           self.serial + self.layout.serials[i] - op.serial, identity, task)
 
     def trace_row(self, index):
@@ -77,11 +78,17 @@ class OrderedWaves:
             trace += len(op.rows)
             self.log_ends.append(log)
             self.trace_ends.append(trace)
+        self.by_name = dict(zip(self.ids, self.paths))
+        self.distinct = (len(self.ids) == len(self.by_name)
+                         and all(k is None or k.startswith(":") for k in self.ids))
+        self.trace_offsets = None
 
     def run(self, relay, at, limit, comm, released):
         # Keep temporary results private until the whole interval is proven
         # safe. Otherwise the caller advances just up to the first conflict.
-        starts = []
+        # Only record timestamps need a translation table. The simulation
+        # always walks the current services, even on a repeated layout.
+        offsets = [] if self.trace_offsets is None else None
         last = at if self.has_entry else at - self.instructions[0][0]
         ends = [] if self.has_entry else [last]
         finish = relay.end
@@ -91,7 +98,8 @@ class OrderedWaves:
                 bound = ends[src] + weight
                 if bound > start:
                     start = bound
-            starts.append(start)
+            if offsets is not None:
+                offsets.append(start - at)
             last = start + service
             ends.append(last)
             if last + tail > finish:
@@ -100,13 +108,19 @@ class OrderedWaves:
             return None
         prefix = relay.prefix
         entry = relay.entry.task_id if self.has_entry else None
-        names = [prefix + name if name is not None else entry for name in self.ids]
-        unique = set(names)
-        if len(unique) != len(names) or not unique.isdisjoint(comm.used_ids):
-            return None
-        comm.used_ids.update(unique)
-        comm.delivery_paths.update(zip(names, self.paths))
-        record = SeriesRecords(self, starts, prefix, entry, comm.serial, released)
+        if offsets is not None:
+            self.trace_offsets = offsets
+        if type(comm.used_ids) is set and type(comm.delivery_paths) is dict:
+            comm.used_ids = UsedTasks(comm.used_ids)
+            comm.delivery_paths = DeliveryPaths(comm.delivery_paths, comm.used_ids)
+        if not (isinstance(comm.used_ids, UsedTasks)
+                and comm.used_ids.insert(relay.handle, prefix, entry, self)):
+            names = [prefix + name if name is not None else entry for name in self.ids]
+            if len(set(names)) != len(names) or any(name in comm.used_ids for name in names):
+                return None
+            comm.used_ids.update(names)
+            comm.delivery_paths.update(zip(names, self.paths))
+        record = SeriesRecords(self, at, prefix, entry, comm.serial, released)
         comm.trace.insert_run(record, self.trace_ends[-1])
         comm.network.host.log.insert_run(record, self.log_ends[-1] - released)
         comm.serial += self.flows
@@ -116,4 +130,4 @@ class OrderedWaves:
         relay.end = finish
         relay.remaining = 0
         relay.events.clear()
-        return len(names), self.log_ends[-1] - len(names), last, starts[-1] + self.ops[-1].last_settle
+        return len(self.ops), self.log_ends[-1] - len(self.ops), last, start + self.ops[-1].last_settle

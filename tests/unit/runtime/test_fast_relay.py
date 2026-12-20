@@ -107,6 +107,23 @@ class TransferTests(TestCase):
                         queue.append(j)
             self.assertFalse(active.remaining)
 
+    def test_task_history_compacts_only_unambiguous_handles(self):
+        from astermind.engine.compute.fast_mode.task_history import DeliveryPaths, UsedTasks
+        used = UsedTasks({"c/main/s/other"})
+        paths = DeliveryPaths({}, used)
+        table = {None: ("a", "b"), ":layer/1/0": ("b", "a")}
+        layout = NS(ids=list(table), paths=list(table.values()), by_name=table, distinct=True)
+        self.assertFalse(used.insert("c/main/s", "c/main/s/s", "c/main/s/input/0", layout))
+        self.assertTrue(used.insert("c/main/t", "c/main/t/t", "c/main/t/input/0", layout))
+        self.assertFalse(used.insert("c/main/t", "c/main/t/t", "c/main/t/input/0", layout))
+        self.assertIn("c/main/t/input/0", used)
+        self.assertNotIn("c/main/t/x:layer/1/0", used)
+        self.assertEqual(paths["c/main/t/t:layer/1/0"], ("b", "a"))
+        used.add("kv")
+        paths["kv"] = ("a", "c")
+        self.assertEqual(set(used), {"kv", "c/main/s/other", "c/main/t/input/0", "c/main/t/t:layer/1/0"})
+        self.assertEqual(len(paths), 3)
+
     def test_slot_replacement_and_step_rebinding(self):
         store = CellTransfers()
         graph = dag([[], [0]], {1})
