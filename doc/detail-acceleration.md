@@ -14,10 +14,20 @@ Fast 在 Cell 内用 Midlayer 校准各算子的服务时间，后续在近似�
 
 1. [OperatorPrograms](../astermind/engine/compute/fast_mode/programs.py) 只在私有请求级 Cell 中启用。按池、阶段、DP rank、查询长度、KV 长度区间及显式输入区分样本。首次遇到新形状时，从实际执行图和硬件预测取得各算子的服务时间。同 rank、同资源、同算子描述及 FA3 伴随算子描述的重复层允许共享校准值，忽略部分来源标识差异。
 2. [RowProfiles](../astermind/engine/compute/fast_mode/geometry.py) 对纯长度输入、同星稠密模型的相邻预填充长度做局部估算。按每行和整批的 16、128 对齐状态隔离样本。保留启动开销，普通半精度 GEMM 按硬件 Roofline 比例修正，Attention 按因果查询键对数修正，其他随行数变化的服务按行数修正。针对单星稠密模型纯 Decode，若所有行的 KV 长度均超过 512 且有标准 FlashAttention Decode 算子，按当前 KV 总量调整每个主 Attention 算子的可变耗时。组合与启动开销保持不变。其他路径的 KV 长度在同一区间内仍可能产生误差。
-3. 对支持的 MoE，每步按当前路由种子和步号计算专家负载。只在相同分片的局部负载分布匹配时复用对应的专家服务。动态流量矩阵、特殊 FP8、抢占、KV 换入换出、显式模型输入、主机时序等不满足模板条件时，重新生成计划或转回原生执行。
-4. 安装时可执行 `python -m astermind.common.build_native`。同星图由 C 或 Python 按拓扑顺序逐算子求解。跨星图只保存消息描述和依赖，在前驱实际结束时提交给共享通信模块。网络完成回调解锁后继。全局请求、KV 和集合通信使用同一个链路分配器。跨星服务时间不进入样本。
+3. 对支持的 MoE，每步按当前路由种子和步号计算专家负载。只在相同分片的局部负载分布匹配时复用对应的专家服务。遇到新负载时，可用原生 Fused MoE 预测器单独重算受影响的算子。动态流量矩阵、特殊 FP8、抢占、KV 换入换出、显式模型输入、主机时序等不满足模板条件时，重新生成计划或转回原生执行。
+4. 安装时可执行 `python -m astermind.common.build_native`。同星图由 C 或 Python 按拓扑顺序逐算子求解。跨星图只保存消息描述和依赖，在前驱实际结束时提交给共享通信模块。网络完成回调解锁后继。全局请求、KV 和集合通信使用同一个链路分配器。跨星服务时间不进入设备算子样本。
 
-通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_decode_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。所有样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
+通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_decode_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。设备样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
+
+### Fast 跨星执行与带宽竞争
+
+[Cell](../astermind/engine/compute/fast_mode/relay.py) 将本地前驱、设备串行约束和尾部计算转为跨星算子之间的时间依赖。Engine 按就绪顺序释放这些算子。同一时刻可能竞争的分支保留独立释放和完成事件。请求上传、结果回传、KV 和集合通信共用当前网络帧和带宽分配器。
+
+- [空闲窗口](../astermind/engine/compute/fast_mode/idle_windows.py) 只记录由共享分配器实际处理、期间没有外部事件介入的通信算子。记录包含算子内部各条流的分配过程，限定在当前路由和网络帧。其他流在用、帧变化、后续事件可能干扰时，交回实时分配器。
+- [顺序执行](../astermind/engine/compute/fast_mode/ordered_waves.py) 要求相邻跨星算子之间存在依赖。每次重新计算各算子的开始和结束时刻，检查其他前驱与本地尾部。事件记录按需展开，保留原来的任务标识和时序。
+- [连续执行](../astermind/engine/compute/fast_mode/grants.py) 只适用于 `first_then_rest` 或 `on_completion`，且当前仅有一个可推进的 Cell。Engine 限定下一外部事件、网络帧结束和仿真终点中最早的时刻。Cell 最多连续执行 128 次已验证的通信图，遇到首 token、请求完成、新计划或无法严格早于边界结束时停止。Engine 复算时间并核对网络状态。逐批回传仍走逐次交互。
+
+通过 `measurement.request_execution` 中的 `worker_calls` 查看进程交互次数，`isl_operations` 和 `isolated_isl_operations` 分别统计跨星算子总量和空闲窗口内加速的算子数，`granted_isl_programs` 统计连续执行的图数。算子数与图数不能相加。可运行 `python -m unittest tests.unit.runtime.test_fast_relay` 检查依赖、带宽竞争和边界。
 
 ### 单次冷启动
 
