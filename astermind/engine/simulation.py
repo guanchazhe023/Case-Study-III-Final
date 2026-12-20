@@ -562,6 +562,9 @@ class Simulation:
             elif self.config.compute_placement == "cell":
                 raise ValueError("Cell compute requires a colocated native scheduler")
         if paths:
+            if (self.config.compute_mode == "fast_mode" and not self.host._integer_keys
+                    and not self.host.controller and not self.host.now):
+                self.host.use_integer_keys()
             self.request_driver = RequestDriver(self)
             for request in self.config.requests:
                 self.request_driver.emit(Time.from_ns(request.arrival_ns), REPLAY, request.id,

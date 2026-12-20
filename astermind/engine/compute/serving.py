@@ -20,6 +20,7 @@ class ServingScheduler:
     cell_worker = None
     detail_config = None
     worker_stats = None
+    defer_performance_stats = False
 
     def supports_cell_compute(self):
         from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
@@ -296,7 +297,8 @@ class ServingScheduler:
                                        token_count=token_count, pool_name=step.schedule.pool_name,
                                        on_next_batch=self._continue_batch, replica_tokens=tuple(replica_tokens),
                                        on_failure=self._fail_step)
-        if self.cell_worker is not None and self.detail_config is not None and self.worker_stats is None:
+        if (not self.defer_performance_stats and self.cell_worker is not None
+                and self.detail_config is not None and self.worker_stats is None):
             self.worker_stats = self.execution.performance_stats()
 
     def _notify_failure(self,request_id,detail):

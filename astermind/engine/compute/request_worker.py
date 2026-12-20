@@ -118,6 +118,10 @@ class RequestWorker(ServingScheduler):
         self.fast_plans = getattr(compute.execution, "fast_plans", None)
         executor.fast_summary = self.fast_plans is not None
         self.reported_stats = Counter()
+        self.defer_performance_stats = executor.fast_summary
+        # This private worker has exactly one DP replica and immutable placement.
+        executor.local_programs = (executor.fast_summary
+                                   and len({p.satellite_id for p in net.placements}) == 1)
         executor.records = deque(maxlen=0)
         executor.input_distributions = deque(maxlen=0)
         backend = LocalBackend(control, compute)
@@ -154,11 +158,6 @@ class RequestWorker(ServingScheduler):
         if record.get("status") != "failed":
             self.counts["batches"] += 1
             self.counts["fast" if self.batch_executor.fast_summary else "detail"] += 1
-            if self.fast_plans is not None:
-                stats = self.fast_plans.stats
-                for key, value in stats.items():
-                    self.counts["fast_" + key] += value - self.reported_stats[key]
-                self.reported_stats = stats.copy()
 
     def _step(self, step):
         self.audit_device()
@@ -223,6 +222,13 @@ class RequestWorker(ServingScheduler):
         if self._inflight is None and not self._closed and self.backend.has_work():
             self._request_dispatch()
         loop.run_before(limit, self._pause)
+        if self.fast_plans is not None:
+            # Only this RPC boundary exposes counters to the Engine.
+            stats = self.fast_plans.stats
+            for key, value in stats.items():
+                self.counts["fast_" + key] += value - self.reported_stats[key]
+            self.reported_stats = stats.copy()
+            self.worker_stats = self.execution.performance_stats()
         return dict(starts=self.starts, completed=self.completed, failures=self.failures,
                     outputs=self.outputs, worker_stats=self.worker_stats,
                     releases=self.transport.releases, next_at=loop.next_at,

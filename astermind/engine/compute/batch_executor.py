@@ -16,6 +16,7 @@ from src.serving.kernel_lowering.execution_timeline import (
 
 class RuntimeBatchExecutor(NetworkBatchExecutor):
     fast_summary = False
+    local_programs = False
 
     def _publish_completed_batch(self, record, on_complete):
         self.records.append(record)
@@ -27,6 +28,23 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                     pool_name="main",on_next_batch=None,replica_tokens=None,on_failure=None):
         if cell_id!=self.cell_id or pool_name in self._active:
             raise ValueError("invalid Cell or batch already in flight")
+        if (self.local_programs and isinstance(components, TimedPlan) and components.native
+                and token_count > 0 and replica_tokens == (token_count,)):
+            # No input fan-out or network operation can occur here. Retain
+            # the same completion priority, timing and scheduler callbacks.
+            self._active.add(pool_name)
+            def complete():
+                self._active.remove(pool_name)
+                self._publish_completed_batch(dict(step_id=step_id, pool_name=pool_name, cell_id=cell_id,
+                                                   status="completed",
+                                                   native_batch_duration_s=components.native["duration"]), on_complete)
+                if self._on_batch_boundary:
+                    self._on_batch_boundary()
+                if on_next_batch:
+                    on_next_batch()
+            self.loop.schedule(self.loop.now_s + components.native["duration"], 1, "batch:complete",
+                               complete, owner_id=self.cell_id)
+            return
         state = dict(alive=True, tasks=set(), pool=pool_name, step=step_id,
                      failure=on_failure, origin=self.loop.now_s, record=None)
         try:

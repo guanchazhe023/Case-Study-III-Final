@@ -5,7 +5,7 @@ the device dependency graph is evaluated again. Transfers crossing satellites
 are emitted to the normal runtime, and never acquire a sampled duration.
 """
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.kernel.kernel_spec import KernelKind
 from src.serving.workload.runtime_inputs import (
@@ -56,6 +56,23 @@ class OperatorGraph:
     edges: tuple
     remote: frozenset
     wire: tuple
+    instructions: tuple = field(init=False, repr=False)
+
+    def __post_init__(self):
+        # Register 0 is the time origin. A node with k>2 inputs uses k-2
+        # zero-duration joins before its actual kernel. No critical path is
+        # picked at compilation time.
+        registers = {-1: 0}
+        tape = []
+        if not self.remote:
+            for i, (op, a, b, rest, _, _) in enumerate(self.edges):
+                left, right = registers[a], registers[b]
+                for parent in rest:
+                    tape.append((-1, left, right))
+                    left, right = len(tape), registers[parent]
+                tape.append((op, left, right))
+                registers[i] = len(tape)
+        object.__setattr__(self, "instructions", tuple(tape))
 
     @classmethod
     def compile(cls, calls, layout, step_id):
@@ -74,15 +91,14 @@ class OperatorGraph:
 
     def solve(self, prices):
         # Accumulate in native order with the same rounding as Detail.
-        end = [0.] * (len(self.edges) + 1)
-        for slot, (index, a, b, rest, _, _) in enumerate(self.edges):
-            start = end[a]
-            if end[b] > start:
-                start = end[b]
-            for parent in rest:
-                if end[parent] > start:
-                    start = end[parent]
-            end[slot] = start + prices[index]
+        if self.remote:
+            raise ValueError("ISL nodes require network completion callbacks")
+        costs = prices + (0.,)
+        end = [0.]
+        append = end.append
+        for op, a, b in self.instructions:
+            left, right = end[a], end[b]
+            append((left if left > right else right) + costs[op])
         return max(end)
 
     def bind(self, step_id, prices):
