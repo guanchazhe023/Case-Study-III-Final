@@ -100,7 +100,7 @@ class Simulation:
             from src.serving.backend.case_model_info import start
             self._model_inspection = start(self.root, config.cells, self.native_inputs["cells"], share_cpu_imports)
         if share_cpu_imports and self._model_inspection is None:
-            raise ValueError("CPU import sharing requires homogeneous Fast DP1 native session Cells")
+            raise ValueError("CPU import sharing requires homogeneous Fast DP1 native CPU Cells")
         self.share_cpu_imports = bool(self._model_inspection and self._model_inspection.server is not None)
         if self.share_cpu_imports:
             self._import_server = self._model_inspection
@@ -545,14 +545,7 @@ class Simulation:
                 )
             )
 
-    def run(self):
-        from astermind.engine.cell_events import ARRIVAL
-
-        started = time.perf_counter()
-        # Resolve placement after optional offline instrumentation, before
-        # any arrival can mutate a scheduler or post a paired continuation.
-        from .request_driver import REPLAY, RequestDriver, select_request_paths
-        paths = select_request_paths(self)
+    def _bind_cell_compute(self, paths):
         for cell in self.cells.values():
             if hasattr(cell, "bind_cell_compute"):
                 if paths:
@@ -561,6 +554,20 @@ class Simulation:
                     cell.bind_cell_compute(self.config.compute_placement)
             elif self.config.compute_placement == "cell":
                 raise ValueError("Cell compute requires a colocated native scheduler")
+
+    def run(self):
+        from astermind.engine.cell_events import ARRIVAL
+
+        started = time.perf_counter()
+        # Resolve placement after optional offline instrumentation, before
+        # any arrival can mutate a scheduler or post a paired continuation.
+        from .request_driver import REPLAY, RequestDriver, select_request_paths
+        paths = select_request_paths(self)
+        if paths and self.share_cpu_imports and self.cell_init_workers > 1:
+            from .startup import bind_request_workers
+            bind_request_workers(self.cells, paths, self.cell_init_workers)
+        else:
+            self._bind_cell_compute(paths)
         if paths:
             if (self.config.compute_mode == "fast_mode" and not self.host._integer_keys
                     and not self.host.controller and not self.host.now):

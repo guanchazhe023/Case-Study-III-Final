@@ -133,8 +133,9 @@ def run(fd, source, arch, root):
             gc.freeze()
             children = set()
             pristine = None
-            # Only the existing CPU session path can use an empty, synchronous
-            # native scheduler. No RPC or admission ever runs in the parent.
+            # Only empty, synchronous CPU schedulers can be cloned. The packet
+            # length distinguishes a plain scheduler from a session scheduler.
+            # No RPC or admission ever runs in the parent.
             allow_template = arch != "KimiK3ForConditionalGeneration"
             while True:
                 command = conn.recv()
@@ -154,7 +155,7 @@ def run(fd, source, arch, root):
                 handle = reduction.recv_handle(conn)
                 requested = startup[0]
                 clone = None
-                if (allow_template and len(startup) == 10 and startup[9] is True
+                if (allow_template and (len(startup) == 9 or (len(startup) == 10 and startup[9] is True))
                         and not requested.async_scheduling and not requested.mtp_num_speculative_tokens
                         and not requested.dspark_draft_model and not requested.trust_remote_code
                         and requested.simple_cpu_offload_bytes_per_rank is None):

@@ -6,11 +6,39 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from astermind.engine.startup import initialize_cells
+from astermind.engine.startup import bind_request_workers, initialize_cells
 from astermind.engine.startup_resources import GIB, startup_policy
 
 
 class CellStartupTests(unittest.TestCase):
+    def test_binding_waits_for_independent_cells(self):
+        barrier = Barrier(2, timeout=5)
+        bound = {}
+
+        def worker(key):
+            def bind(placement, *, request_paths):
+                barrier.wait()
+                bound[key] = placement, request_paths
+            return SimpleNamespace(bind_cell_compute=bind)
+
+        paths = {str(i): object() for i in range(4)}
+        bind_request_workers({k: worker(k) for k in paths}, paths, 2)
+        self.assertEqual(bound, {k: ("cell", p) for k, p in paths.items()})
+
+    def test_binding_failure_drains_other_rpcs_before_cleanup(self):
+        barrier, done = Barrier(2, timeout=5), Event()
+
+        def bind(placement, *, request_paths):
+            barrier.wait()
+            if request_paths == 0:
+                raise RuntimeError("failed bind")
+            done.set()
+
+        cells = {i: SimpleNamespace(bind_cell_compute=bind) for i in range(2)}
+        with self.assertRaisesRegex(RuntimeError, "failed bind"):
+            bind_request_workers(cells, {0: 0, 1: 1}, 2)
+        self.assertTrue(done.is_set())
+
     def test_bounded_parallelism_and_configuration_order(self):
         barrier, lock = Barrier(2, timeout=5), Lock()
         active = maximum = 0

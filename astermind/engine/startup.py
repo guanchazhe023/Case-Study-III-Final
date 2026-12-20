@@ -5,6 +5,21 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from astermind.engine.startup_resources import startup_policy
 
 
+def bind_request_workers(cells, paths, workers):
+    """Bind independent private CPU workers before publishing any request.
+
+    Each RPC has a separate pipe. Resolve in config order and join outstanding
+    binds even on failure, so shutdown cannot race an in-flight command.
+    """
+    def bind(item):
+        cell_id, cell = item
+        cell.bind_cell_compute("cell", request_paths=paths[cell_id])
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="cell-bind") as pool:
+        for _ in pool.map(bind, cells.items()):
+            pass
+
+
 def initialize_cells(configs, create, *, workers=None, progress=None):
     """Keep construction isolated and publish in configuration order.
 

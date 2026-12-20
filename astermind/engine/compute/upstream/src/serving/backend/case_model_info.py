@@ -96,13 +96,16 @@ class CaseModelInfo:
 
 
 def start(root, cells, identities, share_imports=False):
-    """Fast path for homogeneous native session workers; otherwise use cold inspection."""
+    """Fast path for homogeneous native CPU workers; otherwise use cold inspection."""
     source = os.environ.get("ORBITServe_VLLM030_SOURCE")
     python = os.environ.get("ORBITServe_VLLM030_PYTHON")
     if not source or not python or not cells:
         return None
-    if any(c.deployment != "colocated" or c.parallel.dp != 1 or not c.prefix_caching
-           or c.scheduler_adapter not in ("auto", "vllm_0_30") for c in cells):
+    # Prefix caching changes scheduler state, not CPU imports or the model class.
+    # Only explicit 0.30 workers can opt in without a session adapter.
+    if any(c.deployment != "colocated" or c.parallel.dp != 1
+           or c.scheduler_adapter not in ("auto", "vllm_0_30")
+           or (not c.prefix_caching and c.scheduler_adapter != "vllm_0_30") for c in cells):
         return None
     hashes = {identities[c.id]["files"]["model"]["sha256"] for c in cells}
     if len(hashes) != 1:
@@ -113,7 +116,7 @@ def start(root, cells, identities, share_imports=False):
         return None
     automatic = share_imports is None
     if automatic:
-        share_imports = len(cells) > 1 and hasattr(os, "fork") and Path("/proc/self/task").is_dir()
+        share_imports = hasattr(os, "fork") and Path("/proc/self/task").is_dir()
     try:
         return CaseModelInfo(Path(source).resolve(), Path(python).absolute(), hashes.pop(), arch[0], share_imports)
     except OSError:

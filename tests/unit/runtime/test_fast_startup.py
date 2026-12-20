@@ -21,21 +21,25 @@ class FastStartupTests(TestCase):
         with TemporaryDirectory() as left, TemporaryDirectory() as right:
             for p in left, right:
                 (Path(p)/"config.json").write_bytes(b"model A")
-            def key(p, tp=2, budget=1):
+            def key(p, tp=2, budget=1, flags=(True,)):
                 return template_inputs((VLLMSchedulerConfig(model=p, tensor_parallel_size=tp),
-                                        "source", "main", 128, 32, 16, (budget,), (), "colocated", True))
+                                        "source", "main", 128, 32, 16, (budget,), (), "colocated", *flags))
             self.assertEqual(key(left), key(right))
             self.assertNotEqual(key(left), key(right, tp=4))
             self.assertNotEqual(key(left), key(right, budget=2))
+            # Removing the session flag must distinguish even identical budgets.
+            self.assertNotEqual(key(left), key(right, flags=()))
             (Path(right)/"config.json").write_bytes(b"model B")
             self.assertNotEqual(key(left), key(right))
 
     @skipUnless(sys.platform=="linux","Linux case fork server")
-    def test_automatic_sharing_requires_eligible_multi_cell(self):
+    def test_automatic_preload_supports_one_or_more_native_workers(self):
         with patch.object(info, "CaseModelInfo") as factory:
-            for cells, enable in ((self.cells, True), (self.cells[:1], False)):
-                info.start(ROOT, cells, self.ids, None)
-                self.assertIs(factory.call_args.args[-1], enable)
+            for prefix in (True, False):
+                self.cells[0].prefix_caching = prefix
+                for cells in (self.cells, self.cells[:1]):
+                    info.start(ROOT, cells, self.ids, None)
+                    self.assertIs(factory.call_args.args[-1], True)
             info.start(ROOT, self.cells, self.ids, False)
             self.assertIs(factory.call_args.args[-1], False)
             self.ids["a"]["files"]["model"]["sha256"] = "other"
@@ -110,6 +114,11 @@ class FastStartupTests(TestCase):
         self.ids["b"]["files"]["model"]["sha256"] = "different"
         self.assertIsNone(info.start(ROOT,self.cells,self.ids))
         self.cells[0].prefix_caching = False
+        for adapter in ("auto", "vllm_0_11"):
+            self.cells[0].scheduler_adapter = adapter
+            self.assertIsNone(info.start(ROOT,self.cells[:1],self.ids))
+        self.cells[0].scheduler_adapter = "vllm_0_30"
+        self.cells[0].parallel.dp = 2
         self.assertIsNone(info.start(ROOT,self.cells[:1],self.ids))
         self.launch.assert_not_called()
 

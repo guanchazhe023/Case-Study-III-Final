@@ -717,7 +717,7 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         from src.serving.backend.case_model_info import current
         inspection = current.get()
         info_path = (inspection.for_worker(source_root, python_executable, startup_model)
-                     if inspection is not None and session_storage else None)
+                     if inspection is not None else None)
         entry = ("import sys; sys.path.insert(0, sys.argv[2]); "
                  "from src.serving.backend.vllm_scheduler_process "
                  "import _vllm030_pipe_worker; _vllm030_pipe_worker(int(sys.argv[1]), sys.argv[3])")
