@@ -158,6 +158,7 @@ class TransferTests(TestCase):
                 for k in ("kv", "request_input"):
                     comm.submit_transfer(k, a, b, 64000, lambda: None, self.fail)
             if projected:
+                comm.prepare_fast_frames()
                 d = driver(host, network)
                 plan = TransferPlan.compile(dag([[]], {0}), (None,), {0: (":op", fields)})
                 d.transfers["c"] = ActiveTransfers(plan, "c", "c/main/s", "s", 0)
@@ -172,6 +173,54 @@ class TransferTests(TestCase):
             end = d.replies["c"][0][1] if projected else done[0]
             self.assertFalse(comm.active or comm.flows or comm.tasks)
             return end, list(comm.trace)
+        finally:
+            network.close()
+            host.close()
+
+    def test_frame_templates_rebind_identity_and_live_usage(self):
+        data = scene("DS03", compute_mode="fast_mode")
+        data["requests"] = []
+        for cell in data["cells"]:
+            cell.update(fast_link_contention=True)
+        cfg = SimulationConfig.model_validate(data)
+        topology = cfg.topology()
+        host = DeviceRuntimeHost(topology, cfg)
+        network = DeviceCommunicationRuntime(host, topology)
+        comm = network.communication_policy
+        try:
+            comm.prepare_fast_frames()
+            frame = comm.fast_frame
+            a, b = "satA-gpu-0", "satB-gpu-0"
+            def submit(name, size):
+                op = CommunicationOperator("send_recv", None, (a, b), size, "payload",
+                                           cell_id="c", task_id=name)
+                return frame.plan(comm.network, comm.policy, op, host.now, comm._refresh())
+            x = submit("a", 4000)
+            y = submit("b", 4000)
+            self.assertIs(x.waves, y.waves)
+            self.assertEqual(x.selection["task_id"], "a")
+            self.assertEqual(y.selection["task_id"], "b")
+            self.assertNotEqual(x.waves, submit("c", 4001).waves)
+            def budget():
+                routes = comm._refresh()
+                route = routes.route(a, b, 4000)
+                return comm.isl.budget(routes, route, 4000, comm.policy, comm.capacities)
+            original = budget()
+            demand = original["demand"]
+            saved = original["tail"]
+            original["tail"] = -1
+            comm.isl.publish({"other": demand}, {"other": 1.})
+            updated = budget()
+            self.assertEqual(updated["tail"], saved)
+            self.assertNotEqual(updated["link_version"], original["link_version"])
+            self.assertTrue(all(v["active_flows"] == 1 for v in updated["link_state"].values()))
+            self.assertEqual(len(frame.budgets), 1)
+            comm.routes = None
+            self.assertIsNot(x.waves, submit("d", 4000).waves)
+            self.assertFalse(frame.budgets)
+            for delay in (0, 1, 2.3, 1.00000000001, 1e-10, 1e9):
+                now = Time.from_ticks(2**79)
+                self.assertEqual(frame.deadline(now, delay), now + Time.from_ns(delay))
         finally:
             network.close()
             host.close()

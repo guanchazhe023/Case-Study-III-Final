@@ -39,6 +39,7 @@ class TickTrace(list):
 class RuntimeCommunication(CommunicationRouting):
     def __init__(self,network,loop,policy,allocator=None,*,shared_bandwidth=True):
         self.network,self.loop,self.policy=network,loop,policy
+        self.fast_frame = None
         self.shared_bandwidth = shared_bandwidth
         self.isl = ISLService() if shared_bandwidth else None
         self.allocator = allocator or (FlowAllocator() if shared_bandwidth else
@@ -60,12 +61,19 @@ class RuntimeCommunication(CommunicationRouting):
             self.stats['idle_network_notifications'] = 0
             self.fast_lane_templates = {}
 
+    def prepare_fast_frames(self):
+        from .fast_frame import FastFrame
+        self.fast_frame = FastFrame()
+        if self.isl is not None:
+            self.isl.prepare_path = self.fast_frame.path
+
     @property
     def now_ns(self):return self.loop.now_s.ticks/10**9
 
     def _later(self,delay_ns,callback,kind='comm:event',priority=1):
         if not isfinite(delay_ns) or delay_ns<0:raise ValueError('invalid communication delay')
-        at=self.loop.now_s+Time.from_ns(delay_ns)
+        at = (self.fast_frame.deadline(self.loop.now_s, delay_ns) if self.fast_frame is not None
+              else self.loop.now_s + Time.from_ns(delay_ns))
         self.loop.schedule(at,priority,kind,callback)
 
     def _network_version(self):
@@ -360,7 +368,8 @@ class RuntimeCommunication(CommunicationRouting):
         self._register(identity,on_failure,deadline_s)
         try:
             self._settle();routes=self._refresh()
-            plan=prepared or plan_communication(self.network,self.policy,operator,self.loop.now_s,routes=routes)
+            expand = self.fast_frame.plan if self.fast_frame is not None else plan_communication
+            plan = prepared or expand(self.network, self.policy, operator, self.loop.now_s, routes=routes)
             task = self.tasks[identity]
             task['policy'] = plan.policy
             if plan.local_runtime:

@@ -20,6 +20,7 @@ class ISLService:
         return dict(budget, capacity_basis="net_after_existing_fec", islsim_inputs=inputs)
 
     def __init__(self):
+        self.prepare_path = path_budget
         self.usage = {}
         self.version = 0
 
@@ -46,7 +47,7 @@ class ISLService:
     def budget(self, routes, route, size, policy, capacities):
         # Both submit_transfer and PP ultimately enter here, including retry.
         # The final rate is assigned after all arrivals at this tick are known.
-        budget = path_budget(routes, route, size, policy)
+        budget = self.prepare_path(routes, route, size, policy)
         budget["link_state"] = self.view(capacities, budget["demand"])
         budget["link_version"] = self.version
         return budget

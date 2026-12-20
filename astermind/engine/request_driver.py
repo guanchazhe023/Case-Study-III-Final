@@ -63,6 +63,11 @@ class RequestDriver:
         for cell in sim.cells.values():
             cell.request_driver = self
         self.host.request_driver = self
+        if sim.config.compute_mode == "fast_mode":
+            from .comm.event_runtime import RuntimeCommunication
+            policy = sim.network.communication_policy
+            if type(policy) is RuntimeCommunication:
+                policy.prepare_fast_frames()
 
     @property
     def now(self):
