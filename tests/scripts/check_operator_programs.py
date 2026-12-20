@@ -24,6 +24,10 @@ def probes():
 
 
 def projection_probes():
+    for count in (1, 4):
+        for start, end in ((512, 767), (2048, 3071), (8192, 12287), (32768, 40959)):
+            yield "decode", ((0, start),) * count, ((0, end),) * count
+            yield "decode", ((0, end),) * count, ((0, start),) * count
     # Include both held-out lengths and discontinuities at aligned M.
     for source, target in ((251, 249), (257, 270), (264, 267), (513, 535), (520, 539),
                            (1190, 1203), (63, 62), (132, 135), (34, 33), (63, 64),
@@ -70,7 +74,7 @@ def main():
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--pp", type=int, default=1)
     parser.add_argument("--ep", action="store_true")
-    parser.add_argument("--project", action="store_true", help="change query length on the second step")
+    parser.add_argument("--project", action="store_true", help="vary query length and decode context")
     args = parser.parse_args()
     results = measure(configuration(args.model, args.hardware, args.tp, args.pp, args.ep), project=args.project)
     if not all(r["error"] <= .1 for r in results) or not any(r["hit"] for r in results):

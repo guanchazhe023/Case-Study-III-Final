@@ -64,6 +64,26 @@ class OperatorTests(TestCase):
         self.assertNotEqual(sample(257, (0, 32)), sample(271, (0, 32)))
         self.assertNotEqual(sample(257), sample(257, (0, 32)))
 
+    def test_long_decode_rebinds_each_attention_service(self):
+        cfg = configuration("qwen3-4b", "metax_c500", tp=1)
+        fast, detail = runtime(cfg, True), runtime(cfg, False)
+        owners = {("main", 0): "s"}
+        samples = []
+        for i, contexts in enumerate(((32768, 8192, 32768, 8192),
+                                      (40959, 10239, 40959, 10239),
+                                      (32768, 8192, 32768, 8192))):
+            step = batch(i, [(0, k) for k in contexts])
+            step.embedding_token_source = "vllm_length_only_simulation"
+            reference, _ = evaluate(detail, step, owners)
+            estimate, hit = evaluate(fast, step, owners, fast=True)
+            self.assertEqual(hit, i > 0)
+            self.assertLess(abs(estimate / reference - 1), .1)
+            samples.append(estimate)
+        self.assertGreater(samples[1], samples[0])
+        self.assertAlmostEqual(samples[0], samples[2], places=14)
+        self.assertEqual(fast.fast_plans.stats["decode_projections"], 2)
+        self.assertIsNone(fast.fast_plans.programs.lookup(batch(10, [(0, 32768)] * 4)))
+
     def test_each_call_changes_critical_path(self):
         graph = OperatorGraph(((0, -1, -1, (), 0, 0), (1, -1, -1, (), 0, 1),
                                (2, 0, 1, (), 0, 2), (0, 2, -1, (), 1, 3)), frozenset(), ())

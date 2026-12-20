@@ -8,7 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from .live import LiveGraph, LiveSchedule, clock_services
-from .geometry import RowProfiles, projection_key
+from .geometry import DecodeProfile, RowProfiles, decode_key, projection_key
 from .native import NativeDAG, compile_local, pack
 from src.kernel.kernel_spec import KernelKind
 from src.serving.workload.runtime_inputs import (
@@ -205,6 +205,7 @@ class OperatorPrograms:
         self.graphs = {}
         self.experts = ExpertServices()
         self.rows = RowProfiles()
+        self.decode = OrderedDict()
         self.routing_identity = ((execution.model.expert_routing_assumption_semantics_sha256
                                   or execution.model.config_sha256) if execution.model.num_experts else None)
         self.enabled = (not execution.host_launch_profiles and not execution.host_runtime_prepare_profiles
@@ -252,6 +253,13 @@ class OperatorPrograms:
             entry = self.experts.bind((key[0], key[1], key[3]), key[2])
             if entry is not None:
                 self.stats["expert_rebinds"] += 1
+        if entry is None and self.decode:
+            tile = decode_key(key)
+            profile = self.decode.get(tile)
+            if profile is not None:
+                self.decode.move_to_end(tile)
+                entry = profile.bind(step.schedule)
+                self.stats["decode_projections"] += 1
         row_key = None
         if entry is None and not key[2]:
             row_key = projection_key(step)
@@ -302,7 +310,15 @@ class OperatorPrograms:
         elif row_key is not None:
             self.rows.learn(row_key, schedule, graph, calls, predictions, prices,
                             self.execution.hardware_by_id)
-        self.entries[key] = graph, pack(prices) if graph.native is not None else prices
         self.stats["operator_calls"] += len(layout.order)
+        tile = decode_key(key)
+        if tile is not None:
+            profile = DecodeProfile.learn(schedule, graph, calls, predictions, prices)
+            if profile is not None:
+                self.decode[tile] = profile
+                if len(self.decode) > self.capacity:
+                    self.decode.popitem(last=False)
+                return
+        self.entries[key] = graph, pack(prices) if graph.native is not None else prices
         if len(self.entries) > self.capacity:
             self.entries.popitem(last=False)

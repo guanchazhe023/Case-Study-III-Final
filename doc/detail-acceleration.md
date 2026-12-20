@@ -13,11 +13,11 @@
 Fast 在 Cell 内用 Midlayer 校准各算子的服务时间，后续在近似形状上复用或修正这些服务时间。**这条路径有近似误差。** 每批按依赖图重新求完成时间，不保存整批延迟。Detail 仍按原有方法运行。两者都保留 vLLM 的调度和 KV 管理。
 
 1. [OperatorPrograms](../astermind/engine/compute/fast_mode/programs.py) 只在私有请求级 Cell 中启用。按池、阶段、DP rank、查询长度、KV 长度区间及显式输入区分样本。首次遇到新形状时，从实际执行图和硬件预测取得各算子的服务时间。同 rank、同资源、同算子描述及 FA3 伴随算子描述的重复层允许共享校准值，忽略部分来源标识差异。
-2. [RowProfiles](../astermind/engine/compute/fast_mode/geometry.py) 对纯长度输入、同星稠密模型的相邻预填充长度做局部估算。按每行和整批的 16、128 对齐状态隔离样本。保留启动开销，普通半精度 GEMM 按硬件 Roofline 比例修正，Attention 按因果查询键对数修正，其他随行数变化的服务按行数修正。相同查询长度时，KV 长度在同一区间内仍可能产生误差。
+2. [RowProfiles](../astermind/engine/compute/fast_mode/geometry.py) 对纯长度输入、同星稠密模型的相邻预填充长度做局部估算。按每行和整批的 16、128 对齐状态隔离样本。保留启动开销，普通半精度 GEMM 按硬件 Roofline 比例修正，Attention 按因果查询键对数修正，其他随行数变化的服务按行数修正。针对单星稠密模型纯 Decode，若所有行的 KV 长度均超过 512 且有标准 FlashAttention Decode 算子，按当前 KV 总量调整每个主 Attention 算子的可变耗时。组合与启动开销保持不变。其他路径的 KV 长度在同一区间内仍可能产生误差。
 3. 对支持的 MoE，每步按当前路由种子和步号计算专家负载。只在相同分片的局部负载分布匹配时复用对应的专家服务。动态流量矩阵、特殊 FP8、抢占、KV 换入换出、显式模型输入、主机时序等不满足模板条件时，重新生成计划或转回原生执行。
 4. 安装时可执行 `python -m astermind.common.build_native`。同星图由 C 或 Python 按拓扑顺序逐算子求解。跨星图只保存消息描述和依赖，在前驱实际结束时提交给共享通信模块。网络完成回调解锁后继。全局请求、KV 和集合通信使用同一个链路分配器。跨星服务时间不进入样本。
 
-通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。所有样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
+通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_decode_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。所有样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
 
 ### 单次冷启动
 

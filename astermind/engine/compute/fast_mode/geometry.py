@@ -4,6 +4,63 @@ from dataclasses import dataclass
 
 from src.kernel.kernel_spec import KernelKind
 
+from .native import pack
+
+
+def decode_key(key):
+    """Dense single-token rows. Keep short contexts and split boundaries distinct."""
+    pool, rows, routing, ids = key
+    if routing or not rows or ids is not None:
+        return None
+    tile = []
+    for phase, rank, q, length in rows:
+        if phase != "decode" or q != 1 or length <= 512:
+            return None
+        # Coarsen only the index of an existing context tile. The actual
+        # services are continuously rebound from the current KV lengths.
+        width = 1 << ((length - 1).bit_length() - 2)
+        tile.append((rank, (length + width - 1) // width * width))
+    return pool, tuple(tile)
+
+
+@dataclass(slots=True)
+class DecodeProfile:
+    graph: object
+    vector: object
+    attention: tuple
+
+    @classmethod
+    def learn(cls, schedule, graph, calls, predictions, prices):
+        if graph.remote:
+            return None
+        groups = defaultdict(list)
+        pairs = attention_pairs(schedule)
+        for index, call in enumerate(calls):
+            spec = call.kernel_spec
+            if spec.kind is KernelKind.FLASH_ATTN:
+                if spec.variant in ("combine", "split_combine"):
+                    continue
+                if spec.variant != "decode":
+                    return None
+                launch = min(prices[index], predictions[call.call_id].t_launch_s)
+                groups[launch, (prices[index] - launch) / pairs].append(index)
+            elif spec.kind not in (KernelKind.VECTOR, KernelKind.GEMM, KernelKind.KV_CACHE,
+                                   KernelKind.COMMUNICATION):
+                return None
+        if not groups:
+            return None
+        return cls(graph, pack(prices) if graph.native else list(prices), tuple(groups.items()))
+
+    def bind(self, schedule):
+        # This scratch vector belongs to a single synchronous local Cell.
+        # No network callback or recorded plan can retain the mutable vector.
+        pairs = attention_pairs(schedule)
+        for (launch, per_pair), indices in self.attention:
+            duration = launch + per_pair * pairs
+            for i in indices:
+                self.vector[i] = duration
+        return self.graph, self.vector if self.graph.native else tuple(self.vector)
+
 
 def _query_tile(q):
     # Intervals end at aligned boundaries. Keep small matrices discrete.
