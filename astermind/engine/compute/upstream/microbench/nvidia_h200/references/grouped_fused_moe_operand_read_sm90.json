@@ -11,11 +11,11 @@
   "runner_procedure_origin": "A800 fused_moe_operand_service_runner.py at commit f4476b33b, the version that produced the A800 summary; the current A800 runner is fixed to CASE_ID=1 with an active-row sweep",
   "source_baseline_commit": "48abf63b1baff96101be2f06194dc27a1d246932",
   "build": {
-    "binary": "/mnt/public/yangxinhao/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925/fused_moe_operand_service",
+    "binary": "/capture-public/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925/fused_moe_operand_service",
     "binary_sha256": "e8db1fcf59a819e08b6957a1e5c103a161382da07573f2a7ac77352effb80e96",
-    "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp1_moe_triton/repo/microbench/nvidia_h200/operators/fused_moe/fused_moe_operand_service.cu -o /mnt/public/yangxinhao/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925/fused_moe_operand_service",
+    "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp1_moe_triton/repo/microbench/nvidia_h200/operators/fused_moe/fused_moe_operand_service.cu -o /capture-public/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925/fused_moe_operand_service",
     "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86",
-    "source": "/mnt/public/yangxinhao/h200_microbench/wp1_moe_triton/repo/microbench/nvidia_h200/operators/fused_moe/fused_moe_operand_service.cu",
+    "source": "/capture-public/h200_microbench/wp1_moe_triton/repo/microbench/nvidia_h200/operators/fused_moe/fused_moe_operand_service.cu",
     "source_sha256": "4345e86afa957b5d95bb1eb8ea423126f6831ec2f90784107007daf6c6d5cce4"
   },
   "device": {
@@ -24,7 +24,7 @@
     "memory_used_mib": 4,
     "name": "NVIDIA H200",
     "pci_bus_id": "00000000:AA:00.0",
-    "uuid": "GPU-d008ae25-3ae4-35f5-3029-e63a78509d91"
+    "uuid": "capture-device-462006ac8ee4"
   },
   "summaries": [
     {
@@ -100,7 +100,7 @@
       "sha256": "22c72f51739227e2de0c24916aebdd5e3273aed045193a2f19bba6bd7aa12701"
     }
   },
-  "remote_raw_dir": "/mnt/public/yangxinhao/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925",
+  "remote_raw_dir": "/capture-public/h200_microbench/wp1_moe_triton/repo/profiler_output/microbench/nvidia_h200/wp1_fused_moe_operand_service_f31e5412_20260925",
   "mechanism": "exact BF16 A/B grouped-MoE tile transfer into shared memory with a checksum consumer; no tensor-core operation, output matrix, routing pipeline, or production operator timing",
   "production_or_evaluation_duration_consumed": false,
   "parameter_fit_from_production_duration": false

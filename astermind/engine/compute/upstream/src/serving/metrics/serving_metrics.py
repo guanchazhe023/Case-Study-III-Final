@@ -36,10 +36,12 @@ def compute_serving_metrics(requests: RequestStream,
     request path profile leave it at zero, which reproduces the engine-visible
     boundary exactly.
 
-    The delivery is walked once per output of the step that produced the
-    token, so a caller that models that fan-out passes a callable of the
-    step's output count instead of a single number.  A plain number keeps the
-    fan-out out of the model, which is the engine-visible boundary.
+    The delivery is walked once per output of every producing step, so a
+    caller that models that fan-out passes a callable of the step's output
+    count instead of a single number. First and last token endpoints include
+    their own delivery envelopes. Per-request output order is preserved when
+    two different fan-out envelopes overlap; this adds no CPU queue service
+    or feedback to the Scheduler. A zero delivery keeps the engine boundary.
 
     A disaggregated request produces tokens on more than one pool (the PD
     prefill pool emits the first token at handoff, the decode pool emits the
@@ -51,6 +53,8 @@ def compute_serving_metrics(requests: RequestStream,
     window by the gaps it actually produced.
     """
 
+    if schedule_trace.observation_end_time_s is not None:
+        raise ValueError("complete-cohort metrics reject a right-censored observation")
     if callable(first_token_delivery_s):
         delivery_of = first_token_delivery_s
     else:
@@ -94,18 +98,29 @@ def compute_serving_metrics(requests: RequestStream,
                 pool_name = entry.backend_step.schedule.pool_name
                 if request_id not in first_end:
                     first_end[request_id] = {}
+                    last_end[request_id] = {}
                     pool_produced[request_id] = {}
+                delivery_s = delivery_of(step_output_count)
+                if (isinstance(delivery_s, bool)
+                        or not isinstance(delivery_s, (int, float))
+                        or not math.isfinite(delivery_s) or delivery_s < 0):
+                    raise ValueError(
+                        "token delivery time must be finite and non-negative")
+                delivered_end_s = entry.end_time_s + delivery_s
+                if pool_name in last_end[request_id]:
+                    delivered_end_s = max(
+                        delivered_end_s, last_end[request_id][pool_name])
                 if pool_name not in first_end[request_id]:
                     first_end[request_id][pool_name] = entry.end_time_s
-                    first_delivery_s[(request_id, pool_name)] = delivery_of(
-                        step_output_count)
-                last_end[request_id] = entry.end_time_s
+                    first_delivery_s[(request_id, pool_name)] = delivery_s
+                last_end[request_id][pool_name] = delivered_end_s
                 last_pool[request_id] = pool_name
                 if pool_name not in pool_produced[request_id]:
                     pool_produced[request_id][pool_name] = 0
                 pool_produced[request_id][pool_name] += output_count
                 produced[request_id] += output_count
     per_request = {}
+    client_completion_end = {}
     for request_id in arrival:
         if produced[request_id] != expected_outputs[request_id]:
             raise ValueError(
@@ -113,10 +128,7 @@ def compute_serving_metrics(requests: RequestStream,
                 f"expected {expected_outputs[request_id]}")
         if request_id not in completion_end:
             raise ValueError(f"request {request_id!r} never finished")
-        latency = completion_end[request_id] - arrival[request_id]
-        if latency < 0:
-            raise ValueError(
-                f"request {request_id!r} has non-monotonic timing")
+        client_completion_end[request_id] = completion_end[request_id]
         if produced[request_id] == 0:
             ttft = None
             tpot = None
@@ -126,20 +138,27 @@ def compute_serving_metrics(requests: RequestStream,
         else:
             terminal_pool = last_pool[request_id]
             terminal_produced = pool_produced[request_id][terminal_pool]
-            ttft = (first_end[request_id][terminal_pool]
-                    - arrival[request_id]
-                    + first_delivery_s[(request_id, terminal_pool)])
+            first_token_end_s = (first_end[request_id][terminal_pool]
+                + first_delivery_s[(request_id, terminal_pool)])
+            last_token_end_s = last_end[request_id][terminal_pool]
+            client_completion_end[request_id] = max(
+                completion_end[request_id], last_token_end_s)
+            # Preserve the original TTFT arithmetic exactly while correcting
+            # the other endpoints to the same client-visible boundary.
+            ttft = (first_end[request_id][terminal_pool] - arrival[request_id]
+                + first_delivery_s[(request_id, terminal_pool)])
             if terminal_produced == 1:
                 tpot = 0.0
             else:
-                # A decode token of a settled request is delivered out of a
-                # step whose output count barely moves between consecutive
-                # steps, so the delivery cost cancels in the inter-token
-                # difference and TPOT stays untouched.
+                # Delivery cancels only when the two endpoint envelopes are
+                # equal. A changing batch fan-out must retain the difference.
                 tpot = (
-                    last_end[request_id]
-                    - first_end[request_id][terminal_pool]
+                    last_token_end_s - first_token_end_s
                 ) / (terminal_produced - 1)
+        latency = client_completion_end[request_id] - arrival[request_id]
+        if latency < 0:
+            raise ValueError(
+                f"request {request_id!r} has non-monotonic timing")
         if ttft is not None and ttft < 0:
             raise ValueError(
                 f"request {request_id!r} has non-monotonic timing")
@@ -149,7 +168,7 @@ def compute_serving_metrics(requests: RequestStream,
             tpot_s=tpot,
             latency_s=latency,
         )
-    duration = max(completion_end.values())
+    duration = max(client_completion_end.values())
     if duration <= 0:
         raise ValueError("serving request completion window must be positive")
     total_tokens = sum(request.input_tokens + expected_outputs[request.request_id]

@@ -47,7 +47,10 @@ from src.serving.host_timing import (
     RuntimePrepareEvent,
     RuntimeGraphSegmentDescriptor,
 )
-from src.serving.runtime_prepare import runtime_prepare_source_signature
+from src.serving.runtime_prepare import (
+    runtime_prepare_source_signature,
+    WORKER_REQUEST_STATE_MECHANISMS,
+)
 
 
 _SOURCE_CAPTURE_NORMALIZATION_SOURCE = tuple((function, function.__code__)
@@ -307,12 +310,15 @@ def _cached_runtime_prepare_events(
     builder,
     kernel_plan,
     materialize_timeline_details: bool,
+    worker_request_state=None,
+    worker_state_mechanisms=(),
 ):
     """Return prepare events for one plan, cached per normalized structure.
 
     The builder output depends on the prefix-normalized scheduling topology
     and the explicitly consumed source fields (stage, dtype and TP/source
-    program identity). Both enter this owner-specific cache key. The
+    program identity), plus enabled worker-state source counts. All enter
+    this owner-specific cache key. The
     summary timeline consumes the normalized form directly; the detailed
     timeline gets keys remapped to the current step's identifier prefix.
     Returns ``(events, normalized_events, events_token)`` with exactly one
@@ -323,12 +329,14 @@ def _cached_runtime_prepare_events(
         kernel_plan,
         kernel_plan.topological_order(),
         prefix,
-    ), runtime_prepare_source_signature(kernel_plan, prefix))
+    ), runtime_prepare_source_signature(kernel_plan, prefix),
+        worker_request_state if worker_state_mechanisms else None, worker_state_mechanisms)
     if structure_key in cache:
         cached = cache[structure_key]
         cache.move_to_end(structure_key)
     else:
-        raw_events = builder(kernel_plan)
+        raw_events = (builder(kernel_plan, worker_request_state=worker_request_state)
+            if worker_state_mechanisms else builder(kernel_plan))
         cached = (
             prefix,
             raw_events,
@@ -395,6 +403,7 @@ class ServingExecutionContext:
         materialize_timeline_details: bool = True,
         model_source_inputs_by_step: Mapping[str, V32PaddedMTPInputs | VLLMDenseGraphInputs | DSparkSourceInputs | None] | None = None,
         collect_source_state: bool = False,
+        fresh_kernel_predictions: bool = False,
     ) -> None:
         if not isinstance(model, ModelConfig):
             raise TypeError("Serving execution model must be ModelConfig")
@@ -421,6 +430,7 @@ class ServingExecutionContext:
                 "per-layer expert routing replay requires reference execution")
         self._initialize_workload_state(model, deployment, hardware_by_id, launch_policy,
             prediction_method, execution_mode, materialize_timeline_details)
+        self._set_fresh_kernel_predictions(fresh_kernel_predictions)
         self._traced_device_source = False
         self.runtime_inputs = runtime_inputs
         self.model_source_inputs_by_step = bind_model_source_input_frames(runtime_inputs, model_source_inputs_by_step)
@@ -447,7 +457,9 @@ class ServingExecutionContext:
         self._source_capture_segments_cache: OrderedDict = OrderedDict()
         self._source_capture_ports = {}
         from src.serving.workload.traced_forward import SourceProgramCache
-        self._source_program_cache = SourceProgramCache()
+        self._source_program_cache = SourceProgramCache(
+            glm_mtp_structural_reuse=self.execution_mode == "fast",
+            glm_ordinary_structural_reuse=self.execution_mode == "fast")
         self._recorded_source_program_bound = False
 
     def _initialize_workload_state(self, model, deployment, hardware_by_id, launch_policy,
@@ -473,11 +485,26 @@ class ServingExecutionContext:
         self._lowering_memo = KernelLoweringMemo() if accelerated else None
         self._prediction_memo = KernelPredictionMemo() if accelerated else None
 
+    def _set_fresh_kernel_predictions(self, enabled):
+        """Keep topology reuse while recomputing every current physical class.
+
+        Fresh mode retains no prediction values across workloads. Equal
+        rank/layer specs within one workload may share its current formula
+        evaluation; the temporary grouping is discarded at the return.
+        """
+        if type(enabled) is not bool:
+            raise TypeError("fresh kernel predictions flag must be boolean")
+        self.fresh_kernel_predictions = enabled
+        self._fresh_prediction_hits = 0
+        self._fresh_prediction_misses = 0
+        if enabled:
+            self._prediction_memo = None
+
     @classmethod
     def for_traced_device_sources(cls, model, deployment, hardware_by_id, *,
             launch_policy="analytical_launch", prediction_method="roofline",
             execution_mode="accelerated", materialize_timeline_details=False,
-            device_resource_order="source"):
+            device_resource_order="source", fresh_kernel_predictions=False):
         """Explicit actual-source factory; no ordinary runtime source is inferred.
 
         It shares source-body programs, workload execution, exact lowering
@@ -489,6 +516,7 @@ class ServingExecutionContext:
         context = object.__new__(cls)
         context._initialize_workload_state(model, deployment, hardware_by_id, launch_policy,
             prediction_method, execution_mode, materialize_timeline_details)
+        context._set_fresh_kernel_predictions(fresh_kernel_predictions)
         context._traced_device_source = True
         context._device_resource_order = device_resource_order
         context.runtime_inputs = None
@@ -649,7 +677,7 @@ class ServingExecutionContext:
             return None
         return capacities
 
-    def _add_side_stream_fork_node_boundary(self, kernel_plan, predictions):
+    def _add_side_stream_fork_node_boundary(self, kernel_plan, predictions, *, external=False, external_ids=None):
         """Charge SGLang's per-layer side-stream fork on every graph node.
 
         Under graph capture SGLang runs ``kv_a_layernorm`` on ``alt_stream``
@@ -662,9 +690,13 @@ class ServingExecutionContext:
 
         if self.runtime_inputs is None or self.runtime_inputs.serving_framework != "sglang":
             return predictions
+        from src.kernel.kernel_spec import KernelKind
         replayed = [
             call for call in kernel_plan.calls
-            if call.call_id in predictions and graph_replayed_launch(call.kernel_spec)]
+            if call.call_id in predictions
+            and not (external and call.kernel_spec.kind is KernelKind.COMMUNICATION
+                     and (external_ids is None or call.call_id in external_ids))
+            and graph_replayed_launch(call.kernel_spec)]
         if not replayed:
             return predictions
         if self.model.model_type != "deepseek_v3" or not self.model.q_lora_rank:
@@ -697,22 +729,28 @@ class ServingExecutionContext:
             _plan_only=True,
         )
 
-    def _predict_plan(self, kernel_plan: KernelPlan, *, include_communication: bool = True):
+    def _predict_plan(self, kernel_plan: KernelPlan, *, communication=None, external_ids=None):
         started = time.perf_counter()
         predictions = predict_kernel_plan(
             kernel_plan, self.hardware_by_id, self.prediction_method, self._prediction_memo,
-            include_communication=include_communication,
+            communication=communication, external_ids=external_ids,
         )
-        predictions = self._add_side_stream_fork_node_boundary(kernel_plan, predictions)
+        predictions = self._add_side_stream_fork_node_boundary(kernel_plan, predictions,
+            external=communication is not None, external_ids=external_ids)
         self._phase_wall_time_s["kernel_prediction"] += time.perf_counter() - started
         return predictions
 
     @_metadata_collection_scope()
-    def predict_local_plan(self, kernel_plan: KernelPlan):
-        """Use the run-local predictor and memo for calls timed by the device."""
-        predictions = self._predict_plan(kernel_plan, include_communication=False)
+    def predict_plan(self, kernel_plan: KernelPlan, *, communication=None, external_ids=None):
+        """Run the native plan predictor with an optional external transport."""
+        predictions = self._predict_plan(kernel_plan, communication=communication, external_ids=external_ids)
         self._executed_workloads += 1
         return predictions
+
+    def predict_local_plan(self, kernel_plan: KernelPlan):
+        """Compatibility view for compute-only source audits."""
+        predictions = self.predict_plan(kernel_plan, communication=lambda key, spec: None)
+        return {key: value for key, value in predictions.items() if value is not None}
 
     @_metadata_collection_scope()
     def execute_step(
@@ -729,10 +767,25 @@ class ServingExecutionContext:
         model_source_inputs: object | None = None,
         source_launch_inputs: Mapping[str, object] | None = None,
         require_timeline_details: bool = False,
+        timeline_origin_provider: Callable[[], tuple[float, float]] | None = None,
+        worker_request_state=None,
         _plan_only: bool = False,
     ) -> ServingExecutionComponents | KernelPlan:
         if self.runtime_inputs is None:
             raise ValueError("schedule execution requires explicit RuntimeInputs; use the actual traced-source builder")
+        if worker_request_state is not None:
+            from src.serving.host_timing import WorkerRequestState
+            if not isinstance(worker_request_state, WorkerRequestState):
+                raise TypeError("step worker state requires typed source counts")
+            if worker_request_state.cached_requests + worker_request_state.admitted_requests != len(schedule.requests):
+                raise ValueError("step worker state must cover its exact scheduled requests")
+        if timeline_origin_provider is not None:
+            if not callable(timeline_origin_provider):
+                raise TypeError("timeline origin provider must be callable")
+            if (isinstance(origin_time_s, bool) or isinstance(device_floor_s, bool)
+                    or origin_time_s != 0.0 or device_floor_s != 0.0
+                    or shared_resource_calendar is not None or schedule.is_transfer_only):
+                raise ValueError("deferred timeline origins require an independent compute step")
         # A receipt belongs only to a successfully completed current step.
         self._recorded_source_program_bound = False
         if self.runtime_inputs.dense_source_input_policy is not None:
@@ -841,16 +894,52 @@ class ServingExecutionContext:
         framed_mtp = (self.runtime_inputs.mtp_draft_sampling_source == "vllm_0_30_legacy_full_logits_greedy"
             or (self.runtime_inputs.mtp_draft_sampling_source == "vllm_0_27_1_eager_full_logits_greedy"
                 and isinstance(self.runtime_inputs.model_source_inputs, V32PaddedMTPInputs)))
-        if framed_mtp:
+        pd_prefill_target_only = (framed_mtp and self.deployment.mode == "pd_disagg"
+            and self.deployment.worker_pools[schedule.pool_name].role == "prefill"
+            and self.runtime_inputs.symbolic_forward_source in (
+                "vllm_0_30_v32_bf16_sync_explicit_allreduce", "vllm_0_30_v32_fp8_sync_explicit_allreduce")
+            and all(r.mtp_proposer_mode == "disabled" and r.mtp_proposed_tokens == 0
+                and r.mtp_verified_tokens == 0 and r.mtp_proposer_tokens == 0 for r in schedule.requests))
+        pd_decode_target_only = (framed_mtp and self.deployment.mode == "pd_disagg"
+            and self.deployment.worker_pools[schedule.pool_name].role == "decode"
+            and self.runtime_inputs.symbolic_forward_source in (
+                "vllm_0_30_v32_bf16_sync_explicit_allreduce", "vllm_0_30_v32_fp8_sync_explicit_allreduce")
+            and self.runtime_inputs.glm_target_num_speculative_tokens > 0
+            and model_source_inputs is None and embedding_token_ids is not None
+            and all(r.phase == "decode" and r.input_tokens == 0 and r.output_tokens == 1
+                and r.raw_model_output_tokens == 1 and r.computed_tokens > 0
+                and not r.resumed_from_preemption
+                and r.computed_tokens + 1 + self.runtime_inputs.glm_target_num_speculative_tokens
+                    > self.runtime_inputs.symbolic_source_max_model_len
+                and r.mtp_proposer_mode == r.mtp_acceptance_source_kind == r.mtp_acceptance_source_id == "disabled"
+                and not any((r.mtp_proposed_tokens, r.mtp_verified_tokens, r.mtp_padding_tokens,
+                    r.mtp_accepted_tokens, r.mtp_proposer_tokens, r.mtp_next_proposed_tokens,
+                    r.prefix_replay_tokens)) for r in schedule.requests))
+        pd_target_only = pd_prefill_target_only or pd_decode_target_only
+        if framed_mtp and not pd_target_only:
             if not isinstance(model_source_inputs, V32PaddedMTPInputs) or embedding_token_ids is None:
                 raise ValueError("padded MTP execution requires explicit per-step source state and current target token IDs")
+            proposer_depths = {request.mtp_proposer_tokens for request in schedule.requests
+                if request.mtp_proposer_mode == "padded"}
+            verify_only = (proposer_depths == {0}
+                and any(request.mtp_verified_tokens for request in schedule.requests)
+                and all(request.mtp_next_proposed_tokens == 0 for request in schedule.requests))
             if (model_source_inputs.request_ids != tuple(request.request_id for request in schedule.requests)
                     or len(model_source_inputs.draft_input_token_ids[0]) != schedule.token_count
                     or any(len(ids) != len(schedule.requests) for ids in model_source_inputs.draft_input_token_ids[1:])
-                    or {request.mtp_proposer_tokens for request in schedule.requests
-                        if request.mtp_proposer_mode == "padded"} != {len(model_source_inputs.draft_input_token_ids)}):
+                    or (proposer_depths != {len(model_source_inputs.draft_input_token_ids)} and not verify_only)):
                 raise ValueError("padded MTP per-step source state disagrees with scheduled requests, padded rows or draft depth")
         step_inputs = {}
+        if framed_mtp and (not pd_target_only or pd_decode_target_only):
+            step_inputs.update(symbolic_source_prompt_lengths=None,
+                symbolic_source_prompt_lengths_by_request=None)
+        if pd_target_only:
+            if model_source_inputs is not None:
+                raise ValueError("target-only PD prefill cannot consume a drafter frame")
+            step_inputs.update(mtp_draft_sampling_source=None, model_source_inputs=None,
+                target_sampling_source="vllm_0_30_plain_greedy_bf16", symbolic_source_max_requests=None,
+                glm_target_num_speculative_tokens=(0 if pd_prefill_target_only
+                    else self.runtime_inputs.glm_target_num_speculative_tokens))
         if embedding_token_ids is not None:
             step_inputs["embedding_token_ids"] = embedding_token_ids
         if model_source_inputs is not None or self.runtime_inputs.model_source_inputs is not None:
@@ -879,6 +968,8 @@ class ServingExecutionContext:
                         break
                     offset += len(pool.ranks)
         dspark_progress = self._prepare_dspark_progress(schedule, runtime.model_source_inputs, embedding_token_ids)
+        if dspark_progress is not None and timeline_origin_provider is not None:
+            raise ValueError("source progress cannot defer its predecessor clock")
         if _plan_only and dspark_progress is not None:
             raise NotImplementedError("DSpark requires completion-aware source progress")
         if dspark_progress is not None:
@@ -994,13 +1085,12 @@ class ServingExecutionContext:
             # Retained input values carry no compiled-plan representation.
             kimi_input_history=(self._source_program_cache.kimi_input_history
                 if self.model.model_type == "kimi_k2" else None),
-            # GLM's new source/compiled-plan representation belongs to fast
-            # mode. Detailed execution preserves its complete call layout,
-            # including equality between PD pools and colocated references.
-            # MTP's run-owned proposer history is needed in either mode and
-            # does not enable a compiled-plan template in the MTP dispatcher.
+            # GLM ordinary input-buffer and MTP proposer histories belong to
+            # the run in every mode. Their optional structural templates are
+            # enabled separately, only in fast mode, so detailed execution
+            # preserves its complete source/call layout.
             source_program_cache=(self._source_program_cache
-                if self.model.model_type not in ("glm_moe_dsa", "kimi_k2") or self.execution_mode == "fast"
+                if self.model.model_type != "kimi_k2" or self.execution_mode == "fast"
                 or runtime.mtp_draft_sampling_source == "vllm_0_30_legacy_full_logits_greedy" else None))
         if source_graph is not workload or source_storage is None:
             raise RuntimeError("symbolic step lost the storage facts of its actual forward graph")
@@ -1021,6 +1111,8 @@ class ServingExecutionContext:
             source_capture_regions=(tuple(source_capture_regions)
                 if source_capture_active and self.host_launch_profiles is not None else None),
             require_timeline_details=require_timeline_details,
+            timeline_origin_provider=timeline_origin_provider,
+            worker_request_state=worker_request_state,
             _plan_only=_plan_only,
         )
         if runtime.symbolic_workspace_initial_capacity_bytes is not None:
@@ -1107,10 +1199,18 @@ class ServingExecutionContext:
         source_memory_context=None,
         traced_deployment: DeploymentPlan | None = None,
         source_launch_inputs: Mapping[str, object] | None = None,
+        timeline_origin_provider: Callable[[], tuple[float, float]] | None = None,
+        worker_request_state=None,
         _plan_only: bool = False,
     ) -> ServingExecutionComponents | KernelPlan:
         if type(recorded_source_bound) is not bool:
             raise TypeError("recorded source binding flag must be boolean")
+        if timeline_origin_provider is not None:
+            if not callable(timeline_origin_provider):
+                raise TypeError("timeline origin provider must be callable")
+            if (isinstance(origin_time_s, bool) or isinstance(device_floor_s, bool)
+                    or origin_time_s != 0.0 or device_floor_s != 0.0 or shared_resource_calendar is not None):
+                raise ValueError("deferred timeline origins cannot override a supplied clock")
         if not isinstance(require_timeline_details, bool):
             raise TypeError("require_timeline_details must be boolean")
         materialize_details = self.materialize_timeline_details or require_timeline_details
@@ -1135,7 +1235,21 @@ class ServingExecutionContext:
         source_context = _retained_full_execution_context(workload)
         bound_annotations = (source_context is not None and self.runtime_inputs is not None
             and source_context == (self.hardware_by_id[source_context[0].hardware_id], self.runtime_inputs.graph_execution,
-                self.runtime_inputs.norm_source_batch_invariant, self.runtime_inputs.bf16_gemm_model))
+                self.runtime_inputs.norm_source_batch_invariant, self.runtime_inputs.bf16_gemm_model, self.runtime_inputs.bf16_expert_model))
+        if self.runtime_inputs is not None and self.runtime_inputs.bf16_expert_model is not None:
+            from src.serving.workload.model_config import is_validated_qwen3_moe_ep2_model_scope
+            if (self.launch_policy != "analytical_launch" or not is_validated_qwen3_moe_ep2_model_scope(self.model)
+                    or self.model.compute_dtype != "bf16" or self.model.weight_dtype != "bf16"
+                    or any(hardware.hardware_id != "nvidia_h200" for hardware in self.hardware_by_id.values())
+                    or any(pool.parallel_plan.config.expert_parallel_size != 2 for pool in deployment.worker_pools.values())):
+                raise ValueError("BF16 expert reference requires the declared H200 Qwen3-MoE BF16 EP2 analytical source")
+            # Captured experts keep the existing aggregate boundary: there
+            # are no intermediate external consumers or internal Host
+            # submissions. Expand only the uncaptured source recipe.
+            if not bound_annotations and runtime_graph_mode not in ("FULL", "PIECEWISE"):
+                workload = workload.with_nodes(node.with_attributes({**node.attributes,
+                    "bf16_expert_model": self.runtime_inputs.bf16_expert_model})
+                    if node.kind is WorkloadKind.FUSED_MOE else node for node in workload.nodes)
         if self.runtime_inputs is not None and self.runtime_inputs.bf16_gemm_model is not None:
             if (self.launch_policy != "analytical_launch"
                     or self.model.compute_dtype != "bf16" or self.model.weight_dtype != "bf16"
@@ -1235,7 +1349,21 @@ class ServingExecutionContext:
                 return KernelPlan(kernel_plan.calls, kernel_plan.block_repeats,
                                   wide_ep_source_nodes=nodes)
             return kernel_plan
-        predictions = self._predict_plan(kernel_plan)
+        started = time.perf_counter()
+        prediction_memo = KernelPredictionMemo() if self.fresh_kernel_predictions else self._prediction_memo
+        predictions = predict_kernel_plan(
+            kernel_plan,
+            self.hardware_by_id,
+            self.prediction_method,
+            prediction_memo,
+        )
+        if self.fresh_kernel_predictions:
+            self._fresh_prediction_hits += prediction_memo.hit_count
+            self._fresh_prediction_misses += prediction_memo.miss_count
+        predictions = self._add_side_stream_fork_node_boundary(
+            kernel_plan, predictions)
+        self._phase_wall_time_s["kernel_prediction"] += (
+            time.perf_counter() - started)
         started_order = time.perf_counter()
         if self._device_resource_order == "earliest_ready":
             kernel_plan = with_earliest_ready_resource_order(kernel_plan, predictions)
@@ -1254,6 +1382,14 @@ class ServingExecutionContext:
             # Source occurrence rules are authored against the eager program;
             # the execution timeline discards events on occurrences captured
             # by a runtime Graph segment and charges the eager remainder.
+            state_mechanisms = ()
+            if self.host_runtime_prepare_profiles is not None:
+                hardware_ids = {call.kernel_spec.hardware_id for call in kernel_plan.calls}
+                if len(hardware_ids) != 1:
+                    raise ValueError("runtime prepare builder requires one plan hardware")
+                profile = self.host_runtime_prepare_profiles[next(iter(hardware_ids))]
+                state_mechanisms = tuple(sorted(name for name, _ in profile.service_time_s_by_mechanism
+                    if name in WORKER_REQUEST_STATE_MECHANISMS))
             (
                 runtime_prepare_events,
                 normalized_runtime_prepare_events,
@@ -1263,6 +1399,8 @@ class ServingExecutionContext:
                 self.runtime_prepare_event_builder,
                 kernel_plan,
                 materialize_details,
+                worker_request_state,
+                state_mechanisms,
             )
         started = time.perf_counter()
         plan_structure_runtime_graph_segments = None
@@ -1328,6 +1466,16 @@ class ServingExecutionContext:
                     else:
                         plan_structure_runtime_graph_segments = (
                             segments, prefix)
+        if timeline_origin_provider is not None:
+            # Workload, launch and prices are independent of the EngineCore
+            # clock. A CPU worker may prepare them early, then wait here for
+            # the FIFO owner to supply the actual Host start and Device floor.
+            wait_started = time.perf_counter()
+            origins = timeline_origin_provider()
+            started += time.perf_counter() - wait_started
+            if type(origins) is not tuple or len(origins) != 2:
+                raise TypeError("timeline origin provider must return a Host/Device pair")
+            origin_time_s, device_floor_s = origins
         execution_timeline = build_execution_timeline(
             kernel_plan,
             predictions,
@@ -1369,7 +1517,9 @@ class ServingExecutionContext:
         return {
             "execution_mode": self.execution_mode,
             "kernel_lowering": self._memo_stats(self._lowering_memo),
-            "kernel_prediction": self._memo_stats(self._prediction_memo),
+            "kernel_prediction": ({"entries": 0, "hits": self._fresh_prediction_hits,
+                "misses": self._fresh_prediction_misses} if self.fresh_kernel_predictions
+                else self._memo_stats(self._prediction_memo)),
         }
 
     def performance_stats(self) -> dict[str, object]:

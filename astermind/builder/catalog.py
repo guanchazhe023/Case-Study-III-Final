@@ -23,7 +23,7 @@ MODEL_NAMES = {
 }
 COMPUTE_MODES = (
     {"id": "detail_mode", "name": "Detail Mode"},
-    {"id": "fast_mode", "name": "Fast Mode"},
+    {"id": "fast_mode", "name": "Fast Mode (Detail backend)"},
 )
 FAST_EDITOR_GPU_LIMITS = {"nvidia_h200": 8, "nvidia_a800": 8, "ascend_910b": 8, "metax_c500": 4}
 
@@ -74,9 +74,27 @@ def parallel_choices(model, hardware_id):
     return result
 
 
-def scene_catalog(root=None):
-    from astermind.engine.compute.fast_mode.predictor import MODEL_FAMILIES
+# Model metadata for legacy scene files and native KV block geometry.
+MODEL_FAMILIES = {
+    "deepseek-v3": "v3",
+    "deepseek-v3-l32": "v3",
+    "kimi-k2.6": "k2",
+    "kimi-k2.7-code": "k2",
+    "qwen3-30b-a3b": "gqa",
+    "qwen3-32b": "gqa",
+    "qwen3-32b-fp16": "gqa",
+    "qwen3-8b": "gqa",
+    "qwen3-4b": "gqa",
+    "llama-3.1-8b-instruct": "gqa",
+    "deepseek-v4-flash": "v4",
+    "deepseek-v4-pro": "v4",
+    "glm-5.2": "glm",
+    "glm-5.3": "glm",
+    "kimi-k3": "k3",
+}
 
+
+def scene_catalog(root=None):
     if root is None:
         from astermind.common.bootstrap import activate
 
@@ -169,7 +187,7 @@ def validate_deployment_choice(deployment, root=None):
     batch = deployment.compute_mode == "fast_mode"
     if batch:
         if hardware["id"] not in model["fast_hardware"]:
-            raise ValueError("该模型没有 Fast Mode 算子组公式")
+            raise ValueError("该模型尚未提供兼容的离线场景配置")
         if deployment.gpus_per_satellite > hardware["fast_gpu_limit_per_satellite"]:
             raise ValueError(f"此编辑器的 {hardware['name']} 单高速域最多配置 {hardware['fast_gpu_limit_per_satellite']} 张卡")
         if deployment.wide_ep_enabled != (deployment.dp > 1) or (deployment.dp > 1 and not deployment.expert_parallel):
@@ -190,7 +208,6 @@ def validate_deployment_choice(deployment, root=None):
 
 
 def fast_kv_block_size(deployment):
-    from astermind.engine.compute.fast_mode.predictor import MODEL_FAMILIES
 
     family = MODEL_FAMILIES.get(Path(deployment.model).stem)
     if family == "k3":
@@ -199,13 +216,9 @@ def fast_kv_block_size(deployment):
 
 
 def validate_fast_layout(deployment, root):
-    """Run the native plan and formula admission without starting a Scheduler."""
+    """Validate the native deployment and KV budget without starting a scheduler."""
     from astermind.engine.compute.runtime import MidlayerCellConfig, create_midlayer_runtime
-    from astermind.engine.compute.fast_mode.hardware import Hardware
-    from astermind.engine.compute.fast_mode.predictor import Predictor
     from astermind.engine.compute.factory import vllm030_byte_budget
-    from astermind.engine.compute.fast_mode.admission import supports_portable_fp8_reference
-    from src.serving.parallelism.pp import pipeline_layer_ranges_for_model
 
     config = MidlayerCellConfig(
         Path(root), model_file=deployment.model, hardware_file=deployment.hardware,
@@ -223,14 +236,4 @@ def validate_fast_layout(deployment, root):
     _, engine, _ = create_midlayer_runtime(config, with_scheduler=False)
     model = engine.model
     hardware = engine.hardware_by_id[config.hardware_id]
-    ranges = pipeline_layer_ranges_for_model(model, deployment.pp)
-    parallel = engine.deployment.worker_pools["main"].parallel_plan.config
     vllm030_byte_budget(config, model, hardware)
-    profile = Hardware.from_hardware_spec(
-        hardware, compute_dtype=model.compute_dtype,
-        widen_fp8_to_bf16=supports_portable_fp8_reference(config, model, parallel),
-    ).with_roofline(config.hardware_id, config.fast_roofline)
-    raw = json.loads((config.root / config.model_file).read_text(encoding="utf-8-sig"))
-    Predictor(Path(config.model_file).stem, raw, deployment.tp, deployment.dp,
-              parallel.expert_parallel_size, ranges, hardware=profile,
-              glm_dsa_bf16_timing=config.fast_glm_dsa_score == "bf16_timing_proxy")

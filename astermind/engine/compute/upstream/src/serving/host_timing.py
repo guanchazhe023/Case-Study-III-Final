@@ -20,6 +20,44 @@ SERVING_TIMING_MODES = (
 LAUNCH_KINDS = ("eager", "graph_replay", "runtime_prepare")
 STEP_PHASES = ("prefill", "mixed", "decode")
 SCHEDULER_HOST_OPERATIONS = ("plan", "update")
+WORKER_REQUEST_STATE_UNITS = MappingProxyType({"vllm030_v2_state_" + name: unit for name, unit in (
+    ("fixed", "per_worker_step"), ("cached_request", "per_cached_request"),
+    ("finish_nonempty", "per_step_with_finished_requests"), ("finished_request", "per_finished_request"),
+    ("admit_nonempty", "per_step_with_admitted_requests"), ("admitted_request", "per_admitted_request"),
+    ("admitted_token", "per_newly_uploaded_token_id"))})
+
+
+@dataclass(frozen=True)
+class WorkerRequestState:
+    """Non-duration source counts for one ordinary worker state update."""
+
+    source_version: str
+    max_requests: int
+    max_model_len: int
+    cached_requests: int
+    finished_requests: int
+    admitted_requests: int
+    admitted_token_ids: int
+    kv_block_size_tokens: int
+
+    def __post_init__(self) -> None:
+        if self.source_version != "vllm_0_30_0":
+            raise ValueError("worker request state requires explicit vLLM0.30 source")
+        for name in ("max_requests", "max_model_len", "cached_requests", "finished_requests",
+                "admitted_requests", "admitted_token_ids", "kv_block_size_tokens"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"worker request state {name} must be a nonnegative integer")
+        if self.max_requests == 0 or self.max_model_len == 0 or self.kv_block_size_tokens == 0:
+            raise ValueError("worker request state requires positive configured capacities")
+        if self.cached_requests + self.admitted_requests > self.max_requests:
+            raise ValueError("worker request state exceeds configured request slots")
+        if self.finished_requests > self.max_requests:
+            raise ValueError("worker finish count exceeds configured request slots")
+        if ((self.admitted_requests == 0) != (self.admitted_token_ids == 0)
+                or self.admitted_token_ids < self.admitted_requests
+                or self.admitted_token_ids > self.admitted_requests * self.max_model_len):
+            raise ValueError("worker admission token count disagrees with fresh requests")
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1224,10 @@ def load_host_runtime_prepare_profile(path: str | Path) -> HostRuntimePreparePro
     artifacts = measurement["artifacts"]
     if not isinstance(artifacts, list) or not artifacts:
         raise ValueError("runtime prepare measurement artifacts must be non-empty")
+    state_enabled = set(service) & set(WORKER_REQUEST_STATE_UNITS)
+    if state_enabled and state_enabled != set(WORKER_REQUEST_STATE_UNITS):
+        raise ValueError("worker request state profile requires its complete service group")
+    state_references = []
     for artifact in artifacts:
         item = _mapping(artifact, "runtime prepare measurement artifact")
         _exact_fields(item, {"path", "sha256"},
@@ -1195,6 +1237,31 @@ def load_host_runtime_prepare_profile(path: str | Path) -> HostRuntimePreparePro
         if (len(digest) != 64
                 or any(character not in "0123456789abcdef" for character in digest)):
             raise ValueError("runtime prepare measurement artifact SHA256 is invalid")
+        if state_enabled:
+            artifact_path = Path(item["path"])
+            if not artifact_path.is_absolute():
+                artifact_path = Path(__file__).resolve().parents[2] / artifact_path
+            content = artifact_path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError("worker state profile measurement SHA256 mismatch")
+            reference = _mapping(json.loads(content), "runtime prepare reference")
+            if "kind" in reference and reference["kind"] == "independent_vllm030_v2_worker_request_state":
+                state_references.append(reference)
+    if state_enabled:
+        if len(state_references) != 1:
+            raise ValueError("worker state profile requires exactly one independent state reference")
+        reference = state_references[0]
+        if reference["production_duration_consumed"] is not False or reference["time_unit"] != "seconds":
+            raise ValueError("worker state reference has invalid independent time provenance")
+        if dict(reference["units"]) != dict(WORKER_REQUEST_STATE_UNITS):
+            raise ValueError("worker state reference units differ from source-count services")
+        values = _mapping(reference["services_s"], "worker state reference services")
+        _exact_fields(values, set(WORKER_REQUEST_STATE_UNITS), "worker state reference services")
+        if any(service[name] != values[name] for name in WORKER_REQUEST_STATE_UNITS):
+            raise ValueError("worker state profile services differ from their independent reference")
+        geometry = reference["geometry"]
+        if (geometry["max_requests"], geometry["max_model_len"], geometry["block_size_tokens"]) != (256, 8192, 16):
+            raise ValueError("worker state reference geometry differs from measured scope")
     if not service:
         raise ValueError("runtime prepare service profile must be non-empty")
     if any(not isinstance(mechanism, str) or not mechanism for mechanism in service):
@@ -1244,8 +1311,7 @@ def load_host_launch_profile(path: str | Path) -> HostLaunchProfile:
     artifact_value = _string(measurement["artifact"], "measurement artifact")
     repository_root = next(
         candidate for candidate in source_path.parents
-        if (candidate / "AGENTS.md").is_file()
-        or (candidate / ".orbitserve_snapshot.json").is_file())
+        if (candidate / "pyproject.toml").is_file())
     artifact_path = Path(artifact_value)
     if not artifact_path.is_absolute():
         artifact_path = (repository_root / artifact_path).resolve()

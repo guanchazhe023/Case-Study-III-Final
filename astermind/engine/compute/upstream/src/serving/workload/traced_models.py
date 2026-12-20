@@ -43,7 +43,7 @@ from .traced_operators import (
     SymbolicV4Compressor, SymbolicV4KVInsert, SymbolicV4ShortTopK, SymbolicV4SparseAttention,
     SymbolicV4IndexerQuery, SymbolicV4ScoredTopK,
     SymbolicMHC, SymbolicMHCPipelineInput, SymbolicVocabParallelEmbedding, SymbolicV4AuxHiddenMean,
-    _dsa_source_phase,
+    _dsa_source_phase, _dsa_sm90_k5_flattening,
 )
 from .workload_graph import WorkloadKind, WorkloadEdge
 from .rope_dispatch import ROPE_PROGRAM_FUSED, vllm_rope_program
@@ -1062,7 +1062,8 @@ class DeepseekV32Attention:
         if (prefill_attention_source is None and prefill_lengths
                 and all(q == kv and kv <= model.index_topk for q, kv in prefill_lengths)):
             prefill_attention_source = "dense_mha_fresh"
-        _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens)
+        _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens,
+            flattened_decode=_dsa_sm90_k5_flattening(model, num_speculative_tokens))
         self.dense_mha = prefill_attention_source == "dense_mha_fresh"
         if self.dense_mha and any(kv > model.index_topk for _, kv in prefill_lengths):
             raise NotImplementedError("fresh dense MHA requires every prefill context within top-k capacity")
@@ -1311,7 +1312,8 @@ class DeepseekV32MTPPredictorLayer:
                 and prefill_attention_source != "force_sparse_mqa"):
             raise NotImplementedError("V32 multiquery/prefill draft requires explicit force_sparse_mqa metadata")
         if startup_attention_factory is None:
-            _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens)
+            _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens,
+                flattened_decode=_dsa_sm90_k5_flattening(model, num_speculative_tokens))
         rows = sum(q_lens)
         if startup_attention_factory is None and (type(source_max_model_len) is not int or not max(kv_lens) <= source_max_model_len <= model.max_position_embeddings
                 or type(max_batched_tokens) is not int or max_batched_tokens < rows
@@ -1644,7 +1646,9 @@ class _GLMDecodeSourceBinding:
         program = self.program()
         if (program is None or self.graph() is not graph or graph.nodes is not self.nodes
                 or graph.edges is not program.graph.edges or graph.block_repeats is not program.graph.block_repeats
-                or not _DENSE_METADATA_SOURCE_CONTRACT.unchanged() or not _node_update_source_unchanged()):
+                or not _DENSE_METADATA_SOURCE_CONTRACT.unchanged()
+                or isinstance(program,_GLMDecodeSourceProgram) and not program.source_unchanged()
+                or not _node_update_source_unchanged()):
             return None
         for node, shape, attrs in program.static_contract:
             if node.shape is not shape or node.attributes is not attrs:
@@ -1684,6 +1688,9 @@ class _GLMDecodeSourceProgram(ForwardSourceProgram):
     and every rank's storage. It does not enter the dual-rank native recipe
     domain or extrapolate communication/state from a representative rank.
     """
+
+    def source_unchanged(self):
+        return _DENSE_METADATA_SOURCE_CONTRACT.unchanged()
 
     def __init__(self, source, model, pool):
         from copy import copy
@@ -1789,7 +1796,7 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
                         cache_capacity_tokens, source_max_model_len, max_batched_tokens,
                         workspace_initial_capacity_bytes, selection_source, source_profile, target_sampling_source,
                         prefill_attention_source=None, source_prompt_lengths=None, include_lm_head=False,
-                        source_program_cache=None):
+                        source_program_cache=None, num_speculative_tokens=0):
     """One GLM source program, optionally including its plain target chain."""
     from .runtime_inputs import ExpertRoutingInput
     from .runtime_inputs import vllm_0_30_source_model_inputs
@@ -1825,6 +1832,10 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
             or (r.phase == "decode" and r.scheduled_tokens == 1) for r in step.requests))
     if any(r.scheduled_tokens > 1 for r in step.requests) and prefill_attention_source != "force_sparse_mqa" and not fresh_dense:
         raise NotImplementedError("GLM all-decode source needs explicit force_sparse_mqa for prefill/mixed")
+    if type(num_speculative_tokens) is not int or num_speculative_tokens < 0:
+        raise ValueError("GLM target requires a nonnegative declared speculative depth")
+    if num_speculative_tokens and any(r.phase != "decode" or r.scheduled_tokens != 1 for r in step.requests):
+        raise NotImplementedError("GLM target-only speculative config requires explicit single-row decode")
     rows = sum(r.scheduled_tokens for r in step.requests)
     for name, values in (("input_ids", input_ids), ("positions", positions), ("slot_mapping", slot_mapping)):
         if not isinstance(values, tuple) or len(values) != rows or any(type(value) is not int for value in values):
@@ -1834,7 +1845,7 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
     if positions != tuple(p for r in step.requests for p in range(r.computed_tokens, r.computed_tokens + r.scheduled_tokens)):
         raise ValueError("GLM decoder positions must match request contexts")
     step, input_ids, model_input_order = vllm_0_30_source_model_inputs(step,
-        embedding_token_ids=input_ids, prompt_lengths=source_prompt_lengths)
+        embedding_token_ids=input_ids, prompt_lengths=source_prompt_lengths, num_speculative_tokens=num_speculative_tokens)
     positions = tuple(positions[row] for row in model_input_order["token_row_permutation"])
     slot_mapping = tuple(slot_mapping[row] for row in model_input_order["token_row_permutation"])
     q_lens = tuple(r.scheduled_tokens for r in step.requests)
@@ -1845,7 +1856,9 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
     _dsa_source_phase(q_lens, kv_lens, phases, prefill_attention_source)
     if (type(source_max_model_len) is not int or not max(kv_lens) <= source_max_model_len <= model.max_position_embeddings
             or type(max_batched_tokens) is not int or max_batched_tokens < rows):
-        raise ValueError("GLM source context and batch limits must contain every declared row")
+        raise ValueError("GLM source context and batch limits must contain every declared row: "
+            f"context_limit={source_max_model_len}, native_limit={model.max_position_embeddings}, "
+            f"max_kv={max(kv_lens)}, batch_limit={max_batched_tokens}, rows={rows}")
     if (type(cache_capacity_tokens) is not int or cache_capacity_tokens < sum(kv_lens)
             or len(set(slot_mapping)) != rows or any(not 0 <= slot < cache_capacity_tokens for slot in slot_mapping)):
         raise ValueError("GLM logical cache must cover contexts and distinct valid write slots")
@@ -1856,12 +1869,13 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
         raise NotImplementedError("GLM decoder requires declared valid causal top-k cardinality, not inferred IDs")
     if not isinstance(expert_routing, ExpertRoutingInput):
         raise TypeError("GLM decoder requires canonical explicit routing input")
-    reusable = (source_program_cache is not None and pool.hardware_id == "nvidia_h200" and len(pool.ranks) == 8
+    reusable = (source_program_cache is not None and source_program_cache.glm_ordinary_structural_reuse
+        and pool.hardware_id == "nvidia_h200" and len(pool.ranks) == 8
         and config.expert_parallel_size == 1 and all(q == 1 for q in q_lens)
         and phases == ("decode",) * len(phases) and _DENSE_METADATA_SOURCE_CONTRACT.unchanged())
     key = ("glm-q1-source-v1", model, id(pool), q_lens, source_profile, selection_source,
         prefill_attention_source, source_max_model_len, max_batched_tokens,
-        workspace_initial_capacity_bytes, include_lm_head, target_sampling_source) if reusable else None
+        workspace_initial_capacity_bytes, include_lm_head, target_sampling_source, num_speculative_tokens) if reusable else None
     program = source_program_cache.lookup(key) if reusable else None
     namespace = step.step_id if program is None else program.source.namespace
     traces = tuple(ForwardTrace(rank=rank, namespace=f"{namespace}:rank-{rank}") for rank in pool.ranks)
@@ -1880,7 +1894,8 @@ def _trace_glm_dsa_source(model, step, pool, expert_routing, *, input_ids, posit
             resolutions=resolutions, invocation_ids=invocation_ids, workspace_initial_capacity_bytes=capacity,
             selection_source=selection_source, source_profile=source_profile,
             prefill_attention_source=prefill_attention_source, model_input_order=model_input_order,
-            expert_parallel_size=config.expert_parallel_size, layer_range=(0, 1) if prefix else None)
+            expert_parallel_size=config.expert_parallel_size, layer_range=(0, 1) if prefix else None,
+            num_speculative_tokens=num_speculative_tokens)
         ids = trace.tensor("input_ids", (rows,), "int32")
         pos = trace.tensor("positions", (rows,), "int64")
         indices = trace.tensor("logits_indices", (len(q_lens),), "int32") if target_head and not prefix else None
@@ -6040,7 +6055,7 @@ def trace_qwen3_moe_forward(model, step, pool, expert_routing, *, input_ids, pos
                 or graph_token_shape is None or graph_token_shape.runtime_mode not in ("FULL", "PIECEWISE")
                 or graph_inputs.request_ids != tuple(request.request_id for request in step.requests)
                 or graph_token_shape.logical_tokens != step.token_count
-                or source_profile != "cuda_eager_inplace" or source_namespace is not None
+                or source_profile != "cuda_eager_inplace"
                 or sample_logits is not True or cast_logits):
             raise ValueError("MoE FULL/PIECEWISE requires paired retained caller state and exact H200 BF16 source")
         if (len(graph_inputs.retained_padding_token_ids) != graph_token_shape.padding_tokens
@@ -9329,11 +9344,18 @@ def _dense_retained_full_source_program(model, step, pool, arguments, *, cache, 
     """
     from .traced_forward import _source_frame_traces
     single = pool.parallel_plan.config.tensor_parallel_size == 1 and routing is None
-    def record():
+    def record(namespace=None):
         if single:
-            return _trace_dense_forward(model, step, **{name: value for name, value in arguments.items() if name != "graph_inputs"})
-        return (trace_dense_parallel_forward(model, step, pool, **arguments) if routing is None else
-            trace_qwen3_moe_forward(model, step, pool, routing, **arguments))
+            inputs = {name: value for name, value in arguments.items() if name != "graph_inputs"}
+            if namespace is not None:
+                inputs["namespace"] = namespace
+            return _trace_dense_forward(model, step, **inputs)
+        if routing is None:
+            source_step = step if namespace is None else replace(step, step_id=namespace)
+            return trace_dense_parallel_forward(model, source_step, pool, **arguments)
+        # Routing still resolves against the actual scheduled step. Only
+        # source object names use the immutable program's opaque identity.
+        return trace_qwen3_moe_forward(model, step, pool, routing, source_namespace=namespace, **arguments)
     if not _DENSE_METADATA_SOURCE_CONTRACT.unchanged():
         return record()
     state = arguments["graph_inputs"]
@@ -9373,14 +9395,16 @@ def _dense_retained_full_source_program(model, step, pool, arguments, *, cache, 
         pool.parallel_plan.config, communication,
         launch_policy, static_state, arguments["fa3_full_aot_source"][1], routing_key,
         tuple((name, value) for name, value in arguments.items() if name not in dynamic))
+    namespace_key = key
     context = None
     if execution_context is not None:
         hardware, runtime = execution_context
-        context = (hardware, runtime.graph_execution, runtime.norm_source_batch_invariant, runtime.bf16_gemm_model)
+        context = (hardware, runtime.graph_execution, runtime.norm_source_batch_invariant, runtime.bf16_gemm_model, runtime.bf16_expert_model)
         key += ((id(hardware), *context[1:]),)
     program = cache.lookup(key)
     if program is None:
-        source = record()
+        source = record(cache.namespace(model.model_type, pool.name, pool.ranks[0],
+            arguments["model_execution_version"], cache_key=namespace_key))
         if context is not None:
             source = _bind_full_fa3_gqa_source(source, pool, hardware, arguments["model_execution_version"],
                 runtime.graph_execution, state, model=model)
@@ -10940,13 +10964,13 @@ def _dense_source_program(model, step, arguments, *, cache, launch_policy, pool=
 class _DenseMetadataSourceGuard:
     """Run-local source identity contract, recorded once per source program."""
 
-    def __init__(self):
+    def __init__(self, extra_modules=()):
         import sys
         from types import FunctionType
         from . import graph_padding
         modules = tuple(sys.modules[name] for name in (
             __name__, SymbolicAttention.__module__, ForwardTrace.__module__,
-            graph_padding.__name__))
+            graph_padding.__name__, *extra_modules))
         self.modules = tuple((module, dict(vars(module))) for module in modules)
         classes = {value for module in modules for value in vars(module).values() if isinstance(value, type)}
         self.classes = tuple((cls, self._class_contract(cls)) for cls in classes)
@@ -11055,7 +11079,7 @@ def _record_dense_source_program(model, step, arguments, *, cache, launch_policy
     context = None
     if execution_context is not None:
         hardware, runtime = execution_context
-        context = (hardware, runtime.graph_execution, runtime.norm_source_batch_invariant, runtime.bf16_gemm_model)
+        context = (hardware, runtime.graph_execution, runtime.norm_source_batch_invariant, runtime.bf16_gemm_model, runtime.bf16_expert_model)
         key += ((id(hardware), *context[1:]),)
     program = cache.lookup(key)
     arguments = dict(arguments)
@@ -11770,7 +11794,7 @@ def build_symbolic_workload(step, model, deployment, *, launch_policy, runtime_i
     def finish(source, graph=None):
         context = _retained_full_execution_context(source.graph)
         bound_full = (context is not None and context == (hardware_by_id[pool.hardware_id],
-            runtime_inputs.graph_execution, runtime_inputs.norm_source_batch_invariant, runtime_inputs.bf16_gemm_model))
+            runtime_inputs.graph_execution, runtime_inputs.norm_source_batch_invariant, runtime_inputs.bf16_gemm_model, runtime_inputs.bf16_expert_model))
         if (launch_policy == "analytical_launch" and hardware_by_id is not None
                 and runtime_inputs.model_execution_version == "vllm_0_30_0"
                 and model.model_type == "glm_moe_dsa" and not runtime_inputs.graph_execution.enabled
@@ -12329,9 +12353,11 @@ def build_symbolic_workload(step, model, deployment, *, launch_policy, runtime_i
             "vllm_0_30_v32_bf16_sync_explicit_allreduce", "vllm_0_30_v32_fp8_sync_explicit_allreduce")
             and runtime_inputs.mtp_draft_sampling_source == "vllm_0_30_legacy_full_logits_greedy"):
         from .traced_glm_mtp import trace_glm_dsa_mtp_forward
-        if (deployment.mode != "colocated"
+        pd_decode = (deployment.mode == "pd_disagg" and pool.role == "decode"
+            and parallel.pipeline_parallel_size == 1)
+        if (not (deployment.mode == "colocated" or pd_decode)
                 or parallel.pipeline_parallel_size > 1 and len(deployment.worker_pools) != 1):
-            raise NotImplementedError("V32 padded MTP source requires colocated logical arenas; PP uses one complete target pool")
+            raise NotImplementedError("V32 padded MTP source requires a complete colocated target pool or pool-local PD decode/PP1")
         return finish(trace_glm_dsa_mtp_forward(model, step, pool, runtime_inputs.expert_routing,
             input_ids=runtime_inputs.embedding_token_ids, source_profile=runtime_inputs.symbolic_forward_source,
             source_max_model_len=runtime_inputs.symbolic_source_max_model_len,
@@ -12465,7 +12491,8 @@ def build_symbolic_workload(step, model, deployment, *, launch_policy, runtime_i
         else:
             glm_forward = trace_glm_dsa_forward
             source_program_arguments = {
-                "source_program_cache": source_program_cache if launch_policy == "analytical_launch" else None}
+                "source_program_cache": source_program_cache if launch_policy == "analytical_launch" else None,
+                "num_speculative_tokens": runtime_inputs.glm_target_num_speculative_tokens}
         return finish(glm_forward(model, step, pool, runtime_inputs.expert_routing,
             input_ids=runtime_inputs.embedding_token_ids, positions=tuple(positions), slot_mapping=tuple(slots),
             cache_capacity_tokens=offset, source_max_model_len=runtime_inputs.symbolic_source_max_model_len,
@@ -12628,6 +12655,43 @@ def _bind_full_fa3_gqa_source(source, pool, hardware, version, graph_execution, 
             if key not in physical_views_by_layout:
                 physical_views_by_layout[key] = view
         bound, prepare = {}, None
+        native_aot_edges = {(edge.source, edge.destination) for edge in trace._edges if edge.kind == "data"}
+        native_aot_chains = {}
+
+        def native_aot_prepare(node, attributes):
+            required = {"fa3_full_aot_prepare_node", "fa3_full_aot_copy_node", "fa3_full_aot_clear_node",
+                "fa3_full_aot_group", "fa3_full_aot_input_producers", "symbolic_tensor_inputs"}
+            if not required.issubset(attributes):
+                raise ValueError("FA3 native AOT source requires its complete producer chain")
+            names = tuple(attributes[key] for key in (
+                "fa3_full_aot_prepare_node", "fa3_full_aot_copy_node", "fa3_full_aot_clear_node"))
+            key = (*names, attributes["fa3_full_aot_group"])
+            if key not in native_aot_chains:
+                for name, component, kind in zip(names, ("prepare", "copy", "clear"),
+                        (WorkloadKind.VECTOR, WorkloadKind.MEMCPY, WorkloadKind.VECTOR), strict=True):
+                    if name not in trace._nodes:
+                        raise ValueError("FA3 native AOT source omitted a producer")
+                    helper = trace._nodes[name]
+                    helper_fields = {"fa3_full_aot_component", "fa3_full_aot_group", "source_model_execution_version"}
+                    if (helper.kind is not kind or helper.rank != node.rank or helper.pool_name != node.pool_name
+                            or not helper_fields.issubset(helper.attributes)
+                            or helper.attributes["fa3_full_aot_component"] != component
+                            or helper.attributes["fa3_full_aot_group"] != attributes["fa3_full_aot_group"]
+                            or helper.attributes["source_model_execution_version"] != version):
+                        raise ValueError("FA3 native AOT source changed its producer geometry or placement")
+                if (names[0], names[1]) not in native_aot_edges or (names[1], names[2]) not in native_aot_edges:
+                    raise ValueError("FA3 native AOT source lost prepare/copy/clear dependencies")
+                native_aot_chains[key] = {names[2]}
+            inputs, producers = attributes["symbolic_tensor_inputs"], attributes["fa3_full_aot_input_producers"]
+            if (type(inputs) is not tuple or type(producers) is not tuple or not inputs or len(inputs) != len(producers)
+                    or inputs[-1] not in trace._views
+                    or trace._views[inputs[-1]].allocation_id != attributes["fa3_full_aot_group"]
+                    or producers[-1] not in native_aot_chains[key]
+                    or (producers[-1], node.node_id) not in native_aot_edges):
+                raise ValueError("FA3 native AOT source lost its actual semaphore writer dependency")
+            native_aot_chains[key].add(node.node_id)
+            return trace._nodes[names[0]]
+
         edges = []
         for name, node in trace._nodes.items():
             if not (node.kind is WorkloadKind.FLASH_ATTN and "source_component" in node.attributes
@@ -12664,8 +12728,12 @@ def _bind_full_fa3_gqa_source(source, pool, hardware, version, graph_execution, 
                 "fa3_full_input_producers": (attrs["fa3_full_aot_input_producers"] if "fa3_full_aot_input_producers" in attrs else
                     tuple(trace._writers[trace._views[view].allocation_id] for view in attrs["symbolic_tensor_inputs"]))}
             shape = {**node.shape, "batch": bpad}
-            if prepare is None and "fa3_full_aot_prepare_node" in attrs:
-                prepare=trace._nodes[attrs["fa3_full_aot_prepare_node"]]
+            native_aot = "fa3_full_aot_prepare_node" in attrs
+            if native_aot:
+                native_prepare = native_aot_prepare(node, attrs)
+                if prepare is not None and prepare is not native_prepare:
+                    raise ValueError("FA3 FULL source requires one shared metadata producer per rank")
+                prepare = native_prepare
             if prepare is None:
                 prepare_id = name + ":shared-fa3-metadata"
                 prepare_attrs = {field:value for field,value in attrs.items() if field not in (
@@ -12674,7 +12742,14 @@ def _bind_full_fa3_gqa_source(source, pool, hardware, version, graph_execution, 
                     "fa3_prepare_varlen", node.rank, {**prepare_attrs, "source_component":"fa3_gqa_shared_metadata_prepare"})
             attrs["fa3_gqa_metadata_prepare_node"] = prepare.node_id
             bound[name] = WorkloadNode(name, node.kind, node.pool_name, shape, node.dtype, node.variant, node.rank, attrs)
-            edges.append(WorkloadEdge(prepare.node_id, name))
+            if not native_aot:
+                # Native AOT already records prepare -> copy -> clear -> the
+                # semaphore writer chain through every attention layer.
+                # Adding a second prepare fanout invents redundant edges and
+                # prevents the exact layer-repeat representation from folding.
+                # Synthetic metadata has no such source proof and still needs
+                # its explicit prepare dependency on every consumer.
+                edges.append(WorkloadEdge(prepare.node_id, name))
         if prepare is None:
             raise ValueError("FA3 FULL source has no actual captured attention")
         trace._nodes = {prepare.node_id: prepare, **bound}

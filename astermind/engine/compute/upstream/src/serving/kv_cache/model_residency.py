@@ -1135,6 +1135,8 @@ def flash_fp4_decode_capacity(
     decode_tokens: int = 32,
     known_workspace_bytes_per_rank: int | None = None,
     fpga_cards: int = 16,
+    gpu_count: int = 8,
+    microbatch_size: int = 128,
 ) -> dict:
     """Conditional static capacity for the all-matrix-FP4 Flash scenario.
 
@@ -1167,8 +1169,16 @@ def flash_fp4_decode_capacity(
     if deployment != "dp8_fpga" and fpga_cards != 16:
         raise ValueError("FPGA card override requires dp8_fpga")
     chip_count = fpga_cards * 2
-    if type(concurrency) is not int or concurrency not in (128, 256, 384):
-        raise ValueError("FP4 Flash capacity requires total concurrency 128, 256 or 384")
+    if type(gpu_count) is not int or gpu_count not in (8, 16):
+        raise ValueError("GPU count must be 8 or 16")
+    if gpu_count == 16 and deployment != "dp8_fpga":
+        raise ValueError("16 GPUs require the FPGA direct-switch scenario")
+    if type(microbatch_size) is not int or microbatch_size not in (32, 64, 128, 256):
+        raise ValueError("invalid microbatch size")
+    if gpu_count == 8 and microbatch_size != 128:
+        raise ValueError("8-GPU compatibility scenario requires BS128")
+    if type(concurrency) is not int or concurrency not in tuple(microbatch_size * mb for mb in (1, 2, 3)):
+        raise ValueError("concurrency must equal microbatch size times 1, 2 or 3")
     for name, value in (("hbm_capacity_bytes", hbm_capacity_bytes),
             ("initial_context_tokens", initial_context_tokens), ("decode_tokens", decode_tokens)):
         if type(value) is not int or value <= 0:
@@ -1181,7 +1191,7 @@ def flash_fp4_decode_capacity(
         raise ValueError("known workspace must be a nonnegative resident byte requirement or None")
 
     tp = 8 if deployment == "tp8_ep8" else 1
-    local_requests = concurrency if tp == 8 else concurrency // 8
+    local_requests = concurrency if tp == 8 else concurrency // gpu_count
     parallelism = ParallelConfig(tensor_parallel_size=tp)
     entries, element_widths, shapes = _dsv4_non_routed_loader_inventory(
         model, parallelism, attention_backend="flashmla")
@@ -1252,10 +1262,10 @@ def flash_fp4_decode_capacity(
     rank_kv = local_requests * pages_per_request
     known_bytes = fixed_bytes + rank_kv
     ranks = []
-    for rank in range(8):
-        ranks.append({"rank": rank, "local_requests": local_requests,
+    for rank in range(gpu_count):
+        ranks.append({"rank": rank, "gpu_server_index": rank // 8, "nic_id": f"gpu-nic:{rank // 2}", "local_requests": local_requests,
             "local_request_ids": (tuple(range(concurrency)) if tp == 8 else
-                tuple(range(rank, concurrency, 8))),
+                tuple(range(rank, concurrency, gpu_count))),
             "routed_experts_on_gpu": (() if offload else linear_expert_partition(model.num_experts, 8, rank)),
             "routed_intermediate_per_owned_expert": model.moe_intermediate_size,
             "fp4_matrix_value_bytes": values, "matrix_group32_uint8_scale_bytes": scales,
@@ -1272,7 +1282,10 @@ def flash_fp4_decode_capacity(
         chip_values = _require_divisible(global_routed_values, chip_count, "FPGA EP FP4 values")
         chip_scales = _require_divisible(global_routed_scales, chip_count, "FPGA EP group32 scales")
         for chip in range(chip_count):
-            chips.append({"chip_rank": chip, "card_index": chip // 2,
+            chips.append({"chip_rank": chip, "physical_rank": gpu_count + chip,
+                "card_index": chip // 2, "fpga_server_index": chip // 16,
+                "chip_index_on_card": chip % 2,
+                "hbm_capacity_bytes": 32000000000, "ddr_capacity_bytes": 16000000000,
                 "owned_experts": linear_expert_partition(model.num_experts, chip_count, chip),
                 "intermediate_per_owned_expert": model.moe_intermediate_size,
                 "fp4_matrix_value_bytes": chip_values, "matrix_group32_uint8_scale_bytes": chip_scales,
@@ -1292,7 +1305,7 @@ def flash_fp4_decode_capacity(
                 high = middle - 1
         maximum = low
     raw = model.dsv4_cache_event_bytes(0, end_context)
-    return {"deployment": deployment, "concurrency": concurrency, "attention_tensor_parallel_size": tp,
+    return {"deployment": deployment, "gpu_count": gpu_count, "microbatch_size": microbatch_size, "concurrency": concurrency, "attention_tensor_parallel_size": tp,
         "initial_context_tokens": initial_context_tokens, "decode_tokens": decode_tokens,
         "end_context_tokens": end_context, "hbm_capacity_bytes_per_rank": hbm_capacity_bytes,
         "matrix_storage_scope": "user_declared_packed_fp4_values_and_uint8_group32_scales_no_fp8_weight_copy",
@@ -1315,7 +1328,7 @@ def flash_fp4_decode_capacity(
         "parameters_and_kv_alone_exceed_capacity": parameters + rank_kv > hbm_capacity_bytes,
         "logical_arena_charged_as_resident": False, "native_cache_layout_equivalent": False,
         "normal_capacity_accepted": False, "native_provider_bound": False,
-        "status": "capacity_rejected" if known_bytes > hbm_capacity_bytes else
+        "status": "capacity_rejected" if known_bytes > hbm_capacity_bytes or any(chip["known_routed_weight_residency_bytes"] > chip["hbm_capacity_bytes"] for chip in chips) else
             "known_inventory_fits_workspace_and_reserve_unbound"}
 
 
@@ -1520,6 +1533,49 @@ def glm_block_fp8_postload_parameter_bytes(
         pipeline_layer_partition=pipeline_layer_partition, include_mtp=include_mtp)
 
 
+def glm_block_fp8_moe_workspace_bytes(
+    model: ModelConfig,
+    parallelism: ParallelConfig,
+    *,
+    hardware_id: str,
+    tokens: int,
+) -> dict[str, int]:
+    """One cross-layer workspace request for the source-selected MoE branch.
+
+    TritonOrDeepGemmExperts.workspace_shapes uses unpadded M*topk rows below
+    the SM90 128-row DeepGEMM boundary and DeepGEMM's expert-padded rows at or
+    above it. Both branches share workspace13 with the initial output view,
+    allocate workspace2 simultaneously, and round each view to 256 bytes.
+    The allocation is reused across layers rather than summed per layer.
+    Standalone apply output, dispatch and library scratch remain separate.
+    """
+    if type(tokens) is not int or tokens <= 0:
+        raise ValueError("GLM MoE workspace tokens must be a positive integer")
+    if tokens < 128:
+        glm_block_fp8_postload_parameter_bytes(
+            model, parallelism, hardware_id=hardware_id,
+            linear_backend="deep_gemm", routed_backend="deep_gemm",
+            include_mla_absorption=False)
+        if parallelism.enable_expert_parallel:
+            raise NotImplementedError("GLM Triton workspace requires EP-off")
+        intermediate = _require_divisible(
+            model.moe_intermediate_size, parallelism.tensor_parallel_size,
+            "routed intermediate")
+        padded = tokens * model.num_experts_per_tok
+        k = model.hidden_size
+    else:
+        padded, intermediate, k = _glm_block_fp8_deepgemm_call_geometry(
+            model, parallelism, hardware_id=hardware_id, tokens=tokens)
+    n = 2 * intermediate
+    workspace13_elements = padded * max(intermediate, k)
+    workspace2_elements = padded * max(n, k)
+    output_elements = tokens * k
+    common_bytes = 2 * max(workspace13_elements, output_elements)
+    second_bytes = 2 * workspace2_elements
+    total = -(-common_bytes // 256) * 256 + -(-second_bytes // 256) * 256
+    return {"worker.shared_moe_workspace": total}
+
+
 def glm_block_fp8_deepgemm_workspace_bytes(
     model: ModelConfig,
     parallelism: ParallelConfig,
@@ -1527,35 +1583,14 @@ def glm_block_fp8_deepgemm_workspace_bytes(
     hardware_id: str,
     tokens: int,
 ) -> dict[str, int]:
-    """One declared GLM-5.3 DeepGEMM MoE workspace request, not total peak.
-
-    CUDA/SM90, EP-off, one unchunked call, BF16 activations, no CPU expert
-    counts, no alignment override, one workspace lane/ubatch. The pinned
-    SM90 alignment is 128. TritonOrDeepGemmExperts.workspace_shapes selects
-    DeepGemmExperts for these aligned shapes even when apply later chooses
-    Triton. The source bounds routed rows by M*topk plus padding for at most
-    min(M*topk, local_experts) active experts, then rounds to 128.
-
-    FusedMoEKernel._allocate_buffers initially views output in workspace13; its
-    two simultaneous requests share one WorkspaceManager allocation, each
-    view rounded to 256 bytes. Layers reuse this owner, so do not sum the
-    same request over layers. Other requests may grow that allocation;
-    apply allocates a separate output and replaces the initial output view;
-    that output, quantization, dispatch and library scratch are excluded here.
-    No runtime/backend selection or normal-capacity assertion is implied.
-    """
-    padded, intermediate, k = _glm_block_fp8_deepgemm_call_geometry(
+    """One declared aligned DeepGEMM workspace request, not total peak."""
+    if type(tokens) is not int or tokens <= 0:
+        raise ValueError("GLM DeepGEMM workspace tokens must be a positive integer")
+    if tokens < 128:
+        raise NotImplementedError(
+            "GLM DeepGEMM workspace requires the aligned M>=128 source branch")
+    return glm_block_fp8_moe_workspace_bytes(
         model, parallelism, hardware_id=hardware_id, tokens=tokens)
-    n = 2 * intermediate
-    workspace13_elements = padded * max(intermediate, k)
-    workspace2_elements = padded * max(n, k)
-    output_elements = tokens * k
-    # The initial output view shares the first request. apply's standalone
-    # output is outside this shared allocation and inventoried separately.
-    common_bytes = 2 * max(workspace13_elements, output_elements)
-    second_bytes = 2 * workspace2_elements
-    total = -(-common_bytes // 256) * 256 + -(-second_bytes // 256) * 256
-    return {"worker.shared_moe_workspace": total}
 
 
 def _glm_block_fp8_deepgemm_call_geometry(
@@ -1679,6 +1714,11 @@ def glm_block_fp8_constructor_buffer_bytes(
     owners = [("model", tuple(model.indexer_types[layer] for layer in local["layers"]))]
     if include_mtp and local["pipeline_stage"] == parallelism.pipeline_parallel_size - 1:
         owners.append(("draft", ("full",)))
+        # The constructor retains one top-k backing per index group owner.
+        # With index_share_for_mtp_iteration the appended MTP group's active
+        # top-k aliases the retained backing; the kv_capacity merge subtracts
+        # the portion already expressed by the startup profile's persistent
+        # profile.mtp.topk tensor. This inventory keeps the complete entry.
         entries["draft.retained_constructor_topk_indices"] = max_batched_tokens * model.index_topk * 4
     for owner, kinds in owners:
         current_group = -1
@@ -2081,6 +2121,7 @@ def model_rank_residencies(
     include_mtp: bool = False,
     model_execution_version: str | None = None,
     v4_weight_storage_profile: str | None = None,
+    glm_weight_storage_profile: str | None = None,
     pipeline_layer_partition: tuple[int, ...] | None = None,
 ) -> tuple[ModelRankResidency, ...]:
     """Return source-defined text-model weight bytes for every pool rank.
@@ -2116,8 +2157,14 @@ def model_rank_residencies(
         raise TypeError("model residency include_mtp must be boolean")
     if v4_weight_storage_profile is not None:
         if (v4_weight_storage_profile != "sm90_deepgemm_marlin" or model.model_type != "deepseek_v4"
-                or model_execution_version != "vllm_0_30_0" or worker_role != "colocated" or include_mtp):
-            raise NotImplementedError("V4 weight storage profile requires explicit0.30 colocated target-off SM90 DeepGEMM/Marlin")
+                or model_execution_version != "vllm_0_30_0" or worker_role != "colocated"):
+            raise NotImplementedError("V4 weight storage profile requires explicit 0.30 colocated SM90 DeepGEMM/Marlin")
+        if include_mtp:
+            raise NotImplementedError(
+                "V4 MTP placement inventory is not implemented: draft layer "
+                "parameters, shared-vocabulary aliases, and draft KV/progress "
+                "footprint are unaccounted; run with include_mtp=False until "
+                "the placement contract lands")
         ranges = (pipeline_layer_ranges(model.num_hidden_layers, parallelism.pipeline_parallel_size, pipeline_layer_partition)
             if pipeline_layer_partition is not None else pipeline_layer_ranges_for_model(model, parallelism.pipeline_parallel_size))
         partition = tuple(end - first for first, end in ranges)
@@ -2164,12 +2211,60 @@ def model_rank_residencies(
             expert_parallel_rank=(replica * parallelism.tensor_parallel_size + residency.tensor_parallel_rank
                 if parallelism.enable_expert_parallel else 0))
             for replica in range(parallelism.data_parallel_size) for residency in residencies)
-    if (model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
-            and model.quantized_weight_targets):
-        raise NotImplementedError(
-            "official GLM block-FP8 normal residency requires a bound backend, "
-            "complete persistent buffers, kernel state, workspaces and reserves; "
-            "scoped parameter payloads are insufficient")
+    glm_fp8 = (model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
+        and bool(model.quantized_weight_targets))
+    if glm_weight_storage_profile is not None and not glm_fp8:
+        raise ValueError("GLM weight storage profile requires official GLM block FP8")
+    if glm_fp8:
+        if (glm_weight_storage_profile != "sm90_deepgemm"
+                or model_execution_version != "vllm_0_30_0"
+                or (include_mtp and not model.index_share_for_mtp_iteration)
+                or (include_mtp and worker_role != "decode")
+                or worker_role not in ("colocated", "prefill", "decode")
+                or parallelism.tensor_parallel_size != 8
+                or parallelism.pipeline_parallel_size != 1
+                or parallelism.data_parallel_size != 1
+                or parallelism.context_parallel_size != 1
+                or parallelism.sequence_parallel_size != 1
+                or parallelism.enable_expert_parallel
+                or pipeline_layer_partition not in (None, (model.num_hidden_layers,))):
+            raise NotImplementedError(
+                "official GLM block-FP8 normal residency requires the explicit "
+                "H200 SM90 DeepGEMM TP8/PP1/DP1/EP-off target-only source "
+                "profile; its decode-stage MTP inventory additionally requires "
+                "the checkpoint's shared-index MTP iteration and a whole-model "
+                "decode role")
+        # The user-corrected scenario keeps MTP on the decode stage only:
+        # the prefill pool loads the ordinary target and never carries the
+        # appended MTP weights. vLLM0.30 glm5next/nvidia/mtp.py shows the
+        # draft embedding and its shared_head head alias the target storage
+        # (llm_base_proposer replaces the head at load; PP1 reuses the
+        # target embedding), so the per-rank delta is the single appended
+        # full-indexer MoE decoder layer plus eh_proj and three replicated
+        # norms, priced by the existing loader payload with those aliases.
+        residencies = []
+        for rank in range(parallelism.worker_count):
+            payload = glm_block_fp8_postload_parameter_bytes(
+                model, parallelism, hardware_id="nvidia_h200",
+                linear_backend="deep_gemm", routed_backend="deep_gemm",
+                include_mla_absorption=True, logical_rank=rank,
+                pipeline_layer_partition=pipeline_layer_partition,
+                include_mtp=include_mtp)
+            embedding = payload["model.embed_tokens.weight"]
+            head = payload["lm_head.weight"]
+            norm = payload["model.norm.weight"]
+            decoder = sum(payload.values()) - embedding - head - norm
+            mtp_bytes = (decoder
+                - sum(size for name, size in payload.items()
+                    if name.startswith("model.layers.")
+                    and not name.startswith(f"model.layers.{model.num_hidden_layers}."))
+                if include_mtp else 0)
+            if include_mtp and mtp_bytes <= 0:
+                raise RuntimeError("GLM FP8 decode MTP residency lost its appended layer payload")
+            residencies.append(ModelRankResidency(
+                rank, rank, 0, 0, 0, model.num_hidden_layers,
+                embedding, decoder - mtp_bytes, mtp_bytes, norm, head))
+        return tuple(residencies)
     legacy_unquantized_storage = (model_execution_version == "vllm_0_11_0"
         and model.model_type in ("qwen3", "qwen3_moe", "llama")
         and model.weight_dtype == model.compute_dtype and model.weight_dtype in ("bf16", "fp16"))

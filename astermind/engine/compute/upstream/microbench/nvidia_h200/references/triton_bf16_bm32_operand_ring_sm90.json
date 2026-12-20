@@ -95,6 +95,144 @@
         "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK64_E8_TOPK2_H6144_INT16384/operand_ring_summary.json",
         "static_summary_sha256": "f108264ef09d8e536b799eaaa786a60432ea005a0c3274246d197b5060144ea6"
       }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 64,
+          "k": 128
+        },
+        "group_size_m": 1,
+        "threads_per_cta": 128,
+        "registers_per_thread": 72,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 98304
+      },
+      "operand_ring_slots": 4,
+      "physical_derivation": "Compiled uniform index resets above3. Paired A/B ring address strides are8192/16384 bytes; their complete shared allocation conserves4panels. Main loop advances K by128; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK2_E8_TOPK2_H4096_INT14336/input.json",
+        "input_manifest_sha256": "56f0cf634b6ae011d910b4c069e93627ff9bf3bb8ef543bd10fa8efdea4a4358",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK2_E8_TOPK2_H4096_INT14336/ring_static_summary.json",
+        "static_summary_sha256": "00e01d90e7b33cf1c6f8aa0d2ae273cba0bf4bf8e8b595121311efd405171627"
+      }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 64,
+          "k": 128
+        },
+        "group_size_m": 1,
+        "threads_per_cta": 128,
+        "registers_per_thread": 80,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 98304
+      },
+      "operand_ring_slots": 4,
+      "physical_derivation": "Compiled uniform index resets above3. Paired A/B ring address strides are8192/16384 bytes; their complete shared allocation conserves4panels. Main loop advances K by128; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK2_E8_TOPK2_H4096_INT14336/input.json",
+        "input_manifest_sha256": "56f0cf634b6ae011d910b4c069e93627ff9bf3bb8ef543bd10fa8efdea4a4358",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK2_E8_TOPK2_H4096_INT14336/ring_static_summary.json",
+        "static_summary_sha256": "00e01d90e7b33cf1c6f8aa0d2ae273cba0bf4bf8e8b595121311efd405171627"
+      }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 128,
+          "k": 64
+        },
+        "group_size_m": 1,
+        "threads_per_cta": 128,
+        "registers_per_thread": 99,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 40960
+      },
+      "operand_ring_slots": 2,
+      "physical_derivation": "Compiled uniform index resets above1. Paired A/B ring address strides are4096/16384 bytes; their complete shared allocation conserves2panels. Main loop advances K by64; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK1024_E512_TOPK10_H2048_INT512/input.json",
+        "input_manifest_sha256": "d5cc8227c47158a5b63b4ce888913ff584c5cb66e0563dcfd8d5f963f45b924e",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK1024_E512_TOPK10_H2048_INT512/ring_static_summary.json",
+        "static_summary_sha256": "4006df3e3c098387992165013b5f2c683f3f8189777291eb32fc99752210c2d0"
+      }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 128,
+          "k": 64
+        },
+        "group_size_m": 1,
+        "threads_per_cta": 128,
+        "registers_per_thread": 102,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 40960
+      },
+      "operand_ring_slots": 2,
+      "physical_derivation": "Compiled uniform index resets above1. Paired A/B ring address strides are4096/16384 bytes; their complete shared allocation conserves2panels. Main loop advances K by64; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK1024_E512_TOPK10_H2048_INT512/input.json",
+        "input_manifest_sha256": "d5cc8227c47158a5b63b4ce888913ff584c5cb66e0563dcfd8d5f963f45b924e",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK1024_E512_TOPK10_H2048_INT512/ring_static_summary.json",
+        "static_summary_sha256": "4006df3e3c098387992165013b5f2c683f3f8189777291eb32fc99752210c2d0"
+      }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 128,
+          "k": 128
+        },
+        "group_size_m": 64,
+        "threads_per_cta": 128,
+        "registers_per_thread": 128,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 81920
+      },
+      "operand_ring_slots": 2,
+      "physical_derivation": "Compiled uniform index resets above1. Paired A/B ring address strides are8192/32768 bytes; their complete shared allocation conserves2panels. Main loop advances K by128; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK64_E8_TOPK2_H4096_INT14336/input.json",
+        "input_manifest_sha256": "6f702e333e10779458183982e4543a4bc8017dfa688c7a14cf795e209ee54a4d",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK64_E8_TOPK2_H4096_INT14336/ring_static_summary.json",
+        "static_summary_sha256": "cb31ac62aac9ffa3623e2cd39d43fc14ce9e881b85bb8dee1f134da39fd60929"
+      }
+    },
+    {
+      "signature": {
+        "dtype": "bf16",
+        "tile_shape": {
+          "m": 32,
+          "n": 128,
+          "k": 128
+        },
+        "group_size_m": 64,
+        "threads_per_cta": 128,
+        "registers_per_thread": 135,
+        "static_shared_bytes": 0,
+        "dynamic_shared_bytes": 81920
+      },
+      "operand_ring_slots": 2,
+      "physical_derivation": "Compiled uniform index resets above1. Paired A/B ring address strides are8192/32768 bytes; their complete shared allocation conserves2panels. Main loop advances K by128; existing recurrent schedule/rates unchanged.",
+      "evidence": {
+        "input_manifest_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK64_E8_TOPK2_H4096_INT14336/input.json",
+        "input_manifest_sha256": "6f702e333e10779458183982e4543a4bc8017dfa688c7a14cf795e209ee54a4d",
+        "static_summary_path": "profiler_output/kernel_dataset/nvidia_h200/moe_barrier_source_20261107/FUSEDMOE_TOK64_E8_TOPK2_H4096_INT14336/ring_static_summary.json",
+        "static_summary_sha256": "cb31ac62aac9ffa3623e2cd39d43fc14ce9e881b85bb8dee1f134da39fd60929"
+      }
     }
   ]
 }

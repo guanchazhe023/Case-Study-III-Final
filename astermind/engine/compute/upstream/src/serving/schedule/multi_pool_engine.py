@@ -21,6 +21,7 @@ from .schedule_trace import (
     ScheduleTraceEntry,
     TransferTraceEntry,
     normalize_transfer_reserved_resource_ids,
+    normalize_transfer_bandwidth_segments,
 )
 from src.serving.host_timing import validate_serving_timing_mode
 
@@ -42,6 +43,7 @@ class HandoffTransfer:
     transfer_byte_count: int
     transfer_submission_s: float = 0.0
     reserved_interval: Tuple[float, float] | None = None
+    bandwidth_segments: Tuple[Tuple[float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.transfer_id, str) or not self.transfer_id:
@@ -87,6 +89,15 @@ class HandoffTransfer:
             raise TypeError("handoff transfer byte count must be an integer")
         if self.transfer_byte_count <= 0:
             raise ValueError("handoff transfer byte count must be positive")
+        if not isinstance(self.bandwidth_segments, (list, tuple)):
+            raise TypeError("handoff bandwidth segments require an explicit array")
+        if self.bandwidth_segments and self.reserved_interval is None:
+            raise ValueError("handoff bandwidth segments require their reserved interval")
+        if self.reserved_interval is not None:
+            object.__setattr__(self, "bandwidth_segments", normalize_transfer_bandwidth_segments(
+                self.bandwidth_segments, *self.reserved_interval, self.transfer_byte_count))
+        else:
+            object.__setattr__(self, "bandwidth_segments", ())
 
 
 @dataclass(frozen=True)
@@ -115,6 +126,33 @@ class HandoffDispatch:
         if len(transfer_ids) != len(set(transfer_ids)):
             raise ValueError("handoff physical transfer IDs must be unique")
         object.__setattr__(self, "transfers", transfers)
+
+
+def reserve_pd_handoff_destination(router, backends, candidates, request, source, now):
+    """Commit only the least-loaded destination that really has native KV.
+
+    Failed try-reservations are atomic/no-op in the native adapter. A fully
+    backpressured head remains pending at P; no route or transfer is issued.
+    The caller records the complete pre-admission snapshot and rejected IDs.
+    """
+    loads = router.queued_tokens
+    if (not candidates or len(candidates) != len(set(candidates))
+            or not set(candidates) <= set(loads) or not set(candidates) <= set(backends)):
+        raise ValueError("PD capacity admission requires known distinct destinations")
+    if (isinstance(now, bool) or not isinstance(now, Real) or not math.isfinite(now) or now < 0
+            or source not in backends):
+        raise ValueError("PD capacity admission requires a valid source and event time")
+    snapshot = tuple((name, loads[name]) for name in sorted(candidates))
+    rejected = []
+    for name in sorted(candidates, key=lambda name: (loads[name], name)):
+        blocks = backends[name].try_reserve_pd_destination(request)
+        if blocks is None:
+            rejected.append(name)
+            continue
+        decision = router.route(request.request_id, "prefill_to_decode", (name,),
+            1, now, source_engine_id=source)
+        return decision, blocks, snapshot, tuple(rejected)
+    return None
 
 
 class LeastQueuedTokensRouter:
@@ -289,13 +327,26 @@ def run_multi_pool_schedule(
     timing_mode: str = "device_only",
     closed_loop: ClosedLoopClients | None = None,
     on_transfer_complete: Callable[[str, str, float], None] | None = None,
+    has_pending_handoffs: Callable[[], bool] | None = None,
+    observation_end_time_s: float | None = None,
+    on_queue_observation: Callable[[float], None] | None = None,
 ) -> ScheduleTrace:
     if not backends:
         raise ValueError("multi-pool schedule requires at least one backend")
+    if on_queue_observation is not None and not callable(on_queue_observation):
+        raise TypeError("queue observation callback must be callable")
+    if observation_end_time_s is not None and (isinstance(observation_end_time_s, bool)
+            or not isinstance(observation_end_time_s, Real)
+            or not math.isfinite(observation_end_time_s) or observation_end_time_s <= 0):
+        raise ValueError("observation end must be finite and positive")
+    if observation_end_time_s is not None and timing_mode != "device_only":
+        raise NotImplementedError("finite observations currently support device-only timing")
     if on_step_complete is not None and not callable(on_step_complete):
         raise TypeError("multi-pool step-complete callback must be callable")
     if tail_drain is not None and not callable(tail_drain):
         raise TypeError("multi-pool tail drain must be callable")
+    if has_pending_handoffs is not None and not callable(has_pending_handoffs):
+        raise TypeError("multi-pool pending-handoff query must be callable")
     if closed_loop is not None and not isinstance(
             closed_loop, ClosedLoopClients):
         raise TypeError("multi-pool closed_loop must be a ClosedLoopClients")
@@ -318,7 +369,25 @@ def run_multi_pool_schedule(
     route_decisions = []
     transfers = []
     transfer_ready_at: dict[str, float] = {}
+    completed_prefills: dict[tuple[str, str], float] = {}
     sequence = len(events)
+    last_observed_time_s = None
+
+    def observe_queues(now):
+        nonlocal last_observed_time_s
+        if on_queue_observation is not None:
+            on_queue_observation(now)
+            last_observed_time_s = now
+
+    def handoff_waiting() -> bool:
+        # Capacity waits live in the caller, outside the event heap. D must
+        # progress through normal completions so it can wake a waiting P copy.
+        if has_pending_handoffs is None:
+            return False
+        waiting = has_pending_handoffs()
+        if not isinstance(waiting, bool):
+            raise TypeError("multi-pool pending-handoff query must return bool")
+        return waiting
 
     def inject_closed_loop_successors(
             pool_name: str, step: BackendStep, completion_time_s: float) -> int:
@@ -360,11 +429,12 @@ def run_multi_pool_schedule(
             event[3] in ("arrival", "transfer_completion", "route_dispatch")
             for event in events
         )
-        if (tail_drain is not None
+        if (tail_drain is not None and observation_end_time_s is None and on_queue_observation is None
                 and timing_mode == "device_only"
                 and len(active) == 1
                 and not any(in_flight_by_pool.values())
-                and not has_external_event):
+                and not has_external_event
+                and not handoff_waiting()):
             drained = tail_drain(
                 active[0],
                 backends[active[0]],
@@ -426,6 +496,9 @@ def run_multi_pool_schedule(
         if not events:
             raise RuntimeError("multi-pool scheduler has work but no causal event")
         now = events[0][0]
+        if observation_end_time_s is not None and now > observation_end_time_s:
+            observe_queues(observation_end_time_s)
+            break
         while events and events[0][0] <= now:
             _, _, _, event_kind, payload = heapq.heappop(events)
             if event_kind == "arrival":
@@ -512,6 +585,9 @@ def run_multi_pool_schedule(
                 sequence += 1
                 if on_step_complete is not None:
                     on_step_complete(step, completion_time)
+                if backend_phase(backends[pool_name].config.role) == "prefill":
+                    for request_id in step.finished_request_ids:
+                        completed_prefills[(pool_name, request_id)] = completion_time
                 if on_completion is not None:
                     for handoff in on_completion(
                             pool_name, step, completion_time):
@@ -519,12 +595,19 @@ def run_multi_pool_schedule(
                             raise TypeError(
                                 "on_completion must yield HandoffDispatch objects")
                         decision = handoff.decision
-                        if decision.source_engine_id != pool_name:
+                        source = decision.source_engine_id
+                        source_key = (source, handoff.request.request_id)
+                        # Destination KV may become available at a later D
+                        # completion. Such a handoff still needs a real earlier
+                        # P completion, and each source can dispatch only once.
+                        if (source_key not in completed_prefills
+                                or completed_prefills[source_key] > completion_time):
                             raise ValueError(
-                                "handoff source engine disagrees with completion")
+                                "handoff source engine disagrees with completion or has no completed prefill")
                         if decision.decision_time_s != completion_time:
                             raise ValueError(
                                 "handoff route decision time must equal completion")
+                        del completed_prefills[source_key]
                         destination = decision.selected_engine_id
                         if destination not in backends:
                             raise ValueError(
@@ -602,7 +685,7 @@ def run_multi_pool_schedule(
                                 transfer_id=physical.transfer_id,
                                 request_ids=(handoff.request.request_id,),
                                 payload="kv",
-                                source_pool_id=pool_name,
+                                source_pool_id=source,
                                 destination_pool_id=destination,
                                 resource_id=physical.transfer_resource_id,
                                 link=physical.transfer_link,
@@ -610,6 +693,7 @@ def run_multi_pool_schedule(
                                 byte_count=physical.transfer_byte_count,
                                 start_time_s=transfer_start,
                                 end_time_s=transfer_end,
+                                bandwidth_segments=physical.bandwidth_segments,
                             ))
                             transfer_end_times.append(transfer_end)
                         transfer_end = max(transfer_end_times)
@@ -621,7 +705,7 @@ def run_multi_pool_schedule(
                             _TRANSFER_COMPLETION_PRIORITY,
                             sequence,
                             "transfer_completion",
-                            (destination, admitted_request, pool_name),
+                            (destination, admitted_request, source),
                         ))
                         sequence += 1
                 inject_closed_loop_successors(pool_name, step, completion_time)
@@ -648,6 +732,7 @@ def run_multi_pool_schedule(
                         f"{payload!r}")
             else:
                 raise ValueError(f"unknown scheduler event: {event_kind!r}")
+        observe_queues(now)
         # A completed depth-one step leaves a bookkeeping CPU-ready event in
         # the heap.  When all real external events and in-flight work are
         # gone, discard that inert marker and let the top-of-loop tail path
@@ -660,11 +745,14 @@ def run_multi_pool_schedule(
             event[3] in ("arrival", "transfer_completion", "route_dispatch")
             for event in events
         )
-        if (tail_drain is not None
+        if observation_end_time_s is not None and now >= observation_end_time_s:
+            break
+        if (tail_drain is not None and observation_end_time_s is None and on_queue_observation is None
                 and timing_mode == "device_only"
                 and len(tail_active) == 1
                 and not any(in_flight_by_pool.values())
                 and not tail_has_external_event
+                and not handoff_waiting()
                 and backends[tail_active[0]].config.role == "decode"):
             events = [event for event in events if event[3] != "cpu_ready"]
             heapq.heapify(events)
@@ -728,6 +816,9 @@ def run_multi_pool_schedule(
                 and (any(backend.has_work() for backend in backends.values())
                      or any(in_flight_by_pool.values()))):
             raise RuntimeError("multi-pool scheduler deadlocked")
+    if (observation_end_time_s is not None
+            and (last_observed_time_s is None or last_observed_time_s < observation_end_time_s)):
+        observe_queues(observation_end_time_s)
     return ScheduleTrace(
         sorted(
             entries,
@@ -744,4 +835,9 @@ def run_multi_pool_schedule(
                 transfer.transfer_id,
             ),
         ),
+        observation_end_time_s=observation_end_time_s,
+        pending_entries=tuple(ScheduleTraceEntry(
+            pending["step"], pending["start_time_s"], pending["execution_end_s"])
+            for pool in sorted(in_flight_by_pool)
+            for pending in in_flight_by_pool[pool]),
     )

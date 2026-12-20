@@ -7,14 +7,14 @@
   "source_baseline_commit": "8e7ae7db16ecc531a87f394a6a229514f2a3f919",
   "source": "microbench/nvidia_h200/runtime/launch/grouped_gemm_empty_tail.cu",
   "source_sha256": "5c0246668548b34692e50a174e85b6369dec5285a8c4393d488de04af5095520",
-  "production_source": "/mnt/public/yangxinhao/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
+  "production_source": "/capture-public/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
   "production_source_sha256": "57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207",
   "admission_order_reference": null,
   "admission_order_reference_sha256": null,
   "captures": [
     {
       "path": "profiler_output/microbench/nvidia_h200/wp2_empty_tail_r1/capture0.raw.csv",
-      "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/capture0.raw.csv",
+      "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/capture0.raw.csv",
       "capture": 0,
       "device_index": 1,
       "device_name": "NVIDIA H200",
@@ -36,7 +36,7 @@
     },
     {
       "path": "profiler_output/microbench/nvidia_h200/wp2_empty_tail_r1/capture1.raw.csv",
-      "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/capture1.raw.csv",
+      "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/capture1.raw.csv",
       "capture": 1,
       "device_index": 1,
       "device_name": "NVIDIA H200",
@@ -114,23 +114,23 @@
     "runner": "microbench/nvidia_h200/runtime/launch/grouped_gemm_empty_tail_runner.py",
     "runner_sha256": "6ea818e2ab0a2ac43126f4eca9d1d6e4786e33452c6b16e880515f3bc8e39608",
     "compile_command": [
-      "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc",
+      "/capture-public/tools/cuda-12.9/bin/nvcc",
       "-O3",
       "-std=c++17",
       "-arch=sm_90",
-      "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/src/microbench/nvidia_h200/runtime/launch/grouped_gemm_empty_tail.cu",
+      "/capture-public/h200_microbench/wp2_moe_cuda/src/microbench/nvidia_h200/runtime/launch/grouped_gemm_empty_tail.cu",
       "-o",
-      "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/grouped_gemm_empty_tail"
+      "/capture-public/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/grouped_gemm_empty_tail"
     ],
     "command": [
-      "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/grouped_gemm_empty_tail",
+      "/capture-public/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1/grouped_gemm_empty_tail",
       "0",
       "9",
       "wp2_moe_cuda",
       "8e7ae7db16ecc531a87f394a6a229514f2a3f919"
     ],
     "raw_dir": "profiler_output/microbench/nvidia_h200/wp2_empty_tail_r1",
-    "remote_raw_dir": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1",
+    "remote_raw_dir": "/capture-public/h200_microbench/wp2_moe_cuda/runs/empty_tail_r1",
     "clock_gate": "nvidia-smi clocks.sm/utilization.gpu every 50 ms; capture rejected when any busy sample < 1980 MHz",
     "captures": [
       {

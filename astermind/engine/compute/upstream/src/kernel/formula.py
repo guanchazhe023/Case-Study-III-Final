@@ -32,6 +32,7 @@ from src.kernel.model_contract import (
     GpuGroupedGemmPipelineEnvelopeDemand,
     MetaxGroupedOperandPipelineDemand,
     MEMORY_DEPENDENCY_TASK_INCREMENT_SERVICE,
+    GLOBAL_STORE_COMPLETION_SERVICE,
     PipelineDiagnostics,
     PipelinePlan,
     PipelineResource,
@@ -259,6 +260,29 @@ class PerformanceFormula:
         if capacity <= 0:
             raise ValueError("compatibility memory capacity must be positive")
         return demand / capacity
+
+    @staticmethod
+    def _burst_memory_stage_service(memory, work_fraction, worker_count):
+        """Return (all-return completion, byte-port occupancy) of one burst.
+
+        A cache hit may return first while a miss is still outstanding. The
+        consumer joins the node endpoints, rather than treating that first
+        packet's average latency as the endpoint of the entire burst. Node
+        traffic uses the caller's declared per-stage path fractions. A node
+        fraction below one transaction retains a fluid expected-cardinality
+        approximation; it is not an observed per-panel cache hit or miss.
+        """
+        prefix = completion = occupancy = 0.0
+        for node in memory.nodes:
+            if node.transactions is None:
+                raise ValueError("burst completion requires node transaction geometry")
+            transactions = node.transactions * work_fraction
+            rate = node.service_capacity_per_s / worker_count
+            occupancy = max(occupancy, transactions / rate)
+            prefix += min(1.0, transactions) * node.unloaded_latency_s
+            completion = max(completion,
+                prefix + max(transactions - 1.0, 0.0) / rate)
+        return max(completion, occupancy), occupancy
 
     @staticmethod
     def _local_memory_source_completion_time(
@@ -1267,6 +1291,7 @@ class PerformanceFormula:
                         duration = service_time[stage.service] * service_fraction
                     if stage.aiv_ingress_group_size is not None:
                         duration /= stage.aiv_ingress_group_size
+                    service_occupancy = duration
                     if (stage.include_first_request_latency
                             and stage.service
                             not in overridden_memory_services):
@@ -1307,7 +1332,24 @@ class PerformanceFormula:
                             memory.first_request_latency_s
                             + max(stage_transactions - 1.0, 0.0)
                             / worker_rate)
-                    occupancy = duration
+                    if stage.pipelined_memory_completion:
+                        # Latency delays this operand's consumers, but does
+                        # not reserve the copy service for the whole round
+                        # trip. Keep its existing aggregate service share and
+                        # let the retained buffers carry completion/reuse.
+                        duration = max(duration, service_occupancy)
+                        occupancy = service_occupancy
+                    elif (stage.include_first_request_latency
+                            and stage.burst_drains_at_path_capacity
+                            and stage.service not in overridden_memory_services):
+                        # A burst's return remains a dependency of its
+                        # consumer; it does not occupy the byte port while
+                        # another buffered burst is ready to issue. Charge
+                        # every transaction to capacity, including the first.
+                        duration, occupancy = self._burst_memory_stage_service(
+                            memory, stage.work_fraction, work_plan.worker_count)
+                    else:
+                        occupancy = duration
                 if stage.memory_exact_request_demands:
                     if stage.service in overridden_memory_services:
                         raise ValueError(
@@ -7950,6 +7992,9 @@ class PerformanceFormula:
             },
             **dependency_memory_service_time,
         }
+        if inp.global_store_completion_ns is not None:
+            dependency_service_time[GLOBAL_STORE_COMPLETION_SERVICE] = (
+                inp.global_store_completion_ns * 1e-9)
         for local_role in ("l1_cache", "smem"):
             if inp.demand_per_resource[local_role] > 0:
                 local_resource = self.hw.resource_by_role(local_role)

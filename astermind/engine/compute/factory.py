@@ -9,10 +9,10 @@ from astermind.common.hardware_capabilities import PORTABLE_BATCH_HARDWARE
 from src.serving.backend.vllm import VLLMBackend, VLLMSchedulerConfig
 
 
-from .fast_mode.admission import (
+from .offline.admission import (
     supports_portable_batch_k3, supports_portable_batch_kimi, supports_portable_fp8_reference,
 )
-from .fast_mode.hardware import KV_HBM_UTILIZATION_PERCENT, KV_RUNTIME_RESERVE_BYTES, fast_hbm_capacity_bytes
+from .offline.hardware import KV_HBM_UTILIZATION_PERCENT, KV_RUNTIME_RESERVE_BYTES, fast_hbm_capacity_bytes
 
 
 def standard_vllm030_budgets(model, hardware, parallel, layers, *, percentage=90,
@@ -399,11 +399,11 @@ def vllm030_byte_budget(config, model, hardware):
         if not fast_mode:
             percentage, extra_reserve = projection_percentage, projection_reserve
     if portable_fp8:
-        from .fast_mode.source_memory import FP8_REFERENCE_MEMORY_PROFILE, projected_budgets
+        from .offline.source_memory import FP8_REFERENCE_MEMORY_PROFILE, projected_budgets
         budgets, percentage = projected_budgets(
             config, model, hardware, parallelism, layers, FP8_REFERENCE_MEMORY_PROFILE)
     elif glm_fp8 or k3 or k2 or v3:
-        from .fast_mode.source_memory import K3_PORTABLE_MEMORY_PROFILE, projected_budgets
+        from .offline.source_memory import K3_PORTABLE_MEMORY_PROFILE, projected_budgets
         profile = (K3_PORTABLE_MEMORY_PROFILE if portable_k3
                    else "glm-5.3-fp8-sm90-deepgemm" if glm_fp8 else "kimi-k3-mxfp4-hybrid" if k3
                    else "kimi-k2-int4-text" if k2 else "deepseek-v3-fp8-text")

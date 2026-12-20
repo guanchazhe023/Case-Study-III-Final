@@ -2070,8 +2070,9 @@ class V32PaddedMTPInputs:
         if (not isinstance(self.discarded_rows, tuple) or len(self.discarded_rows) != len(self.request_ids)
                 or any(type(value) is not bool for value in self.discarded_rows)):
             raise ValueError("V32 MTP discard scenario must cover every request with explicit booleans")
-        if any(self.discarded_rows):
-            raise NotImplementedError("initial V32 padded source requires the full non-discarded proposer subset")
+        # A discarded sample still has a physical padded drafter row. Its
+        # supported replay/backup semantics are checked by the source owner
+        # against the current ScheduledRequest, not inferred from this flag.
         if type(self.block_size_tokens) is not int or self.block_size_tokens <= 0:
             raise ValueError("V32 MTP requires its explicit positive cache block size")
         if any(type(value) is not bool or value for value in (
@@ -2277,12 +2278,34 @@ class RuntimeInputs:
     norm_source_batch_invariant: bool | None = None
     # Explicit finite-tile analytical program, not a captured cuBLAS launch.
     bf16_gemm_model: str | None = None
+    # Explicit eager prepared-expert reference; captured aggregate is retained.
+    bf16_expert_model: str | None = None
     # Explicit input approximation for the ordinary TP2 source. Unknown
     # scheduled IDs and retained tails are declared zero, never observed.
     dense_source_input_policy: str | None = None
     dense_source_capture_limits: tuple[int, int] | None = None
+    # Keep the target's declared K when GMR skips the proposer near its cap.
+    glm_target_num_speculative_tokens: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.glm_target_num_speculative_tokens) is not int or self.glm_target_num_speculative_tokens < 0:
+            raise ValueError("GLM target speculative depth must be an explicit nonnegative integer")
+        if self.glm_target_num_speculative_tokens and (
+                self.symbolic_forward_source not in ("vllm_0_30_v32_bf16_sync_explicit_allreduce", "vllm_0_30_v32_fp8_sync_explicit_allreduce")
+                or self.model_execution_version != "vllm_0_30_0" or self.serving_framework != "vllm"
+                or self.graph_execution.enabled
+                or type(self.symbolic_source_max_model_len) is not int or self.symbolic_source_max_model_len <= 0
+                or type(self.symbolic_source_max_batched_tokens) is not int or self.symbolic_source_max_batched_tokens <= 0
+                or self.target_sampling_source not in ("vllm_0_30_rejection_raw_logits_bf16", "vllm_0_30_plain_greedy_bf16")
+                or (isinstance(self.model_source_inputs, V32PaddedMTPInputs)
+                    and len(self.model_source_inputs.draft_input_token_ids) != self.glm_target_num_speculative_tokens)):
+            raise ValueError("GLM target speculative depth requires its explicit eager source and matching frame depth")
+        if self.bf16_expert_model is not None and (
+                self.bf16_expert_model != "triton_reference"
+                or self.serving_framework != "vllm"
+                or self.model_execution_version != "vllm_0_30_0"
+                or self.symbolic_forward_source != "cuda_eager_inplace"):
+            raise ValueError("BF16 expert reference requires explicit vLLM0.30 CUDA analytical source")
         if self.dense_source_input_policy is None:
             if self.dense_source_capture_limits is not None:
                 raise ValueError("dense source capture limits require an explicit input policy")
@@ -2460,6 +2483,12 @@ class RuntimeInputs:
                 raise ValueError("symbolic source prompt lengths require an ordinary GLM/Kimi0.30 MLA source")
         if self.symbolic_source_prompt_lengths_by_request is not None:
             values = self.symbolic_source_prompt_lengths_by_request
+            # A D-only MTP program still carries P's canonical prompt map
+            # until per-step routing selects target-only prefill. D consumes
+            # its typed MTP frame instead and clears this ordinary-source map.
+            pending_glm_mtp_transport = (self.symbolic_forward_source in glm_sources
+                and self.mtp_draft_sampling_source == "vllm_0_30_legacy_full_logits_greedy"
+                and self.model_source_inputs is None and self.embedding_token_ids is None)
             if (self.symbolic_source_prompt_lengths is not None
                     or not isinstance(values, Mapping) or not values
                     or any(not isinstance(key, str) or not key
@@ -2470,8 +2499,8 @@ class RuntimeInputs:
                     *glm_sources, "vllm_0_30_k2_6_int4_sync_explicit_allreduce")
                     or self.model_execution_version != "vllm_0_30_0"
                     or self.serving_framework != "vllm"
-                    or self.mtp_draft_sampling_source is not None
-                    or self.model_source_inputs is not None):
+                    or ((self.mtp_draft_sampling_source is not None or self.model_source_inputs is not None)
+                        and not pending_glm_mtp_transport)):
                 raise ValueError("source prompt lengths by request require an ordinary GLM/Kimi0.30 MLA source")
         source_version = ("sglang_0_5_19" if sglang_source else "vllm_0_27_1" if dsv3_source
             else "vllm_0_18_0" if pending_dense018 or (self.symbolic_forward_source == "vllm_ascend_eager"
@@ -2503,8 +2532,11 @@ class RuntimeInputs:
         glm_mtp = (self.symbolic_forward_source in glm_sources
             and self.mtp_draft_sampling_source == "vllm_0_30_legacy_full_logits_greedy")
         if glm_mtp:
-            if (not isinstance(self.model_source_inputs, V32PaddedMTPInputs)
-                    or self.embedding_token_ids is None
+            # Both absent declare per-step BackendStep transport. The actual
+            # forward still requires a typed frame and current target IDs.
+            transported = self.model_source_inputs is None and self.embedding_token_ids is None
+            if ((not transported and (not isinstance(self.model_source_inputs, V32PaddedMTPInputs)
+                    or self.embedding_token_ids is None))
                     or self.target_sampling_source != "vllm_0_30_rejection_raw_logits_bf16"):
                 raise ValueError("V32 MTP requires its paired rejection source, target IDs and typed padded scenario")
         elif isinstance(self.model_source_inputs, V32PaddedMTPInputs) and not dsv3_mtp:
@@ -2520,6 +2552,8 @@ class RuntimeInputs:
             elif self.v3_mtp_batch_invariant is not None:
                 raise ValueError("V3 BATCH_INVARIANT declaration requires the explicit FlashMLA source")
             if isinstance(self.model_source_inputs, V32PaddedMTPInputs):
+                if any(self.model_source_inputs.discarded_rows):
+                    raise NotImplementedError("V3 padded source requires the full non-discarded proposer subset")
                 if self.v3_mtp_draft_input_token_ids is not None:
                     raise ValueError("V3 MTP draft IDs require a single owner: static IDs or current typed frame")
                 draft_ids = self.model_source_inputs.draft_input_token_ids

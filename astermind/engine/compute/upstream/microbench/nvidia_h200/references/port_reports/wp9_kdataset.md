@@ -2,7 +2,7 @@
 
 > **2026-09-26: the WP9 candidates described below were deleted.** They were captured with 3–4 concurrent runner processes per GPU, and a waiting process was observed creating a CUDA context on the same GPU while another window was being measured, so the GPU was not idle during measurement. The data is being recaptured with exactly one process per GPU (vLLM 0.30) in the H200 kcampaign (`microbench/nvidia_h200/kcampaign/`).
 
-Goal 未完成 — checkpoint: four H200 candidates are captured, loaded and documented. G1, G2 and G5 pass. G3 is a declared subset (vector 288/296, flash_attn 330/334, with bounded reasons). G4 differs from the Goal's wording: the Goal describes the A800 device-Event protocol, but the A800 canonical ground truth being mirrored uses the NSYS NVTX protocol, which is what was captured here (evidence below). The main agent has to rule on that difference and on the 12 excluded cases before this can be marked complete.
+Goal incomplete — checkpoint: four H200 candidates are captured, loaded and documented. G1, G2 and G5 pass. G3 is a declared subset (vector 288/296, flash_attn 330/334, with bounded reasons). G4 differs from the Goal's wording: the Goal describes the A800 device-Event protocol, but the A800 canonical ground truth being mirrored uses the NSYS NVTX protocol, which is what was captured here (evidence below). The maintainer has to rule on that difference and on the 12 excluded cases before this can be marked complete.
 
 ## Gate table
 
@@ -11,7 +11,7 @@ Goal 未完成 — checkpoint: four H200 candidates are captured, loaded and doc
 | G1 fused_moe | H200 candidate for the A800 fused_moe case list | 176/176 A800 case IDs, including all 16 E256/H7168 DeepSeek-R1 BF16 shapes (TOK 1..32768); FP8 w8a8 block: not applicable, the A800 runner has no FP8 path | Pass |
 | G2 gemm | same | 221/221 | Pass |
 | G3 vector + flash_attn | same, or a bounded blocked reason | vector 288/296, flash_attn 330/334; the 12 excluded cases and their reasons are listed below | Declared subset |
-| G4 protocol parity | A800 protocol except hardware/stack coupling; clock logged; non-1980 MHz captures rejected | A800 canonical `nsys_nvtx_kernel_median` protocol reproduced. Every change is listed in the runner headers. Every window gates SM clock >=1980 MHz before the NVTX push and after the NVTX pop; 32 windows rejected; retained windows are all 1980/1980 MHz. A continuous `nvidia-smi -lms 50` log covered every campaign. | Pass under the NSYS reading; main agent to confirm (see Protocol) |
+| G4 protocol parity | A800 protocol except hardware/stack coupling; clock logged; non-1980 MHz captures rejected | A800 canonical `nsys_nvtx_kernel_median` protocol reproduced. Every change is listed in the runner headers. Every window gates SM clock >=1980 MHz before the NVTX push and after the NVTX pop; 32 windows rejected; retained windows are all 1980/1980 MHz. A continuous `nvidia-smi -lms 50` log covered every campaign. | Pass under the NSYS reading; maintainer to confirm (see Protocol) |
 | G5 schema | Loads with `load_kernel_dataset_document` | All 4 load. All 1015 entries parse under `parse_kernel_evaluation_timing` with the A800 kernel-timing contract. `nvidia_h200` has no entry in `evaluation/kernel/dataset.py::_KERNEL_EVALUATION_TIMING_SOURCE` (loader not changed) | Pass (integration note) |
 
 ## Candidates
@@ -46,7 +46,7 @@ The Goal says the A800 runners use "no-profiler device-event capture, steady-sta
 - 5% three-window limit;
 - no explicit eviction.
 
-The H200 candidates follow that protocol so they are comparable case for case, kernel for kernel, with the same schema. This is a worker decision that overrides the Goal's inference. The main agent can overrule it; if so, the Event modes would need an H200 port of the L2-coupled contracts in `nvidia_a800_event_capture.py`, which is not done here.
+The H200 candidates follow that protocol so they are comparable case for case, kernel for kernel, with the same schema. This is a worker decision that overrides the Goal's inference. The maintainer can overrule it; if so, the Event modes would need an H200 port of the L2-coupled contracts in `nvidia_a800_event_capture.py`, which is not done here.
 
 Changes versus A800 (hardware/stack coupling only; each is stated in the runner or module header):
 
@@ -79,7 +79,7 @@ Changes versus A800 (hardware/stack coupling only; each is stated in the runner 
 | flash_attn contiguous prefill | Dao `flash_attn_func` | FA3 varlen over dense K/V, `num_splits=0` | — |
 | flash_attn mla | Ampere Triton `decode_attention_fwd(num_kv_splits=4)` | `FLASH_ATTN_MLA` decode, the first SM90 MLA backend: FA3 `flash_attn_varlen_func(q=q_pe, k=k_pe_cache, v=kv_c_cache, q_v=q_nope, causal=True, num_splits=0, scheduler_metadata)`, block 16 | `platforms/cuda.py:136-141`, `backends/mla/flashattn_mla.py:346-365` |
 
-Caveat, to inform the main agent's choice of evaluation target: a torch.compile H200 deployment may fuse vector ops into Inductor kernels. The candidate measures the vLLM CUDA custom kernels, the same kernel family A800 measured.
+Caveat, to inform the maintainer's choice of evaluation target: a torch.compile H200 deployment may fuse vector ops into Inductor kernels. The candidate measures the vLLM CUDA custom kernels, the same kernel family A800 measured.
 
 ## Stack versions and clock
 
@@ -100,7 +100,7 @@ vector     cases=288 ... ok ... ok ... false
 flash_attn cases=330 ... ok ... ok ... false
 ```
 
-For evaluation to consume the candidates, the main agent needs to add `nvidia_h200: nsys_nvtx_kernel_median` to the evaluation and writer timing-source maps. The loader itself needs no change.
+For evaluation to consume the candidates, the maintainer needs to add `nvidia_h200: nsys_nvtx_kernel_median` to the evaluation and writer timing-source maps. The loader itself needs no change.
 
 ## Reproduce
 
@@ -109,7 +109,7 @@ Local steps:
 1. Build plans: `python scripts/kernel_dataset/nvidia_h200/build_dataset.py plans --family <f> --output profiler_output/kernel_dataset/nvidia_h200/plans/<f>.json`.
 2. Copy the code snapshot and plans to the remote.
 
-Remote steps, from `/mnt/public/yangxinhao/h200_microbench/wp9_kdataset/`:
+Remote steps, from `<public-root>/h200_microbench/wp9_kdataset/`:
 
 1. `launch.sh <family> main --windows 3 --concurrency N`. This wraps `scripts/kernel_dataset/nvidia_h200/nsys_campaign_runner.py` with the vllm024 python, `pydeps` (zstandard, pandas), the shared GPU lock and GPU 1.
 2. Retries: `--case-ids <file> --window-ids 4,5,6` and so on.

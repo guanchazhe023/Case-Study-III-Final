@@ -407,7 +407,7 @@ class KernelPlan:
     def topological_order(self) -> Tuple[KernelCall, ...]:
         return self._topological_calls
 
-    def bind_kernel_specs(self, updates):
+    def bind_kernel_specs(self, updates, source_launches=None):
         """Reuse this immutable DAG while binding current validated specs.
 
         Structural branch selection belongs to the compiled source program.
@@ -419,6 +419,9 @@ class KernelPlan:
         updates = dict(updates)
         if any(type(name) is not str for name in updates):
             raise TypeError("compiled spec binding names must be native strings")
+        if source_launches is not None:
+            if not isinstance(source_launches, Mapping) or not set(source_launches).issubset(updates):
+                raise ValueError("reselected source launches require corresponding current specs")
         if "_binding_positions" not in self.__dict__:
             if any(type(call) is not KernelCall or type(call.call_id) is not str for call in self.calls):
                 raise TypeError("compiled plan binding requires canonical named calls")
@@ -438,7 +441,15 @@ class KernelPlan:
         changed = {}
         for name, spec in updates.items():
             index = positions[name]
-            call = self.calls[index].with_kernel_spec(spec)
+            old = self.calls[index]
+            if source_launches is not None and name in source_launches:
+                # The caller has reselected the actual source stages. Keep
+                # the existing lane/transfer checks while replacing the old
+                # stage descriptors; never retain a stale bound launch.
+                unbound = old if old.source_launches is None else replace(old, source_launches=None)
+                call = replace(unbound.with_kernel_spec(spec), source_launches=source_launches[name])
+            else:
+                call = old.with_kernel_spec(spec)
             if call is not self.calls[index]:
                 changed[index] = call
         if not changed:

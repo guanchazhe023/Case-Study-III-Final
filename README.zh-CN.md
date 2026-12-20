@@ -1,3 +1,5 @@
+当前版本保留 `fast_mode` 配置入口，执行时使用 Detail 的 Midlayer 逐算子预测和依赖图。旧的聚合估时已移除。下列 Fast 实验数据对应历史版本，复现原预测器请使用提交 `05550d1`。参见[当前执行流程与加速计划](doc/detail-acceleration.md)。
+
 **[V1 Fast W41](FAST-W41.md)**
 
 **[V1 Fast w26 · GLM-5.2 百万请求实验与运行说明](benchmark-w26/README.md)** · 107.86 万条请求，主机总耗时 3 小时 22 分 52 秒。复现原实验需另备请求轨迹和离线拓扑。

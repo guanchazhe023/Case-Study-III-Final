@@ -9,7 +9,8 @@ from astermind.engine.simulation import Simulation
 
 def replay():
     data = json.loads(Path("examples/native/two_cells.json").read_text())
-    data.update(compute_mode="fast_mode", horizon_ns=30 * 10**9, communication={"intra_mode":"surrogate"})
+    data.update(compute_mode="fast_mode", output_delivery="on_completion",
+                horizon_ns=30 * 10**9, communication={"intra_mode":"surrogate"})
     data["cells"] = data["cells"][:1]
     data["physical"]["devices"].append(dict(id="gpu2", satellite="satA", kind="gpu"))
     data["physical"]["links"].append(dict(id="local2", source="gpu2", target="switch0", bandwidth_gbps=64))

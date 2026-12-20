@@ -10,7 +10,7 @@
     {
       "path": "profiler_output/microbench/nvidia_h200/wp3_depth3_r1f_t1",
       "device_index": 2,
-      "device_uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+      "device_uuid": "capture-device-077372b98985",
       "candidate_sha256": "1e6703f12862c62751019f5cdd761fa7c17219e41f6bb4ed6dbe1e42233b9757",
       "raw_sha256": "a55f2ca36d94d8568d76e3134b7b25c18841709d2865093a2da3bfda30c1fe48",
       "sass_sha256": "bccc5056a8b2e3b3a8a38a4b290d3377d8bf191dec25d0d5ad6e7686a49fb563",
@@ -20,7 +20,7 @@
     {
       "path": "profiler_output/microbench/nvidia_h200/wp3_depth3_r2f_t1",
       "device_index": 2,
-      "device_uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+      "device_uuid": "capture-device-077372b98985",
       "candidate_sha256": "43a3fb58e843e56b278f9246692c02b31723a634dae8ae01f366c5d3d1fe4b57",
       "raw_sha256": "333e615e2a7b705509f9024bd53423db1d6ed0921bd8d13f68ae09503e45acd0",
       "sass_sha256": "bccc5056a8b2e3b3a8a38a4b290d3377d8bf191dec25d0d5ad6e7686a49fb563",
@@ -107,7 +107,7 @@
   "production_or_evaluation_duration_consumed": false,
   "provenance": {
     "source_sha256": "56c7664387ce624b6f87134c5c5ecd89d8e12fd9ce5aaac1ae19710ef810b59c",
-    "runner_sha256": "0931890a5038317cf1c4b0e27d0f91af71766f16f33d68deac438a39fbd53233",
+    "runner_sha256": "c2512cc81b2eae12edf5fcaf167ae5c50fb00ab194bcadfe949c9ec7642ce228",
     "clock_gate": {
       "rule": "every probe process runs under nvidia-smi -lms 50; a process is accepted only if it shows a busy sample and every busy sample is >= 1980 MHz, otherwise it is rejected and re-run",
       "accepted_captures": 2,
@@ -117,6 +117,6 @@
       "accepted_busy_samples": 8,
       "rejected_busy_sm_clock_min_mhz": []
     },
-    "remote_raw_root": "/mnt/public/yangxinhao/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
+    "remote_raw_root": "/capture-public/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
   }
 }

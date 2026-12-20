@@ -21,6 +21,91 @@ def observed_fused_moe_output_relayout_bytes(kernel, hardware):
         parameters["registers_per_thread"], parameters["static_shared_bytes"])
 
 
+def observed_fused_moe_output_conversion_warp_instructions(kernel, hardware):
+    """Resolve packed output conversion work for the same compiled class."""
+    if hardware.hardware_id != "nvidia_h200":
+        return None
+    source, = fused_moe_output_relayout_sources()
+    parameters = kernel.launch.parameters
+    return source.observed_output_conversion_warp_instructions(
+        kernel.dtype, kernel.launch.tiling, kernel.launch.block_size,
+        parameters["dynamic_shared_memory_bytes"], parameters["registers_per_thread"],
+        parameters["static_shared_bytes"])
+
+
+def source_fused_moe_output_conversion_warp_instructions(kernel, hardware):
+    """Resolve the source-level packed BF16 conversion lower bound."""
+    if hardware.hardware_id != "nvidia_h200" or kernel.launch.algorithm not in (
+            f"triton_grouped_gemm:{kernel.variant}",
+            f"triton_fused_moe_{kernel.variant}",
+            f"vllm_0_11_sm90_unquantized_{kernel.variant}"):
+        return None
+    source, = fused_moe_output_relayout_sources()
+    return source.source_output_conversion_warp_instructions(
+        kernel.dtype, kernel.launch.tiling)
+
+
+def observed_fused_moe_operand_shared_work(kernel, hardware, *, assignment_mode):
+    """Resolve static shared-memory work only for a closed physical class."""
+    if hardware.hardware_id != "nvidia_h200":
+        return None
+    if kernel.launch.algorithm not in (
+            f"triton_grouped_gemm:{kernel.variant}",
+            f"triton_fused_moe_{kernel.variant}"):
+        return None
+    parameters = kernel.launch.parameters
+    required = ("dynamic_shared_memory_bytes", "registers_per_thread",
+        "static_shared_bytes", "group_size_m")
+    if any(name not in parameters for name in required):
+        return None
+    source, = fused_moe_output_relayout_sources()
+    return source.observed_operand_shared_work(kernel.dtype, kernel.variant, assignment_mode,
+        kernel.launch.tiling, parameters["group_size_m"], kernel.launch.block_size,
+        parameters["dynamic_shared_memory_bytes"], parameters["registers_per_thread"],
+        parameters["static_shared_bytes"])
+
+
+def observed_fused_moe_matrix_preparation_issue(kernel, hardware, *, assignment_mode):
+    """Resolve closed post-wait, pre-matrix instruction work per physical K."""
+    if hardware.hardware_id != "nvidia_h200":
+        return None
+    if kernel.launch.algorithm not in (
+            f"triton_grouped_gemm:{kernel.variant}",
+            f"triton_fused_moe_{kernel.variant}"):
+        return None
+    parameters = kernel.launch.parameters
+    required = ("dynamic_shared_memory_bytes", "registers_per_thread",
+        "static_shared_bytes", "group_size_m")
+    if any(name not in parameters for name in required):
+        return None
+    source, = fused_moe_output_relayout_sources()
+    return source.observed_matrix_preparation_issue(kernel.dtype, kernel.variant,
+        assignment_mode, kernel.launch.tiling, parameters["group_size_m"],
+        kernel.launch.block_size, parameters["dynamic_shared_memory_bytes"],
+        parameters["registers_per_thread"], parameters["static_shared_bytes"])
+
+
+def observed_fused_moe_startup_entry_issue(kernel, hardware, *, assignment_mode):
+    """Resolve a source instruction floor only for a closed physical class."""
+    if hardware.hardware_id != "nvidia_h200":
+        return None
+    if kernel.launch.algorithm not in (
+            f"triton_grouped_gemm:{kernel.variant}",
+            f"triton_fused_moe_{kernel.variant}",
+            f"vllm_0_11_sm90_unquantized_{kernel.variant}"):
+        return None
+    parameters = kernel.launch.parameters
+    required = ("dynamic_shared_memory_bytes", "registers_per_thread",
+        "static_shared_bytes", "group_size_m")
+    if any(name not in parameters for name in required):
+        return None
+    source, = fused_moe_output_relayout_sources()
+    return source.observed_startup_entry_issue(kernel.dtype, kernel.variant, assignment_mode,
+        kernel.launch.tiling, parameters["group_size_m"], kernel.launch.block_size,
+        parameters["dynamic_shared_memory_bytes"], parameters["registers_per_thread"],
+        parameters["static_shared_bytes"])
+
+
 # CANN 8.5.1 TCubeTiling payloads.  These are discrete source-program facts,
 # not duration-derived parameters.  They live in the shared launch owner so
 # launch selection and the generic predictor validate the same contract

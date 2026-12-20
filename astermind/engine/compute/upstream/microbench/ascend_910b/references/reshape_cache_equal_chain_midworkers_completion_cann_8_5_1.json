@@ -8,7 +8,7 @@
     "cann_toolkit_manifest_sha256": "c43a7a2e011fdfedaa05dce3e8a194abf47df6133fe83e3656c9a257bda192e2",
     "ccec_version": "clang 15.0.5 (clang-5c68a1cb1231 flang-5c68a1cb1231)",
     "npu_smi_version": "25.2.3",
-    "container": "yxh_midlayer_serving_910b1"
+    "container": "capture-container-2"
   },
   "evidence_kind": "independent_equal_head_copy_chain_completion_microbenchmark",
   "campaign": "reshape_cache_equal_chain_equal_midworkers",
@@ -23,7 +23,7 @@
       "9915c272ec0d558c91436a5ac152d7dcb1f70ab3",
       "429b40b69a909e0b561697a00df46572da720069"
     ],
-    "host": "910b-1",
+    "host": "capture-host-1",
     "physical_device_id": 7,
     "chip_id": 0,
     "device_name": "910B2",
@@ -39,9 +39,9 @@
   },
   "source_identity": {
     "source_reference": "microbench/ascend_910b/references/reshape_cache_equal_chain_completion_cann_8_5_1.json",
-    "source_reference_sha256": "5a5d15367cc7206a2185203fb37bd395500f6b4ffc273a4dd8772b4ea10f5931",
+    "source_reference_sha256": "a10e93d43570466506666286947c9e5b0fe8bc7de71bfe4a3622bd17cc03e292",
     "source_scope": "CANN 8.5.1 ReshapeAndCache key 200 equal-head path; one source-shaped K GM-to-UB-to-GM chain followed by one V chain through a shared TBuf, retaining one MTE2_MTE3 and one MTE3_MTE2 hard completion edge per chain",
-    "source_snapshot": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/kvcache_equal_midworkers_3cfed36d_20260831T084911/source_snapshot",
+    "source_snapshot": "/capture-workspace/profiler_output/microbench/ascend_910b/kvcache_equal_midworkers_3cfed36d_20260831T084911/source_snapshot",
     "snapshot_files_sha256": {
       "CMakeLists.txt": "42ea52a2f1dcae64a70166e4590ee109dbf4608142b1a0ff052b157b2b5c3440",
       "reshape_cache_equal_chain_kernel.cpp": "6ab62105e73e71ea70cedfb3fc57bb5bd3ad62d0e1adb7b27f88751461774e93",

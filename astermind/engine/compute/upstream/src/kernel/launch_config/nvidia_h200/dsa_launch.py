@@ -273,3 +273,62 @@ def select_dsa_prepared_indexer_recipe(shape, dtype, attributes, hardware):
         stages.extend(("decode_" + role, launch) for role, launch in
             select_dsa_decode_indexer_recipe(shape, dtype, attributes, hardware))
     return tuple(stages)
+
+
+def require_dsa_cooperative_topk_cluster(recipe):
+    """Return the cooperative cluster fact or reject another selected backend."""
+    launches = dict(recipe)
+    if "decode_topk" in launches:
+        launch = launches["decode_topk"]
+    elif "topk" in launches:
+        launch = launches["topk"]
+    else:
+        raise ValueError("DSA cooperative source work requires a decode TopK launch")
+    if (launch.cluster is None or not launch.algorithm.startswith(
+            "vllm_0_30_sm90_dsa_cooperative_topk_cs")):
+        raise NotImplementedError(
+            "DSA cooperative source work supports cooperative TopK only; "
+            f"selected {launch.algorithm} requires a separate service model")
+    cluster = launch.cluster[1]
+    if type(cluster) is not int or cluster not in (2, 4, 8):
+        raise ValueError("DSA cooperative TopK cluster must be one of 2, 4 or 8")
+    return cluster
+
+
+def dsa_decode_topk_source_route(recipe):
+    """Return the launch-bound decode TopK route facts for the service model.
+
+    The vLLM0.30 auto chain selects the cooperative kernel only for its
+    aligned <=64-row domain and otherwise the persistent entry's
+    FilteredTopK (one CTA per row, block 1024, 128 KiB dynamic shared,
+    vector width gcd(row_stride, 4)). The service model prices the
+    selected route; it never re-selects a backend. A route without a
+    bound service model is rejected, not approximated.
+    """
+    launches = dict(recipe)
+    if "decode_topk" in launches:
+        launch = launches["decode_topk"]
+    elif "topk" in launches:
+        launch = launches["topk"]
+    else:
+        raise ValueError("DSA source work requires a decode TopK launch")
+    algorithm = launch.algorithm
+    if algorithm.startswith("vllm_0_30_sm90_dsa_cooperative_topk_cs"):
+        cluster = launch.cluster[1] if launch.cluster is not None else None
+        if type(cluster) is not int or cluster not in (2, 4, 8):
+            raise ValueError("cooperative TopK cluster must be one of 2, 4 or 8")
+        return {"route": "cooperative", "cluster": cluster, "vector_width": None,
+            "block_threads": 1024, "dynamic_shared_bytes": None, "algorithm": algorithm}
+    if algorithm.startswith("vllm_0_30_sm90_dsa_filtered_topk_vec"):
+        if launch.cluster is not None:
+            raise ValueError("FilteredTopK is a one-CTA-per-row launch without clusters")
+        vector = int(algorithm.split("_vec")[1].split("_k")[0])
+        if vector not in (1, 2, 4):
+            raise ValueError("FilteredTopK vector width must be 1, 2 or 4")
+        shared = launch.parameters["dynamic_shared_bytes"]
+        if shared != 131072.0:
+            raise ValueError("FilteredTopK dynamic shared memory must be its 128 KiB source constant")
+        return {"route": "filtered_persistent", "cluster": None, "vector_width": vector,
+            "block_threads": 1024, "dynamic_shared_bytes": int(shared), "algorithm": algorithm}
+    raise NotImplementedError(
+        f"decode TopK launch {algorithm} has no bound service model")

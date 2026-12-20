@@ -14161,7 +14161,7 @@
       ]
     },
     "compiler": "CUDA 12.2 nvcc -arch=sm_90 -cudart static (same toolchain as the A800 sm_80 captures)",
-    "device": "NVIDIA H200 SXM (h200-tmp GPU 2)",
+    "device": "NVIDIA H200 SXM (h200-capture-host GPU 2)",
     "files": {
       "operators/flash_attn/fa2_combine_dependency.cu": {
         "path": "microbench/nvidia_h200/operators/flash_attn/fa2_combine_dependency.cu",
@@ -16153,7 +16153,7 @@
           "validation_max_ape_pct": 0.13192612137203166
         }
       ],
-      "remote_raw_path": "/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_combine_dependency_h200ext_20260925_r1/raw.csv",
+      "remote_raw_path": "/capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_combine_dependency_h200ext_20260925_r1/raw.csv",
       "report_sha256": "77d09012fda576fbf6646169baf958cf90861603b75c3d4b8839f5243b02630d",
       "run_id": "h200_fa2_combine_dependency_h200ext_20260925_r1",
       "source_fragment_entries": [
@@ -18403,7 +18403,7 @@
     "measured_sm_clock_mhz_for_cycle_ns_conversion": 1980,
     "production_or_evaluation_duration_consumed": false,
     "raw_sha256": "7ea907db734dab280f93db9624b6adc86eb6d84355df0bb4d75149b135199c64",
-    "remote_raw_path": "/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_combine_dependency_a800set_20260925_r1/raw.csv",
+    "remote_raw_path": "/capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_combine_dependency_a800set_20260925_r1/raw.csv",
     "report_sha256": "3ace69380a86c71cb7fa021c8b077ea52906d4180c44bb02fa2c5bc9a9b8508a",
     "run_id": "h200_fa2_combine_dependency_a800set_20260925_r1",
     "split_heuristic_coverage": "FA2 num_splits_heuristic with 132 SMs (launch slots 264, max_splits 128) can choose every split count 1..128. Measured: the unchanged A800 table plus D128/kBlockM=4 splits 2..32 and D64/kBlockM=8 splits 2..16. Split counts above those bounds (D128 33..128, D64 17..128) are not representable by the unchanged probe (static MaxSplits <= 32 and a grid*128-float LSE buffer for mode 9); extending the probe would change the measured program beyond hardware coupling.",

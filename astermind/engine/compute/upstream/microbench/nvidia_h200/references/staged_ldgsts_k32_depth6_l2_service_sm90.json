@@ -7,12 +7,12 @@
   "source": "microbench/nvidia_h200/memory/l2/staged_ldgsts_k32_depth6_l2.cu",
   "source_sha256": "c777fdcf173fba7077ef5e0d770a87e0f107737f50eea5ea0967efb9ee0faa88",
   "runner": "microbench/nvidia_h200/memory/l2/staged_ldgsts_k32_depth6_l2_runner.py",
-  "runner_sha256": "fe0dc110c3267b3a483b81a37aa70324722b1574b5448c7d32b108b5787bce02",
+  "runner_sha256": "f659f5334ad9e942922e688a649d618b3322dea8f614335a2b7816c7beeb5ffe",
   "captures": [
     {
       "path": "profiler_output/microbench/nvidia_h200/wp3_k32_r1_t1",
       "device_index": 2,
-      "device_uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+      "device_uuid": "capture-device-077372b98985",
       "provenance_sha256": "e45cd2402d5c93aa5f1a9ef1345d55f1a71ae241e8fdab140a3eae548826a3d9",
       "raw_sha256": "4627e9e785065450cd699ccd6d388bee7431b8560b2c0d2192fb17ca7da30b92",
       "sass_sha256": "731289240ce17e5e0a3092c20c17e8d03c9507062013160a6a64a41de0af9561",
@@ -22,7 +22,7 @@
     {
       "path": "profiler_output/microbench/nvidia_h200/wp3_k32_r2_t1",
       "device_index": 2,
-      "device_uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+      "device_uuid": "capture-device-077372b98985",
       "provenance_sha256": "21dbc4fc6ca8a72669c79b5034367701043bdefb818f12132b6b31dc928d7942",
       "raw_sha256": "747c3c4e875685a39af614fb5f63b8865e1897b99755aea655135201bc5717cf",
       "sass_sha256": "731289240ce17e5e0a3092c20c17e8d03c9507062013160a6a64a41de0af9561",
@@ -92,6 +92,6 @@
       "rejected_busy_sm_clock_min_mhz": []
     },
     "residency_note": "dynamic shared reservation padded 74,752 -> 77,824 B so the occupancy query reports exactly two CTAs per H200 SM, as on A800; the six 12-KiB ring slots are unchanged",
-    "remote_raw_root": "/mnt/public/yangxinhao/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
+    "remote_raw_root": "/capture-public/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
   }
 }

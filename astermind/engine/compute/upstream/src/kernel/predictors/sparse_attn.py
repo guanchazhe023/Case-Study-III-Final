@@ -10,6 +10,7 @@ from src.kernel.predictors.common import (
     causal_attention_pairs,
     prediction_from_ns,
     roofline_ns,
+    source_stage_roofline_ns,
 )
 
 
@@ -45,6 +46,123 @@ def dsa_sparse_attention_logical_work(kernel: KernelSpec):
             "ideal_softmax_not_native_online_split_or_padded_head_work",
             "logical_role_uses_not_physical_traffic_or_cache_residency",
             "index_conversion_metadata_and_backend_scratch_unbound")}
+
+
+def dsa_sparse_source_stage_work(kernel: KernelSpec, hardware):
+    """BF16 sparse FlashMLA source tiles, index remap and public output backing."""
+    if (kernel.kind is not KernelKind.SPARSE_ATTN
+            or kernel.variant not in ("dsa_sparse_decode", "dsa_sparse_prefill", "dsa_sparse_mixed")
+            or kernel.dtype != "bf16" or kernel.attributes["source_cost_model"]
+            != "vllm_0_30_bounded_stage_roofline_v1"
+            or kernel.attributes["model_execution_version"] != "vllm_0_30_0"
+            or kernel.attributes["source_component"] != "vllm_0_30_flashmla_sparse_bf16"
+            or kernel.attributes["source_attention_backend"] != "flashmla_sparse"
+            or kernel.attributes["source_kv_cache_layout"] != "paged_bf16_rows_576"
+            or kernel.attributes["source_parallel_mode"] != "pcp1_dcp1"):
+        raise ValueError("BF16 sparse source work requires its explicit GLM phase geometry")
+    spec_decode = (kernel.variant == "dsa_sparse_decode" and "mathematical_program" in kernel.attributes
+        and kernel.attributes["mathematical_program"] == "bf16_latent_specdecode_v1")
+    if spec_decode:
+        # K draft rows are priced as real attention rows; acceptance/rollback
+        # policy is a serving-level fact, not a cheaper sparse decode.
+        if any(q != shape_q for q, shape_q in zip(kernel.attributes["q_lens"],
+                (kernel.shape["q_len"],) * len(kernel.attributes["q_lens"]))):
+            raise ValueError("BF16 sparse specdecode requires uniform verify rows")
+    elif kernel.variant == "dsa_sparse_decode" and any(q != 1 for q in kernel.attributes["q_lens"]):
+        raise ValueError("BF16 sparse source work requires its explicit GLM phase geometry")
+    q_lens, kv_lens = kernel.attributes["q_lens"], kernel.attributes["kv_lens"]
+    rows = sum(q_lens)
+    heads, qk, value = (kernel.shape[name] for name in
+        ("num_query_heads", "qk_head_dim", "v_head_dim"))
+    topk = kernel.attributes["topk_capacity"]
+    if (qk, value) != (576, 512):
+        raise ValueError("BF16 sparse source work requires latent576/value512 geometry")
+    padded = -(-heads // 64) * 64
+    packs = padded // 64
+    # selected_kv_lens is the selected cardinality per request; every causal
+    # query row of the request attends its own selected set (source wrapper
+    # pads and loops rows). Specdecode and ordinary decode therefore use the
+    # same per-query causal count with top-k capacity; the q1 reused-topk
+    # program keeps its explicit historical selected_kv_lens.
+    if kernel.variant == "dsa_sparse_decode" and spec_decode:
+        selected = causal_attention_pairs(q_lens, kv_lens, capacity=topk)
+    elif kernel.variant == "dsa_sparse_decode":
+        selected = sum(kernel.attributes["selected_kv_lens"])
+    else:
+        selected = causal_attention_pairs(q_lens, kv_lens, capacity=topk)
+    pairs = selected * padded
+    output_rows = rows * padded
+    stages = []
+    layout = kernel.attributes["source_q_input_layout"]
+    if layout not in ("contiguous_unpadded", "caller_padded_head_backing"):
+        raise ValueError(f"unknown DSA sparse Q input layout: {layout!r}")
+    if layout == "caller_padded_head_backing" and kernel.attributes["source_q_backing_heads"] != padded:
+        raise ValueError("BF16 sparse caller backing must cover the actual padded head count")
+    # The verify-window q_concat_buffer already carries the 64-head backing,
+    # so the padded layout needs no extra Q padding copy stage.
+    q_padding_copy = (heads < padded and layout == "contiguous_unpadded")
+    build_indices = kernel.attributes["source_index_remap_state"] == "build_current_indices"
+    if q_padding_copy:
+        stages.append({"stage": "q_padding_copy", "demand": _zero_demand(),
+            "read_write_bytes": {"read": rows * heads * qk * 2,
+                "write": rows * heads * qk * 2}})
+    if build_indices:
+        stages.append({"stage": "index_sentinel_fill", "demand": _zero_demand(),
+            "read_write_bytes": {"read": 0, "write": rows * topk * 4}})
+        stages.append({"stage": "index_remap", "demand": _zero_demand(),
+            "read_write_bytes": {"read": rows * topk * 4 + rows * 4 + selected * 4,
+                "write": rows * topk * 4 + rows * 4}})
+    stages.extend((
+        {"stage": "qk_and_max", "demand": _attention_demand(
+            tensor=2 * pairs * qk, alu=pairs - output_rows),
+         "read_write_bytes": {"read": rows * padded * qk * 2
+             + packs * selected * qk * 2 + selected * 4 + rows * 4,
+             "write": output_rows * 4}},
+        {"stage": "softmax_and_lse", "demand": _attention_demand(
+            fma=4 * pairs, sfu=pairs + 2 * output_rows),
+         "read_write_bytes": {"read": 0, "write": output_rows * 4}},
+        {"stage": "pv_and_output", "demand": _attention_demand(
+            tensor=2 * pairs * value),
+         "read_write_bytes": {"read": 0, "write": output_rows * value * 2}},
+    ))
+    stage_ns = tuple(source_stage_roofline_ns(stage["demand"], hardware,
+        sum(stage["read_write_bytes"].values()), sum(stage["read_write_bytes"].values())) for stage in stages)
+    tiles = (sum(-(-min(topk, kv - q + offset + 1) // 64) * packs
+            for q, kv in zip(q_lens, kv_lens, strict=True) for offset in range(q))
+        if kernel.variant == "dsa_sparse_decode" and spec_decode else
+        sum(-(-count // 64) * packs for count in kernel.attributes["selected_kv_lens"])
+        if kernel.variant == "dsa_sparse_decode" else sum(
+            -(-min(topk, kv - q + offset + 1) // 64) * packs
+            for q, kv in zip(q_lens, kv_lens, strict=True) for offset in range(q)))
+    return {"stages": stages, "predicted_stage_ns": stage_ns, "predicted_ns": sum(stage_ns),
+        "selected_pairs": selected,
+        "padded_score_pairs": pairs, "padded_heads": padded,
+        "selected_kv_read_bytes": packs * selected * qk * 2,
+        "index_state_read_bytes": selected * 4,
+        "score_and_lse_write_bytes": 2 * output_rows * 4,
+        "output_backing_write_bytes": output_rows * value * 2,
+        "analytical_live_capacity_bytes": (rows * padded * qk * 2 + rows * topk * 4
+            + 2 * output_rows * 4 + output_rows * value * 2),
+        "capacity_scope": "per-layer padded Q/index/LSE/output backing; not allocator peak",
+        "selected_kv_tiles": tiles,
+        "limitations": ("serial_source_stage_roofline_not_native_tile_overlap",
+            "one_shared_bf16_cache_payload_read_per_selected_row_and_head_pack",
+            "cache_residency_and_paged_transaction_counts_not_observed",
+            "capacity_bound_padded_heads_not_live_head_only_math")}
+
+
+def dsa_sparse_decode_source_stage_work(kernel: KernelSpec, hardware):
+    return dsa_sparse_source_stage_work(kernel, hardware)
+
+
+def _zero_demand():
+    return {role: 0 for role in ("compute_tensor", "compute_vector", "compute_fma",
+        "compute_alu", "compute_reduction", "compute_sfu")}
+
+
+def _attention_demand(tensor=0, fma=0, sfu=0, alu=0):
+    return {"compute_tensor": tensor, "compute_vector": 0, "compute_fma": fma,
+        "compute_alu": alu, "compute_reduction": 0, "compute_sfu": sfu}
 
 
 def _dsa_model(kernel: KernelSpec, hardware):
@@ -576,6 +694,9 @@ class SparseAttentionPredictor(KernelPredictor):
         return self.roofline_without_launch(kernel, hardware)
 
     def roofline_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if (kernel.variant in ("dsv4_sparse_prefill", "dsv4_sparse_decode")
                 and "mathematical_program" in kernel.attributes
                 and kernel.attributes["mathematical_program"] in ("dsv4_sparse_softmax_flops_bytes_v1",
@@ -594,6 +715,10 @@ class SparseAttentionPredictor(KernelPredictor):
             if missing:
                 raise NotImplementedError(f"V4 source sparse Roofline requires {missing}; native launch/splits are not required")
             return prediction_from_ns(roofline_ns(work["demand"], hardware, work["logical_bytes"]), "roofline")
+        if (kernel.variant in ("dsa_sparse_decode", "dsa_sparse_prefill", "dsa_sparse_mixed")
+                and kernel.attributes["source_cost_model"] == "vllm_0_30_bounded_stage_roofline_v1"):
+            work = dsa_sparse_source_stage_work(kernel, hardware)
+            return prediction_from_ns(work["predicted_ns"], "roofline")
         if (kernel.dtype == "bf16" and (kernel.variant == "dsa_sparse_decode"
                 or (kernel.variant in ("dsa_sparse_prefill", "dsa_sparse_mixed")
                     and "mathematical_program" in kernel.attributes))):

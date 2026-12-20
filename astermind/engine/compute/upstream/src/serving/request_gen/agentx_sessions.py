@@ -417,7 +417,8 @@ class AgentxSessionController(ClosedLoopClients):
             output_tokens=output_tokens,
             prefix_hit_tokens=0,
             prompt_token_ids=prompt if prompt else None,
-            output_token_ids=self._output_ids(output_tokens),
+            output_token_ids=(self._output_ids(output_tokens)
+                if output_tokens > 0 else None),
         )
         state["pending"] = (request_id, next_index)
         state["next_index"] = next_index + 1

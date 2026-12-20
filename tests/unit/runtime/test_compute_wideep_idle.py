@@ -71,7 +71,12 @@ def test_single_real_request_with_an_idle_replica(model, tp, pp):
         if model == 'kimi-k3':
             assert any(spec.variant == 'kimi_k3_nope_decode' and spec.attributes['slot_mapping'] == (-1,)
                        for spec in specs)
-        predictions = execution.predict_local_plan(plan)
+        from src.kernel.kernel_spec import KernelKind
+        results = execution.predict_plan(plan, communication=lambda key, spec: spec.transfer)
+        assert results.keys() == calls.keys()
+        assert all(results[name] is calls[name].kernel_spec.transfer for name in matrices)
+        predictions = {key: value for key, value in results.items()
+                       if calls[key].kernel_spec.kind is not KernelKind.COMMUNICATION}
         assert predictions and all(math.isfinite(p.t_total_s) and p.t_total_s >= 0
                                    for p in predictions.values())
         for proof in (k3_dp_contract._validated_variables, k3_sp_contract._validated_variables,

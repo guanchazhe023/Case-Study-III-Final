@@ -119,30 +119,12 @@ class DeviceFrameTests(TestCase):
         self.assertEqual(comm._refresh().route("ag", "bg", 32)["bandwidth_gbps"], 8)
 
 
-class FastPricingTests(TestCase):
-    def test_only_identical_payloads_are_folded_in_one_parallel_phase(self):
-        from dataclasses import replace
-        from astermind.engine.compute.fast_mode.communication import Transfer
-        from astermind.engine.compute.fast_mode.comm_reuse import BoundCommunicationPlan
-
-        t = Transfer("send_recv", "pp", (0, 8), 1024, 0)
-        def same_cost(n, frames):
-            return n
-        def different_cost(n, frames):
-            return n * 2
-        phase = [(t, same_cost), (replace(t, ranks=(1, 9)), same_cost)]
-        for fields in (dict(per_row_bytes=512), dict(replica=1), dict(split_rows=True),
-                       dict(logits=True), dict(requires_multirow=True)):
-            phase.append((replace(t, **fields), same_cost))
-        phase.extend([(t, different_cost), (t, None), (t, None)])
-        terms = BoundCommunicationPlan._distinct_terms(phase)
-        self.assertEqual(terms, tuple([phase[0], *phase[2:]]))
-
+class SchedulerSnapshotTests(TestCase):
     def test_scheduler_snapshot_matches_dataclasses_and_owns_mutable_maps(self):
         from dataclasses import asdict
         from astermind.common.bootstrap import activate
         activate()
-        from astermind.engine.compute.fast_mode.records import step_record
+        from astermind.engine.compute.offline.records import step_record
         from src.serving.schedule.schedule_step import BackendStep, ScheduleStep, ScheduledRequest
         req = ScheduledRequest("req", "decode", 0, 1, computed_tokens=32, raw_model_output_tokens=1)
         schedule = ScheduleStep("main:2", "main", (req,))

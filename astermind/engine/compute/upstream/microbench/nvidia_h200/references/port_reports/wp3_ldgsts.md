@@ -1,6 +1,6 @@
 # WP3 LDGSTS / staged-operand / finite-stream: H200 re-measurement report
 
-Worker branch `h200-port-wp3_ldgsts` (baseline `8e7ae7db1`). Every A800-derived parameter in scope was re-measured on H200 GPU 2 (`ssh h200-tmp`) with an owner copy of the A800 probe that differs only in hardware coupling (listed in each source header), a scripted runner and a scripted derivation. Probes and runners were committed first (`aeb34ee30`, depth-3 first-event fix `55de4e061`); every capture records the commit it ran. Per-clock values use the measured 1.98-GHz H200 SM clock. No production or evaluation duration is consumed anywhere.
+Worker branch `h200-port-wp3_ldgsts` (baseline `8e7ae7db1`). Every A800-derived parameter in scope was re-measured on H200 GPU 2 (`ssh the capture host`) with an owner copy of the A800 probe that differs only in hardware coupling (listed in each source header), a scripted runner and a scripted derivation. Probes and runners were committed first (`aeb34ee30`, depth-3 first-event fix `55de4e061`); every capture records the commit it ran. Per-clock values use the measured 1.98-GHz H200 SM clock. No production or evaluation duration is consumed anywhere.
 
 ## Parameter table (values to write into `configs/hardware/nvidia_h200.yaml`)
 
@@ -15,10 +15,10 @@ Worker branch `h200-port-wp3_ldgsts` (baseline `8e7ae7db1`). Every A800-derived 
 | `finite_async_operand_stream_completion.fixed_completion_ns` (L1871 block) | 10240.0 | 7114.669333333339 | ns | `.../finite_async_operand_stream_completion_sm90.json#derived_model` | intercept through 128/512-round completions; the two tiers' intercepts differ on H200 (L2 9749.3, DRAM 7114.7), the smaller is kept so the common term never exceeds either tier | measured |
 | `finite_async_operand_stream_completion.l2_resident_ns_per_round` | 475.0 | 301.3332916666666 | ns/round | same | min over rounds 64..512 of (observed - fixed)/rounds; observed = smaller of 2 capture medians | measured |
 | `finite_async_operand_stream_completion.dram_unique_ns_per_round` | 608.0 | 379.8333072916666 | ns/round | same | same | measured |
-| `finite_async_operand_stream_completion.reference_sha256` | 71b5591b... | 7aae57549a26b0a905ca5faf81c8dcb5acf79cb7073d3ef961c1c60a6272f56f | sha256 | same | file hash at the commit that adds this report | measured |
+| `finite_async_operand_stream_completion.reference_sha256` | 71b5591b... | 75ca58c5a4e0807664f1a2814204c15702d263c721eff817501da94487182182 | sha256 | same | file hash at the commit that adds this report | measured |
 | `finite_mixed_operand_stream_startup.one_wave_grid_ctas` (L1901 block) | 108 | 132 | CTAs | `.../finite_mixed_operand_stream_startup_sm90.json#scope` | one resident CTA on each H200 SM | hardware fact |
 | `finite_mixed_operand_stream_startup.mixed_tier_startup_ns` | 5120.0 | 393.999812500002 | ns | `.../finite_mixed_operand_stream_startup_sm90.json#derived_model/one_wave_mixed_tier_startup_ns` | median(32 rounds) - median(0 rounds) - 32 x (256->512 secant) at grid 132, 50% L2, 3 slots; medians pool 2 captures x 5 trials | measured (see note 4: at the noise level) |
-| `finite_mixed_operand_stream_startup.reference_sha256` | 0e9c6735... | becc5341794590f31f4fd251b25404c888cfea9e4e2fd8e2b71f2aec3b58b103 | sha256 | same | file hash | measured |
+| `finite_mixed_operand_stream_startup.reference_sha256` | 0e9c6735... | 8118a783889a7e84d3bc3bf08d7c7b8409633e91021d07412294402596537a7a | sha256 | same | file hash | measured |
 | `ldgsts_initial_32b_transactions_single_sm_cycle` (L1648) | 1.058 | 0.9943181818181818 | 32-B txn/SM-cycle | `.../ldgsts_initial_32b_transactions_sm90.json#parameters` | grid-1 event-timed payload GB/s x 2 / 32 / 1.98e9; min over 2 processes | measured (counter factor 2 carried from A800 NCU, note 2) |
 | `ldgsts_initial_32b_transactions_per_active_sm_cycle` (L1649) | 1.221 | 0.9943181818181818 | 32-B txn/active-SM-cycle | same | median per-SM GB/s of grids 2/4/8/16/32, same conversion | measured (note 2) |
 | `ldgsts_initial_32b_transactions_full_chip_per_cycle` (L1650) | 64.26 | 71.76136363636364 | 32-B txn/cycle | same | median GB/s of grids 132/264/528, same conversion | measured (note 2) |
@@ -28,12 +28,12 @@ Worker branch `h200-port-wp3_ldgsts` (baseline `8e7ae7db1`). Every A800-derived 
 | `ldgsts_finite_resident_affine_startup_cycles` | 12495.166942907046 | 5884.431940298513 | SM cycles | `...#recurrent_affine_startup_cycles` | least-squares affine over panels 2..64 (A800 physical form); odd/even hold-out max APE 13.44% <= 15% | measured (note 3) |
 | `ldgsts_finite_resident_affine_panel_cycles` | 4150.234554751573 | 3802.753240938166 | SM cycles/panel | `...#recurrent_affine_panel_cycles` | same fit | measured (note 3) |
 | `ldgsts_finite_resident_maximum_panels` | 64 | 64 | panels | `...#recurrent_domain_panels` | probe domain | unchanged |
-| `ldgsts_finite_resident_reference_sha256` | f8b856a0... | 650899b48a75b9779e41157f510a6c73a2531f9954de92d521b43e5e75074826 | sha256 | same | file hash | measured |
+| `ldgsts_finite_resident_reference_sha256` | f8b856a0... | 52c1af6ec32331d7bc9f67b1b7bc7fba6e6465af1fcff1cc6f64cfcc7931e65b | sha256 | same | file hash | measured |
 | `ldgsts_queued_steady_minimum_grid_ctas` (L1670) | 2048 | 2048 | CTAs | `.../fa2_queued_ldgsts_steady_frontend_sm90.json#selected_service` | pre-registered steady grid; 2048/4096 medians differ 1.28% | measured |
 | `ldgsts_queued_steady_maximum_panels_per_cta` | 4 | 4 | panels | `...#resource_contract` | source period | unchanged |
 | `ldgsts_queued_steady_average_panels_per_cta` | 2.5 | 2.5 | panels | same | source period | unchanged |
 | `ldgsts_queued_steady_full_chip_initial_32b_transactions_per_cycle` | 65.56537328723269 | 98.83245714837236 | 32-B txn/SM-cycle | `...#selected_service` | lower of the 2048/4096 direct %globaltimer medians (14 pooled samples each) = 6.262024485e12 B/s; / 32 / 1.98e9 | measured |
-| `ldgsts_queued_steady_reference_sha256` | 0a8c9d87... | 169da008f9962077b26b79b7af962096826c0e5b6d6659050423d63d06e1626c | sha256 | same | file hash | measured |
+| `ldgsts_queued_steady_reference_sha256` | 0a8c9d87... | 59a4f45b2a35759a162fed866fa6d6aadb0f3bebca53dae2f168c281a91b04da | sha256 | same | file hash | measured |
 | `memory_access_class_services[sm80_fa2_paged_q64_kv128_period32_ldgsts].logical_byte_capacity_per_s` (L412) | 3653189189189.1895 | 8851572040672.764 | B/s | `.../fa2_queued_ldgsts_period32_steady_frontend_sm90.json#selected_service` | lower of the 2048/4096 period-32 direct medians = 139.7028 txn/cycle x 32 x 1.98e9 | measured |
 | `memory_access_class_services[sm80_fa2_chunked_q8192_s4096_two_resident_ldgsts].logical_byte_capacity_per_s` (L431) | 3655291139240.5063 | 8853246467065.87 | B/s | `.../fa2_chunked_q8192_two_resident_ingress_sm90.json#selected_service` | lower 4096-CTA direct median across the skew/uniform profiles (62 pooled samples each) = 139.7293 txn/cycle x 32 x 1.98e9 | measured |
 
@@ -64,4 +64,4 @@ The `evidence_ref` / `reference_path` / `reference_sha256` entries of these yaml
 
 ## Raw data
 
-Remote (full, including binaries, SASS, nsys reports): `/mnt/public/yangxinhao/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200/wp3_<item>_<run>_t<try>/`, campaign logs `/mnt/public/yangxinhao/h200_microbench/wp3_ldgsts/campaign_{final,depth3}.log`. Local small copies (gitignored): `profiler_output/microbench/nvidia_h200/wp3_*`. Published captures: `wp3_{l2,k32,d6,finite,mixed,cpasync,fa2res,q8,q32,chunked}_{r1,r2}_t1` and `wp3_depth3_{r1f,r2f}_t1`.
+Remote (full, including binaries, SASS, nsys reports): `<public-root>/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200/wp3_<item>_<run>_t<try>/`, campaign logs `<public-root>/h200_microbench/wp3_ldgsts/campaign_{final,depth3}.log`. Local small copies (gitignored): `profiler_output/microbench/nvidia_h200/wp3_*`. Published captures: `wp3_{l2,k32,d6,finite,mixed,cpasync,fa2res,q8,q32,chunked}_{r1,r2}_t1` and `wp3_depth3_{r1f,r2f}_t1`.

@@ -1,6 +1,6 @@
 # WP5 H200 vector / RMSNorm / Add-RMSNorm / SiLU / block-reduction report
 
-Work package `wp5_vector`, branch `h200-port-wp5_vector`, baseline `8e7ae7db16ecc531a87f394a6a229514f2a3f919`, H200 host `h200-tmp`, physical GPU 3 only. Every value below comes from an owner copy of the A800 mechanism probe run on H200 under the clock gate; no production or evaluation duration is consumed. Rates are per second at the measured 1980-MHz SM clock (every accepted capture had all busy `nvidia-smi` samples at 1980 MHz). Cycle-domain probes are converted with 1980 MHz; `%globaltimer` probes (rows F, G) are already in ns.
+Work package `wp5_vector`, branch `h200-port-wp5_vector`, baseline `8e7ae7db16ecc531a87f394a6a229514f2a3f919`, H200 host `the capture host`, physical GPU 3 only. Every value below comes from an owner copy of the A800 mechanism probe run on H200 under the clock gate; no production or evaluation duration is consumed. Rates are per second at the measured 1980-MHz SM clock (every accepted capture had all busy `nvidia-smi` samples at 1980 MHz). Cycle-domain probes are converted with 1980 MHz; `%globaltimer` probes (rows F, G) are already in ns.
 
 ## Gates
 
@@ -16,7 +16,7 @@ Goal status: all hard gates pass; H is reported as blocked-with-reason, which G1
 
 ## References produced
 
-| Reference | Row(s) | Runner / derivation | Raw run (local `profiler_output/microbench/nvidia_h200/`, remote `/mnt/public/yangxinhao/h200_microbench/wp5_vector/runs/`) |
+| Reference | Row(s) | Runner / derivation | Raw run (local `profiler_output/microbench/nvidia_h200/`, remote `<public-root>/h200_microbench/wp5_vector/runs/`) |
 |---|---|---|---|
 | `microbench/nvidia_h200/references/block_reduce_latency_sm90.json` (A800 counterpart: capture `report.json`, no A800 reference file) | A | `compute/reduction/block_reduce_latency_runner.py` + `_report.py` | `h200_block_reduce_b5f13ef0_20260925_gpu3` |
 | `microbench/nvidia_h200/references/silu_scalar_latency_sm90.json` (new; A800 value came from a manual run) | B | `compute/sfu/silu_scalar_latency_runner.py` + `_report.py` | `h200_silu_scalar_latency_b5f13ef0_20260925_gpu3` |
@@ -126,7 +126,7 @@ Column "H200 value" gives the value to write into `configs/hardware/nvidia_h200.
 - B: A800 value 249.125 cycles (1.14e9/249.125); H200 215.266 cycles in both independent processes (0 % spread).
 - C: grids 108/216/256/1024 became 132/264/313/1056; 313 = round(256 x 132/108) keeps the held-out cell at 2.37 CTAs/SM (observed min/max CTAs/SM 2/3). Queued divisor is ceil(1056/132) - 2 = 6. Within-run IQR spread max 0.0125, cross-run 0.0087, held-out rotation 2 mean/max APE 0.54 % / 3.50 % (gate 10 %). Registers: source 22, control 16 (A800 21 / 14).
 - E1: one H200 process per hidden width, as the A800 per-width runners. Owner copies derive from the exact A800 capture sources: H2048 from `git show fc2c2dbb`, H4096 and H8192 from the A800 capture `source_snapshot/` (the tracked A800 files have since grown out-of-scope cells), H5120 from the tracked file. The A800 H2560 source is not retained anywhere; since all retained width probes differ only in `kHiddenSize`, derived static_asserts, kernel name and grid list, H2560 was reconstructed from the H2048 source with `kHiddenSize = 2560` (header states this). All cells pass the 10 % trial-spread gate; every row reports 32 registers / 168 B / 2 resident CTAs and one CTA per active SM. Observation: at H2048 the grid-1 add_square cell (669 cycles, identical in all three trials) is slower than grids 4 and 16 (514 / 520 cycles); it is reported as measured.
-- E1 key rename: the 10 yaml keys `bf16_*_first_*_active108_block1024` hold the H200 grid-132 value; the reference's `yaml_key_rename_needed` maps each to `_active132`. The main agent decides whether to rename.
+- E1 key rename: the 10 yaml keys `bf16_*_first_*_active108_block1024` hold the H200 grid-132 value; the reference's `yaml_key_rename_needed` maps each to `_active132`. The maintainer decides whether to rename.
 - F: five trials of first (132 CTAs) and resident (1056 CTAs) cells, 512 rounds, `%globaltimer`; `kMaximumGridBlocks` raised 1024 -> 1252 so the 1056-CTA cell fits the buffers. Two independent processes agree within 1.0 % (first run 138.06 / 328.38 / 120.88 / 247.60 ns, published r2 run in the table).
 - G: first/resident pair = median of five samples / 8192 rounds and (resident - first) / (7 x 8192); rate = 2e9 / pair ns. Maximum cross-sample spread 8.3 % (add_square tail-128 first cell). On H200 the scale_multiply resident pair increments (211 / 269 ns) are close to or below the first-pair latency (224 / 227 ns); reported as measured.
 - H: see table. The owner-copy probe compiles on H200 with the A800 resource signature (24 registers, 168 B, 2 CTAs/SM). No timing-based substitute is used because the A800 parameter is defined by L2 byte counters.

@@ -129,14 +129,9 @@ class Simulation:
             for p in c.placements
         )
         from astermind.engine.compute.batch_executor import RuntimeBatchExecutor
-        if config.compute_mode == "fast_mode":
-            from astermind.engine.compute.fast_mode import FastModeExecutor
-            executor_type = FastModeExecutor
-        else:
-            executor_type = RuntimeBatchExecutor
         self.executor = CellTransferExecutor(self.loop, self.network)
         self.executors = {
-            cell.id: executor_type(cell.id, self.loop, self.network.communication_policy,
+            cell.id: RuntimeBatchExecutor(cell.id, self.loop, self.network.communication_policy,
                 tuple(p for p in placements if p.cell_id == cell.id),
                 on_batch_boundary=self.executor.notify_batch_boundary,
                 on_batch_complete=on_batch_complete)
@@ -245,6 +240,7 @@ class Simulation:
                                  if self.config.executor_compute_mode == "fast_mode" else None),
             fast_link_contention=cell.fast_link_contention)
         executor = self.executors[cell.id]
+        executor.legacy_session_layout = self.config.compute_mode == "fast_mode"
         if cell.deployment == "pd_disagg":
             created = PrefillDecodeCell(cell.id, self.loop, config, executor,
                 self._completed, self._output, self._cell_failure,
@@ -256,9 +252,7 @@ class Simulation:
                 history_store=None if self._legacy_cell_local_history else self.history)
         try:
             validate_cell_deployment(cell, created.execution, executor.placements.values())
-            if self.config.compute_mode == "fast_mode":
-                executor.configure(created.execution, config)
-            elif cell.deployment == "colocated":
+            if cell.deployment == "colocated":
                 created.detail_config = config
         except BaseException:
             created.close()
@@ -424,7 +418,7 @@ class Simulation:
         else:
             self.outputs.append(asdict(output))
         request = self.requests[output.request_id]
-        if not self.request_driver and self.config.output_delivery == "first_then_rest":
+        if self.config.output_delivery == "first_then_rest":
             if output.token_start == 0:
                 self._send_output(request, CellTokenOutput(
                     output.cell_id, request.id, 0, 1, output.produced_time_s,
@@ -642,6 +636,7 @@ class Simulation:
             "final_positions_itrs_km": self.positions,
             "measurement": {
                 "timeline_granularity": "request" if self.request_driver else "batch",
+                "compute_mode": "fast_mode" if self.config.compute_mode == "fast_mode" else "detail_mode",
                 "output_delivery": "on_completion" if self.request_driver and self.request_driver.deliver_on_completion else self.config.output_delivery,
                 "request_execution": dict(self.request_driver.counts) if self.request_driver else None,
                 "runtime_startup_wall_s": self.startup_wall_s,
@@ -656,8 +651,10 @@ class Simulation:
             "provenance": {
                 "midlayer_root": str(self.root),
                 "communication": "runtime_comm",
-                "compute_mode": self.config.compute_mode,
-                "compute_modes": {c.id: c.detail_prediction_method or self.config.executor_compute_mode
+                "compute_mode": "fast_mode" if self.config.compute_mode == "fast_mode" else "detail_mode",
+                "requested_compute_mode": self.config.compute_mode,
+                "compute_modes": {c.id: ("midlayer" if self.config.compute_mode == "fast_mode" else
+                                         c.detail_prediction_method or self.config.executor_compute_mode)
                                   for c in self.config.cells},
                 "native_inputs": self.native_inputs,
                 "source_commit": "9c08c9cad81df5a4fee5e606114753df8dab6c2d",

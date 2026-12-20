@@ -25,12 +25,9 @@ class ServingScheduler:
         from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
 
         control = getattr(self.backend, "_control_plane", None)
-        executor = self.batch_executor
-        fast = getattr(executor, "predictor_config", None)
         detail = self.detail_config
-        return isinstance(control, VLLM030SchedulerProcess) and (
-            (fast is not None and fast["dp"] == 1 and executor._small_batch_cache is None)
-            or (detail is not None and detail.data_parallel_size == 1 and not detail.host_launch_profile_file))
+        return (isinstance(control, VLLM030SchedulerProcess) and detail is not None
+                and detail.data_parallel_size == 1 and not detail.host_launch_profile_file)
 
     def bind_cell_compute(self, placement, *, request_paths=None):
         """Select a single existing native process, never spawn a second worker."""
@@ -38,14 +35,14 @@ class ServingScheduler:
             return
         if not self.supports_cell_compute():
             if placement == "cell":
-                raise ValueError(f"{self.cell_id}: Cell compute requires colocated device-only DP1 vLLM 0.30 without batch cache")
+                raise ValueError(f"{self.cell_id}: Cell compute requires colocated device-only DP1 vLLM 0.30")
             return
-        from .cell_network import private_paths
         control, executor = self.backend._control_plane, self.batch_executor
-        fast, detail = getattr(executor, "predictor_config", None), self.detail_config
-        mode, config = ("fast", fast) if fast is not None else ("detail", detail)
-        paths = request_paths if request_paths is not None else private_paths(executor)
-        control.bind_cell_compute((mode, config, paths))
+        # A batch worker needs only the physical ownership map. ISL state
+        # stays in the Engine and is consulted when the transfer is released.
+        paths = request_paths if request_paths is not None else {
+            (p.pool_name, p.rank): p.satellite_id for p in executor.placements.values()}
+        control.bind_cell_compute(("detail", self.detail_config, paths))
         self.cell_worker = executor.cell_worker = control
 
     def __init__(self, cell_id: str, loop: CellEventLoop, backend, execution,
@@ -80,17 +77,17 @@ class ServingScheduler:
         self._kv_bytes = 0
         self._kv_capacity = hybrid_kv_capacity
         self._kv_event_scope = "representative_rank"
-        if getattr(batch_executor, "compute_mode", None) == "fast_mode":
+        if getattr(batch_executor, "legacy_session_layout", False):
             model = getattr(execution, "model", None)
             model_type = getattr(model, "model_type", None)
             if getattr(model, "attention_layout", None) == "hybrid_kda_mla":
-                from .fast_mode.source_memory import native_kv_event_ceiling
+                from .offline.source_memory import native_kv_event_ceiling
                 self._kv_capacity = native_kv_event_ceiling(backend, hybrid=True)
                 self._kv_event_scope = "native_hybrid_group_page_events"
             elif (getattr(backend, "data_parallel_size", 1) > 1
                   and (model_type in ("deepseek_v3", "kimi_k2", "qwen3_moe")
                        or model_type == "glm_moe_dsa" and model.weight_dtype == "fp8")):
-                from .fast_mode.source_memory import native_kv_event_ceiling
+                from .offline.source_memory import native_kv_event_ceiling
                 self._kv_capacity = native_kv_event_ceiling(backend, hybrid=False)
                 self._kv_event_scope = "native_dp_group_page_events"
         self._inflight = None
@@ -149,7 +146,7 @@ class ServingScheduler:
                 not storage_enabled or
                 backend.runtime_info.get("session_cache_layout") in ("mla", "paged_varlen"))
             if scheduler._native_fast_plan:
-                from .fast_mode.records import step_record
+                from .offline.records import step_record
                 scheduler._step_record = step_record
                 if hasattr(control, "enable_fast_steps"):
                     control.enable_fast_steps()
@@ -236,7 +233,7 @@ class ServingScheduler:
         if self.cell_worker is not None:
             step, plan = self.cell_worker.plan_cell_batch(self.loop.now_s)
             if plan is not None and self.detail_config is not None:
-                self.worker_stats = plan.stats
+                self.worker_stats = getattr(plan, "stats", None)
         else:
             step = self.backend.plan_step(self.loop.now_s)
         if step is None:
@@ -299,6 +296,8 @@ class ServingScheduler:
                                        token_count=token_count, pool_name=step.schedule.pool_name,
                                        on_next_batch=self._continue_batch, replica_tokens=tuple(replica_tokens),
                                        on_failure=self._fail_step)
+        if self.cell_worker is not None and self.detail_config is not None and self.worker_stats is None:
+            self.worker_stats = self.execution.performance_stats()
 
     def _notify_failure(self,request_id,detail):
         failure=dict(detail,cell_id=self.cell_id,request_id=request_id,time_s=self.loop.now_s,

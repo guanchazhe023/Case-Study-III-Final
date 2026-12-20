@@ -9,11 +9,11 @@
  "custom_all_reduce_max_bytes": 16777216,
  "production_or_evaluation_duration_consumed": false,
  "runner": {
-  "path": "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/src/sglang_custom_allreduce_v2_latency_runner.py",
+  "path": "/capture-public/h200_microbench/sglang_dsr1/src/sglang_custom_allreduce_v2_latency_runner.py",
   "sha256": "fb4839a9f401a62dc684da34e79a8feb39f105ce33aade627bff722101f24a29",
   "git_commit": "41681fdcb"
  },
- "command": "/mnt/public/yangxinhao/envs/sglang0512/bin/python /mnt/public/yangxinhao/h200_microbench/sglang_dsr1/src/sglang_custom_allreduce_v2_latency_runner.py --world-sizes 8 --output-dir /mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313 --source-commit 41681fdcb",
+ "command": "/capture-public/envs/sglang0512/bin/python /capture-public/h200_microbench/sglang_dsr1/src/sglang_custom_allreduce_v2_latency_runner.py --world-sizes 8 --output-dir /capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313 --source-commit 41681fdcb",
  "environment": {
   "hardware_id": "nvidia_h200",
   "cuda_visible_devices": "0,1,2,3,4,5,6,7",
@@ -28,14 +28,14 @@
  "world_sizes": {
   "8": {
    "per_rank_raw": [
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank0.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank1.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank2.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank3.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank4.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank5.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank6.json",
-    "/mnt/public/yangxinhao/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank7.json"
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank0.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank1.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank2.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank3.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank4.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank5.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank6.json",
+    "/capture-public/h200_microbench/sglang_dsr1/runs/ar_ws8_20260927_1313/ws8_rank7.json"
    ],
    "summary": [
     {

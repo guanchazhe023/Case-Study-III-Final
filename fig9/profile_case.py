@@ -118,20 +118,11 @@ with Simulation(cfg,cell_init_workers=args.workers,preinspect_model=not args.no_
                 events["arrival"] += 1
                 return arrive(request)
             sim._arrive = observe_arrival
-    if args.no_compact:
-        # Probe only. Keep prediction and phase formation inside the worker.
-        # On a shared link there are no fixed completion times to seal.
-        for executor in sim.executors.values():
-            assert executor.link_contention and executor._admission_fence is not None
-            executor._admission_fence = None
     if args.placement == "cell":
         def reject_parent_prediction(*a, **kw):
             raise AssertionError("unexpected compute prediction in Engine")
-        for executor in sim.executors.values():
-            executor.predictor.estimate=reject_parent_prediction
-            executor._price=reject_parent_prediction
-            if live:
-                executor.pricing.runtime_phases=reject_parent_prediction
+        for cell in sim.cells.values():
+            cell.execution.predict_plan = reject_parent_prediction
     if stages:
         import stage_probe
         host_probe=stage_probe.install_main(sim)
@@ -151,7 +142,7 @@ with Simulation(cfg,cell_init_workers=args.workers,preinspect_model=not args.no_
         assert len(workers)==len({w["pid"] for w in workers.values()})==args.cells
         assert os.getpid() not in {w["pid"] for w in workers.values()}
         assert sum(w["batches"] for w in workers.values())==report["counts"]["batches"]
-        assert report["counts"]["runtime" if live else "cell"]==report["counts"]["batches"]
+        assert report["counts"]["detail"]==report["counts"]["batches"]
         assert all(view["pending_request_count"]==0 for view in sim.cell_loads().values())
         assert all(sim.request_view(r["id"])["generated_tokens"]==r["output_tokens"] for r in requests)
         sessions={r.get("session_id") for r in requests if r.get("session_id") is not None}

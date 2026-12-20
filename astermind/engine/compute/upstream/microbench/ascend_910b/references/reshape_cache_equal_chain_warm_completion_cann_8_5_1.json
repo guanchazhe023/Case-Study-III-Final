@@ -4,7 +4,7 @@
   "software_identity": {
     "cann_toolkit_version": "8.5.1",
     "cann_toolkit_inner_version": "V100R001C25SPC002B220",
-    "container": "yxh_midlayer_serving_910b1",
+    "container": "capture-container-2",
     "npu_smi_version": "25.2.3"
   },
   "evidence_kind": "independent_cache_steady_equal_head_copy_chain_completion_microbenchmark",
@@ -25,13 +25,13 @@
     "forward_domain": "exact CANN key-200 one-token-per-worker cells at worker counts 2, 4, 8, or 16 and payloads 1024 or 2048 bytes; no interpolation, extrapolation, or repeated-token reuse"
   },
   "capture": {
-    "owner": "kernel-accuracy-vector",
+    "owner": "capture-owner-4c0f2645f650",
     "baseline_commit": "cd50f517e025443a6b340144e695d2a45dfce0bf",
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_ids": [3, 7],
-    "source_snapshot": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/kv_equal_chain_warm_v2_cd50f517_20260906_d7/source_snapshot",
-    "binary": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/kv_equal_chain_warm_v2_cd50f517_20260906_d7/build/reshape_cache_equal_chain",
+    "source_snapshot": "/capture-workspace/profiler_output/microbench/ascend_910b/kv_equal_chain_warm_v2_cd50f517_20260906_d7/source_snapshot",
+    "binary": "/capture-workspace/profiler_output/microbench/ascend_910b/kv_equal_chain_warm_v2_cd50f517_20260906_d7/build/reshape_cache_equal_chain",
     "binary_sha256": "b0ecad0040476d3993ceb214e9dc2d8b8ea6068f99085dd1226bc0b05c8b8f86",
     "runner_command": "python3 <snapshot>/reshape_cache_equal_chain_runner.py --binary <binary> --device-id <3|7> --run-id <unique-run-id> --campaign equal_midworkers_warm --warmup-launches 16",
     "report_command": "python3 <snapshot>/reshape_cache_equal_chain_report.py --campaign equal_midworkers_warm --warmup-launches 16 <run01.csv> <run02.csv> <run03.csv>",
@@ -43,7 +43,7 @@
     "CMakeLists.txt": "369ae5e5810e82ed1162c3d5029921e8ab47458143fa303d931ddbb520be4a07",
     "reshape_cache_equal_chain_kernel.cpp": "6ab62105e73e71ea70cedfb3fc57bb5bd3ad62d0e1adb7b27f88751461774e93",
     "reshape_cache_equal_chain_main.cpp": "a0f3e51132e8210d47dcecaed01606a240dd305b157e4c6e76f0be870d6a6488",
-    "reshape_cache_equal_chain_runner.py": "4353593b6579cf9121b0c210c3a5dd2e9d3cbc23ac0dca1994c66db88df2e245",
+    "reshape_cache_equal_chain_runner.py": "4f2a406ce290db9946ec2fdfcc45bdec5b919f084151264a43b7307f1f9c2db9",
     "reshape_cache_equal_chain_report.py": "ffd5fae6a3b7ba33a00b6e15186ae8c2ba9fdfb16a1d5703c483a8698d42766f"
   },
   "probe_contract": {

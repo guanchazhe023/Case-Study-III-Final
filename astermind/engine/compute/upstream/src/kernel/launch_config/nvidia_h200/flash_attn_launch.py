@@ -503,7 +503,8 @@ def _select_v030_gqa_forward_specs(
         parts.append(KernelSpec(
             kind=KernelKind.VECTOR, hardware_id=hardware.hardware_id,
             shape={"batch": batch}, dtype="int32", variant="fa3_prepare_varlen",
-            launch=select_fa3_prepare_varlen_launch(batch)))
+            launch=select_fa3_prepare_varlen_launch(batch),
+            attributes={"num_splits_static": static_splits}))
     parts.append(main)
     if static_splits > 1:
         rows = 16 if d == 64 else 8
@@ -1111,7 +1112,8 @@ def select_fa3_mla_forward_specs(
         parts.append(KernelSpec(
             kind=KernelKind.VECTOR, hardware_id=hardware.hardware_id,
             shape={"batch": shape["batch"]}, dtype="int32", variant="fa3_prepare_varlen",
-            launch=select_fa3_prepare_varlen_launch(shape["batch"])))
+            launch=select_fa3_prepare_varlen_launch(shape["batch"]),
+            attributes={"num_splits_static": main_launch.tiling.num_kv_splits}))
     parts.append(main)
     splits = main_launch.tiling.num_kv_splits
     if splits > 1:
@@ -1191,7 +1193,8 @@ def _select_fa3_split_prefill_specs(shape, dtype, attributes, hardware, *,
         parts.append(KernelSpec(
             kind=KernelKind.VECTOR, hardware_id=hardware.hardware_id,
             shape={"batch": batch}, dtype="int32", variant="fa3_prepare_varlen",
-            launch=select_fa3_prepare_varlen_launch(batch)))
+            launch=select_fa3_prepare_varlen_launch(batch),
+            attributes={"num_splits_static": splits}))
     return (*parts, main, combine)
 
 
@@ -1260,7 +1263,8 @@ def select_v030_sparse_mla_forward_specs(shape, dtype, attributes, hardware, *, 
                 pipeline_depth=2, num_kv_splits=splits), parameters=main_parameters))
     parts = [KernelSpec(kind=KernelKind.VECTOR, hardware_id=hardware.hardware_id,
         shape={"batch": batch}, dtype="int32", variant="fa3_prepare_varlen",
-        launch=select_fa3_prepare_varlen_launch(batch)), main]
+        launch=select_fa3_prepare_varlen_launch(batch),
+        attributes={"num_splits_static": splits}), main]
     if splits > 1:
         combine_shape = {name: shape[name] for name in ("batch", "q_len", "kv_len", "num_query_heads")}
         combine_shape.update({"head_dim": 512, "num_kv_heads": 1})

@@ -25,8 +25,8 @@ class StaticCommunication(RuntimeCommunication):
         self.stats['static_transfers'] = 0
 
     def submit(self, operator, on_complete, on_failure=None, *, task_id=None, deadline_s=None,
-               batch_memo=None):
-        from astermind.engine.compute.fast_mode.quote import BatchCommunication
+               prepared=None):
+        from astermind.engine.comm.static_quote import BatchCommunication
         from .operator import OperatorEstimate
 
         self.serial += 1
@@ -35,11 +35,10 @@ class StaticCommunication(RuntimeCommunication):
 
         def attempt():
             try:
-                quote = BatchCommunication(self)
-                if batch_memo is None:
-                    duration = quote(operator)
+                if prepared is not None and not prepared.waves:
+                    duration = Time.from_ns(prepared.estimate.duration_ns)
                 else:
-                    duration = batch_memo.price(quote, operator, lambda selected: selected(operator))
+                    duration = BatchCommunication(self)(operator)
             except NoRouteError:
                 self.waiting[identity] = attempt
                 return

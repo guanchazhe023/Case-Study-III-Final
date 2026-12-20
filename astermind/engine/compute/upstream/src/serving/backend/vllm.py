@@ -398,12 +398,19 @@ class VLLMSchedulerConfig:
     async_terminal_guard_source: str | None = None
     speculative_method: str = "mtp"
     dspark_draft_model: str | None = None
+    emit_glm_mtp_source_inputs: bool = False
     # Optional Cell policy for scheduler-only projections. None retains the adapter defaults.
     chunked_prefill_override: bool | None = None
     long_prefill_token_threshold: int = 0
     kv_pool_blocks: int | None = None
 
     def __post_init__(self) -> None:
+        if type(self.emit_glm_mtp_source_inputs) is not bool:
+            raise TypeError("GLM MTP source export requires a boolean")
+        if self.emit_glm_mtp_source_inputs and (
+                self.scheduler_version != "0.30.0" or self.speculative_method != "mtp"
+                or self.mtp_num_speculative_tokens < 1 or self.prefix_cache_mode != "trace"):
+            raise ValueError("GLM MTP native source export requires explicit0.30 MTP and length-only trace inputs")
         if self.kv_pool_blocks is not None and (type(self.kv_pool_blocks) is not int or self.kv_pool_blocks < 2):
             raise ValueError("kv_pool_blocks must include the reserved block and at least one usable block")
         if self.chunked_prefill_override is not None and type(self.chunked_prefill_override) is not bool:
@@ -482,7 +489,9 @@ class VLLMSchedulerConfig:
                 self.mtp_num_speculative_tokens,
                 self.mtp_fixed_accepted_tokens) < 0:
             raise ValueError("vLLM MTP token counts cannot be negative")
-        if self.dspark_draft_model is not None or self.dspark_source_inputs_by_step is not None:
+        # Numerical first-proposal frames opt into a narrower contract than
+        # the existing CPU Scheduler/cache projection with a paired draft.
+        if self.dspark_source_inputs_by_step is not None:
             from src.serving.workload.runtime_inputs import DSparkFirstProposalInputs
             if (type(self.dspark_draft_model) is not str or not self.dspark_draft_model
                     or not isinstance(self.dspark_source_inputs_by_step,Mapping) or not self.dspark_source_inputs_by_step
@@ -959,6 +968,8 @@ def normalize_mtp_scenario_manifest(value: Any) -> dict[str, object]:
             assumption_manifest["mean_acceptance_rate"],
             assumption_manifest["root_seed"],
             assumption_manifest["request_stream_sha256"],
+            (assumption_manifest["sampling_key"] if "sampling_key" in assumption_manifest
+             else "step_stream_v1"),
         )
         config = VLLMSchedulerConfig(
             "mtp-scenario-contract",
@@ -1014,6 +1025,23 @@ def _bind_vllm030_source_cache_projection(backend, scheduler_config, budgets, la
             "native_worker_index": stage * tp + lane, "allocated_tensor_bytes": native_arenas[stage * tp + lane],
             "cache_content_scope": "source_stage_cache_not_runtime_model_observed"}
             for stage in range(pp) for c in range(cp) for lane in range(tp)))
+
+def _validated_request_queue_snapshot(value) -> dict:
+    fields = {"waiting_request_ids", "running_request_ids", "deferred_request_ids",
+        "pending_step_ids", "P_retained_request_ids", "D_reserved_request_ids"}
+    if type(value) is not dict or set(value) != fields:
+        raise ValueError("native queue snapshot has invalid fields")
+    for name, identifiers in value.items():
+        if (type(identifiers) is not tuple
+                or any(not isinstance(identifier, str) or not identifier for identifier in identifiers)
+                or len(identifiers) != len(set(identifiers))):
+            raise ValueError(f"native queue snapshot has invalid {name}")
+    request_queues = (value["waiting_request_ids"], value["running_request_ids"], value["deferred_request_ids"])
+    flattened = tuple(identifier for queue in request_queues for identifier in queue)
+    if len(flattened) != len(set(flattened)):
+        raise ValueError("native waiting, running and deferred queues overlap")
+    return value
+
 
 class VLLMBackend:
     """Framework-independent facade over a vLLM scheduler control plane.
@@ -1150,7 +1178,6 @@ class VLLMBackend:
         if ((config.role not in ("colocated", "prefill", "decode")
                 and worker_role_operator_group(config.role) != "attention")
                 or (not ordinary_async and config.scheduler_pipeline_depth != 1)
-                or (scheduler_config.pipeline_parallel_size != 1 and config.role != "colocated")
                 or (scheduler_config.async_scheduling and not ordinary_async)
                 or (scheduler_config.enable_prefix_caching
                     and scheduler_config.prefix_cache_mode != "trace_no_hit"
@@ -1211,14 +1238,25 @@ class VLLMBackend:
         glm_pd_source = (model.model_type == "glm_moe_dsa"
             and model.model_id in ("zai-org/GLM-5.2", "zai-org/GLM-5.2-FP8", "zai-org/GLM-5.3")
             and model.num_attention_heads % scheduler_config.tensor_parallel_size == 0
-            and scheduler_config.mtp_num_speculative_tokens == 0)
+            and (scheduler_config.mtp_num_speculative_tokens == 0
+                or (config.role == "decode" and scheduler_config.pipeline_parallel_size == 1
+                    and not scheduler_config.enable_expert_parallel)))
         kimi_pd_source = (model.model_id == "moonshotai/Kimi-K2.6"
             and scheduler_config.enable_expert_parallel
             and vllm030_supports_expert_parallel_cache(model, scheduler_config.tensor_parallel_size)
             and scheduler_config.mtp_num_speculative_tokens == 0)
+        llama_pd_source = (model.model_type == "llama"
+            and model.attention_layout == "standard_gqa"
+            and scheduler_config.tensor_parallel_size == 1
+            and scheduler_config.pipeline_parallel_size == 1
+            and scheduler_config.context_parallel_size == 1
+            and scheduler_config.data_parallel_size == 1
+            and not scheduler_config.enable_expert_parallel
+            and scheduler_config.mtp_num_speculative_tokens == 0)
         if (config.role in ("prefill", "decode")
-                and model.model_type not in ("qwen3", "qwen3_moe") and not (glm_pd_source or kimi_pd_source)):
-            raise NotImplementedError("0.30 metadata PD bridge requires Qwen3, GLM TP8 EP1/8 or K2.6 EP8 MTP-off pools")
+                and model.model_type not in ("qwen3", "qwen3_moe")
+                and not (llama_pd_source or glm_pd_source or kimi_pd_source)):
+            raise NotImplementedError("0.30 metadata PD bridge requires Qwen3, ordinary Llama TP1, GLM or K2.6 supported pools")
         if worker_role_operator_group(config.role) == "attention" and (
                 model.model_type not in ("qwen3", "llama", "qwen3_moe")
                 or scheduler_config.tensor_parallel_size not in ((1, 2) if config.role == "attention" else (1,))
@@ -1243,12 +1281,14 @@ class VLLMBackend:
                     raise ValueError("DSpark native draft differs from its declared checkpoint")
             else:
                 validate_vllm030_glm_mtp_config(native, model)
-            expected_depth = 5 if scheduler_config.speculative_method == "dspark" else 2
-            if (config.role != "colocated" or scheduler_config.pipeline_parallel_size > model.num_hidden_layers
-                    or scheduler_config.mtp_num_speculative_tokens != expected_depth
-                    or scheduler_config.mtp_acceptance_policy != "fixed_count"
+            legal_role = (config.role == "colocated" or (
+                scheduler_config.speculative_method == "mtp" and config.role == "decode"
+                and scheduler_config.pipeline_parallel_size == 1))
+            if (not legal_role or scheduler_config.pipeline_parallel_size > model.num_hidden_layers
+                    or (scheduler_config.speculative_method == "dspark" and scheduler_config.mtp_num_speculative_tokens != 5)
+                    or scheduler_config.mtp_acceptance_policy not in ("fixed_count", "maximum_entropy")
                     or native.speculative_config.num_speculative_tokens != scheduler_config.mtp_num_speculative_tokens):
-                raise NotImplementedError("0.30 MTP bridge requires colocated GLM nonempty PP depth2 and explicit fixed-count acceptance")
+                raise NotImplementedError("0.30 MTP bridge requires GLM sequential whole-shard TP colocated/nonempty PP or PD decode/PP1 and explicit acceptance")
         elif native.speculative_config is not None:
             raise ValueError("0.30 native Scheduler unexpectedly enables speculation")
         if (native.parallel_config.pipeline_parallel_size != scheduler_config.pipeline_parallel_size
@@ -1421,7 +1461,6 @@ class VLLMBackend:
             "shared_cache_arena_bytes_by_rank": tuple(arena_bytes_by_rank),
             "model_feedback_source": "synthetic length-only simulator token feedback; not model sampling",
             "requested_dtype": scheduler_config.dtype,
-            "effective_dtype": effective_dtype,
             "cache_dtype": native.cache_config.cache_dtype,
             "effective_chunked_prefill": native.scheduler_config.enable_chunked_prefill,
             "requested_prefix_caching": scheduler_config.enable_prefix_caching,
@@ -1646,7 +1685,7 @@ class VLLMBackend:
                         _bind_vllm030_source_cache_projection(child, local_settings,
                             available_memory_by_rank[start:end], supported_layouts_by_rank[start:end])
                 if session_storage:
-                    from astermind.engine.compute.fast_mode.dp_session import SessionDataParallel
+                    from astermind.engine.compute.offline.dp_session import SessionDataParallel
 
                     control = SessionDataParallel(tuple(children), pool_name=pool_name,
                                                   source_scheduler_config=scheduler_config)
@@ -1797,6 +1836,10 @@ class VLLMBackend:
     def reserve_pd_destination(self, request: RequestSpec):
         return self._control_plane.reserve_pd_destination(request)
 
+    def try_reserve_pd_destination(self, request: RequestSpec):
+        """Return native block groups, or None while destination KV is full."""
+        return self._control_plane.try_reserve_pd_destination(request)
+
     def plan_step(self, virtual_time_s: float):
         return self._control_plane.plan_step(virtual_time_s)
 
@@ -1917,6 +1960,14 @@ class VLLMBackend:
             raise TypeError("vLLM control_plane.has_work() must return boolean")
         return result
 
+    def request_queue_snapshot(self) -> dict:
+        """Read native queue membership, independently of client concurrency."""
+        from src.serving.backend.vllm_scheduler_process import VLLMSchedulerProcess
+        if (not isinstance(self._control_plane, VLLMSchedulerProcess)
+                or self.runtime_info["gpu_worker_processes_started"] != 0):
+            raise NotImplementedError("native queue observation requires an isolated CPU Scheduler process")
+        return self._control_plane.request_queue_snapshot()
+
     def close(self) -> None:
         try:
             if hasattr(self._control_plane, "close"):
@@ -1927,6 +1978,14 @@ class VLLMBackend:
         finally:
             if self._in_process_model_directory is not None:
                 self._in_process_model_directory.cleanup()
+
+    def abort_observation(self) -> None:
+        """Cancel an explicitly finite CPU observation with unfinished work."""
+        from src.serving.backend.vllm_scheduler_process import VLLMSchedulerProcess
+        if (not isinstance(self._control_plane, VLLMSchedulerProcess)
+                or self.runtime_info["gpu_worker_processes_started"] != 0):
+            raise NotImplementedError("censored observations require an isolated CPU Scheduler process")
+        self._control_plane.abort_observation()
 
 
 
@@ -2062,6 +2121,9 @@ class _DataParallelControlPlane:
     def reserve_pd_destination(self, request):
         return self.replicas[self._select_replica(request.request_id)].reserve_pd_destination(request)
 
+    def try_reserve_pd_destination(self, request):
+        return self.replicas[self._select_replica(request.request_id)].try_reserve_pd_destination(request)
+
     def plan_step(self, virtual_time_s):
         if self._pending is not None:
             raise RuntimeError("synchronous DP step must complete before planning another")
@@ -2166,6 +2228,25 @@ class _DataParallelControlPlane:
             raise errors[0]
         if pending:
             raise RuntimeError("cannot close DP Schedulers with a pending group step")
+
+_EMPTY_NATIVE_PREEMPTION_PROGRESS = object()
+
+
+def _glm_mtp_first_pass_input_ids(schedule, embedding_ids, *, depth,
+                                dummy_token_id, drafter_executes):
+    """Emit the first draft frame in the target's source-declared packed order."""
+    from src.serving.workload.runtime_inputs import vllm_0_30_source_model_inputs
+    from src.serving.workload.traced_sampling import _mtp_retained_last_rows
+    packed, packed_ids, _ = vllm_0_30_source_model_inputs(
+        schedule, embedding_token_ids=embedding_ids, prompt_lengths=None,
+        num_speculative_tokens=depth)
+    if not drafter_executes:
+        return packed_ids
+    first = list(packed_ids[1:]) + [dummy_token_id]
+    for index in _mtp_retained_last_rows(packed.requests):
+        first[index] = dummy_token_id
+    return tuple(first)
+
 
 class _NativeVLLMControlPlane:
     def __init__(self, config: BackendConfig, scheduler_config: VLLMSchedulerConfig,
@@ -2314,6 +2395,11 @@ class _NativeVLLMControlPlane:
         self._pending: deque[tuple[BackendStep, Any]] = deque()
         self._pd_retained_blocks = {}
         self._pd_reserved_requests = {}
+        # Empty native preemption decisions have no executor work. Preserve
+        # their actual releases until the next model step, before allocations.
+        self._empty_preemption_releases: list[KVCacheEvent] = []
+        self._empty_preemption_ids: tuple[str, ...] = ()
+        self._unpublished_empty_preemptions: list[str] = []
         self._step_index = 0
         self._dspark_request_rows = _VLLM030RequestRows.empty(self.config.max_requests)
         self._accepted_request_ids: set[str] = set()
@@ -2749,18 +2835,50 @@ class _NativeVLLMControlPlane:
 
     def reserve_pd_destination(self, request):
         """Allocate the destination's real native cache before its copy starts."""
+        result = self.try_reserve_pd_destination(request)
+        if result is None:
+            raise ValueError("insufficient destination KV capacity for PD handoff")
+        return result
+
+    def try_reserve_pd_destination(self, request):
+        """Attempt an atomic native allocation without fabricating free KV.
+
+        A fresh request rejected by allocate_slots owns no blocks. Keep it out
+        of the reserved/admitted maps until a later causal completion frees KV.
+        Existing full-ISL native recompute admission also precedes new copies.
+        Invalid identities and mode declarations still raise immediately.
+        """
         if (not self.config.is_decode_only or request.output_tokens < 2
                 or request.prefix_hit_tokens or request.request_id in self._accepted_request_ids
                 or request.request_id in self._pd_reserved_requests):
             raise ValueError("invalid or duplicate PD destination reservation")
+        if (self.scheduler_config.scheduler_version == "0.30.0"
+                and self.scheduler.scheduler_reserve_full_isl):
+            for head in self.scheduler.waiting:
+                if head.status.name == "PREEMPTED":
+                    # A full-ISL native head must reclaim its sequence before
+                    # later external handoffs consume its just-freed pages.
+                    # Otherwise WAITING transferred prefixes can pin the
+                    # pool while native FCFS cannot readmit its local head.
+                    return None
+                break
         native = _make_native_request(self.vllm_config, request,
             dummy_token_id=self.scheduler_config.dummy_token_id,
             max_output_tokens=request.output_tokens,
             scheduler_version=self.scheduler_config.scheduler_version)
         manager = self.scheduler.kv_cache_manager
-        allocated = manager.allocate_slots(native, request.input_tokens)
+        if self.scheduler_config.scheduler_version == "0.30.0":
+            # Use the same native protection as async connector KV loads:
+            # a partially prefilling request still owns its remaining full
+            # sequence admission claim, even before those pages are allocated.
+            allocated = manager.allocate_slots(native, request.input_tokens,
+                reserved_blocks=self.scheduler._inflight_prefill_reserved_blocks())
+        elif self.scheduler_config.scheduler_version == "0.11.0":
+            allocated = manager.allocate_slots(native, request.input_tokens)
+        else:
+            raise ValueError("unsupported native PD reservation Scheduler version")
         if allocated is None:
-            raise ValueError("insufficient destination KV capacity for PD handoff")
+            return None
         native.num_computed_tokens = request.input_tokens
         native.append_output_token_ids(request.output_token_ids[0]
             if request.output_token_ids is not None else self.scheduler_config.dummy_token_id)
@@ -2815,6 +2933,19 @@ class _NativeVLLMControlPlane:
         return tuple(step.schedule.step_id for step, _ in self._pending)
 
     def plan_step(self, virtual_time_s: float) -> BackendStep | None:
+        seen = set()
+        while True:
+            self._empty_preemption_ids = ()
+            step = self._plan_step_once(virtual_time_s)
+            if step is not _EMPTY_NATIVE_PREEMPTION_PROGRESS:
+                return step
+            preempted = set(self._empty_preemption_ids)
+            if (not preempted or not preempted.issubset(self._requests)
+                    or seen.intersection(preempted)):
+                raise RuntimeError("native empty preemption control did not advance")
+            seen.update(preempted)
+
+    def _plan_step_once(self, virtual_time_s: float) -> Any:
         if (self.scheduler_config.simple_cpu_offload_bytes_per_rank is not None
                 and not self._modeled_simple_cpu_offload_enabled):
             raise NotImplementedError(
@@ -3011,11 +3142,37 @@ class _NativeVLLMControlPlane:
             scheduled_counts[normalized_id] = _vllm_integer(
                 count, "scheduled token count")
         if not scheduled_counts:
+            if (preempted_request_ids
+                    and self.scheduler_config.scheduler_version == "0.30.0"
+                    and not self.scheduler_config.async_scheduling
+                    and not self._modeled_simple_cpu_offload_enabled):
+                releases = tuple(event for request_id in preempted_request_ids
+                    for event in self._capacity_events(request_id,
+                        KVCacheAction.RELEASE, blocks_before_native[request_id],
+                        blocks_after_native[request_id]))
+                if not releases:
+                    raise RuntimeError("empty native preemption freed no KV capacity")
+                if set(preempted_request_ids).intersection(self._unpublished_empty_preemptions):
+                    raise RuntimeError("native empty preemption repeated before model progress")
+                self._empty_preemption_releases.extend(releases)
+                self._unpublished_empty_preemptions.extend(preempted_request_ids)
+                self._empty_preemption_ids = tuple(preempted_request_ids)
+                # v0.30 skips WAITING after any RUNNING preemption. Repeat
+                # only this proven state transition, at the same virtual time.
+                return _EMPTY_NATIVE_PREEMPTION_PROGRESS
             if self._pending or self._pd_retained_blocks:
                 # EngineCore can ask the Scheduler for another batch while an
                 # earlier executor future is still outstanding.  An empty
                 # decision is the source state machine's signal to wait for
                 # the oldest future; it does not consume another slot.
+                return None
+            if self._pd_reserved_requests:
+                if not self.config.is_decode_only:
+                    raise RuntimeError("PD destination capacity wait requires a decode pool")
+                # These blocks belong to already reserved, in-transit
+                # handoffs. Only their real dispatch/completion can unblock
+                # the native waiting queue; the multi-pool event owner must
+                # provide that cause or report its ordinary deadlock.
                 return None
             if self._modeled_simple_cpu_offload_enabled:
                 if load_events or not any(
@@ -3036,7 +3193,11 @@ class _NativeVLLMControlPlane:
                 self._pending.append((step, native_output))
                 self._step_index += 1
                 return step
-            raise RuntimeError("vLLM Scheduler returned an empty step while work remains")
+            raise RuntimeError(
+                "vLLM Scheduler returned an empty step while work remains: "
+                f"pool={self.config.pool_name!r}, role={self.config.role!r}")
+        preempted_request_ids, preemption_releases = self._preemption_step_payload(
+            preempted_request_ids, blocks_before_native, blocks_after_native)
         untracked_scheduled_ids = set(scheduled_counts) - set(
             decision_scope_ids)
         if untracked_scheduled_ids:
@@ -3044,6 +3205,7 @@ class _NativeVLLMControlPlane:
                 "vLLM scheduled requests outside the bounded decision scope: "
                 f"{sorted(untracked_scheduled_ids)!r}")
         scheduled_spec_tokens = {}
+        scheduled_padding_tokens = {}
         for request_id, token_ids in (
                 native_output.scheduled_spec_decode_tokens.items()):
             normalized_id = _vllm_request_id(request_id)
@@ -3060,7 +3222,22 @@ class _NativeVLLMControlPlane:
                 for token_id in token_ids
             )
             proposed_tokens = draft_tokens_before_native[normalized_id]
-            if normalized_tokens != proposed_tokens[:len(normalized_tokens)]:
+            # Scheduler.schedule (0.30) pads a newly admitted decode with -1
+            # when prompt KV and the P seed are present but no draft exists.
+            # These rows are not proposals and never enter the A60 draw.
+            padding = (
+                self.scheduler_config.scheduler_version == "0.30.0"
+                and self.config.is_decode_only and not proposed_tokens
+                and bool(normalized_tokens)
+                and normalized_tokens == (-1,) * len(normalized_tokens)
+                and len(normalized_tokens) == self.scheduler_config.mtp_num_speculative_tokens
+                and scheduled_counts[normalized_id] == len(normalized_tokens) + 1
+                and computed_before_native[normalized_id] >= self._requests[normalized_id].input_tokens)
+            if padding:
+                if self.scheduler_config.mtp_acceptance_replay is not None:
+                    raise NotImplementedError("MTP replay schema does not represent native padding rows")
+                scheduled_padding_tokens[normalized_id] = len(normalized_tokens)
+            elif normalized_tokens != proposed_tokens[:len(normalized_tokens)]:
                 raise RuntimeError(
                     "vLLM scheduled speculative tokens are not a prefix of "
                     f"the installed proposal for {normalized_id!r}")
@@ -3123,6 +3300,15 @@ class _NativeVLLMControlPlane:
                 raise RuntimeError(
                     "MTP acceptance replay drafter execution disagrees with "
                     f"the native Scheduler at step {self._step_index}")
+        if (self.scheduler_config.scheduler_version == "0.30.0"
+                and self.scheduler.use_v2_model_runner):
+            # Pinned Scheduler.schedule moves resumed requests into
+            # scheduled_new_reqs for MRV2 and clears its cached resume set.
+            # Preserve the native PREEMPTED transition rather than treating
+            # a freshly transferred worker record as a newly arrived request.
+            resumed_request_ids = _vllm030_v2_resumed_request_ids(
+                native_output.scheduled_new_reqs, resumed_request_ids,
+                status_before_native)
         resumed_set = set(resumed_request_ids)
         scheduled_ids = set(scheduled_counts)
         if not resumed_set.issubset(scheduled_ids):
@@ -3152,16 +3338,7 @@ class _NativeVLLMControlPlane:
         scheduled_requests = []
         generated_tokens = {}
         finished_request_ids = []
-        cache_events = [
-            event
-            for request_id in preempted_request_ids
-            for event in self._capacity_events(
-                request_id,
-                KVCacheAction.RELEASE,
-                blocks_before_native[request_id],
-                blocks_after_native[request_id],
-            )
-        ]
+        cache_events = list(preemption_releases)
         for request_id, count in scheduled_counts.items():
             if count <= 0:
                 raise ValueError(
@@ -3299,7 +3476,9 @@ class _NativeVLLMControlPlane:
                 if request_id in scheduled_spec_tokens
                 else 0
             )
-            if verified_tokens > proposed_tokens:
+            padding_tokens = (scheduled_padding_tokens[request_id]
+                if request_id in scheduled_padding_tokens else 0)
+            if verified_tokens > proposed_tokens + padding_tokens:
                 raise RuntimeError(
                     "vLLM verified more MTP tokens than were proposed for "
                     f"{request_id!r}")
@@ -3378,7 +3557,9 @@ class _NativeVLLMControlPlane:
                     generated_tokens[request_id] = 0
                     next_proposed_tokens = 0
                 else:
-                    if expected_replay_request is not None:
+                    if padding_tokens:
+                        accepted_tokens = 0
+                    elif expected_replay_request is not None:
                         accepted_tokens = (
                             expected_replay_request.mtp_accepted_tokens)
                     elif (verified_tokens
@@ -3395,6 +3576,8 @@ class _NativeVLLMControlPlane:
                                 f"{self._step_index}"),
                             request_id=request_id,
                             proposed_tokens=verified_tokens,
+                            output_tokens_before=(generated_before if assumption.sampling_key
+                                == "request_output_prefix_v1" else None),
                         )
                     elif verified_tokens:
                         accepted_tokens = min(
@@ -3422,7 +3605,7 @@ class _NativeVLLMControlPlane:
                 mtp_proposer_mode = "disabled"
                 mtp_source_kind = "disabled"
                 mtp_source_id = "disabled"
-            elif proposed_tokens or proposer_tokens:
+            elif proposed_tokens or verified_tokens or padding_tokens or proposer_tokens:
                 mtp_proposer_mode = "padded"
                 mtp_source_kind = (
                     "replay_observation"
@@ -3457,6 +3640,7 @@ class _NativeVLLMControlPlane:
                     raw_model_output_tokens=raw_model_output_tokens,
                     mtp_proposed_tokens=proposed_tokens,
                     mtp_verified_tokens=verified_tokens,
+                    mtp_padding_tokens=padding_tokens,
                     mtp_accepted_tokens=accepted_tokens,
                     mtp_proposer_tokens=proposer_tokens,
                     mtp_next_proposed_tokens=next_proposed_tokens,
@@ -3569,9 +3753,67 @@ class _NativeVLLMControlPlane:
                     drafts = scheduled_spec_tokens[request.request_id]
                     if len(drafts) != request.mtp_verified_tokens:
                         raise RuntimeError("native scheduled draft IDs do not cover the declared verification rows")
-                    scheduled_ids.extend(_vllm_integer(token_id, "scheduled speculative input token ID") for token_id in drafts)
+                    # GPUModelRunner._calc_spec_decode_metadata gathers the
+                    # original -1 IDs, then _preprocess clamps embedding IDs.
+                    scheduled_ids.extend(max(0, _vllm_integer(token_id,
+                        "scheduled speculative input token ID")) for token_id in drafts)
             if not unresolved_input_ids:
                 embedding_ids = tuple(scheduled_ids)
+        worker_request_state = None
+        if self.scheduler_config.emit_glm_mtp_source_inputs:
+            if model_source_inputs is not None:
+                raise ValueError("GLM MTP source frame has two owners")
+            if (embedding_ids is None or len(embedding_ids) != schedule.token_count
+                    or any(self._requests[r.request_id].prompt_token_ids is not None
+                        or self._requests[r.request_id].output_token_ids is not None for r in schedule.requests)):
+                raise ValueError("GLM MTP automatic source frames require declared synthetic length-only token feedback")
+            from src.serving.workload.runtime_inputs import V32PaddedMTPInputs
+            depth = self.scheduler_config.mtp_num_speculative_tokens
+            ids = (self.scheduler_config.dummy_token_id,) * len(schedule.requests)
+            expected_ids = tuple(token for request in schedule.requests
+                for token in ((self.scheduler_config.dummy_token_id,)
+                    * (request.scheduled_tokens - request.mtp_padding_tokens)
+                    + (0,) * request.mtp_padding_tokens))
+            if embedding_ids != expected_ids:
+                raise ValueError("GLM synthetic frame IDs disagree with native placeholder clamp")
+            if any(request.mtp_proposer_mode == "padded" for request in schedule.requests):
+                # GPUModelRunner runs the step-global first-pass shift on the
+                # same packed batch the target forward consumes, and replaces
+                # one retained row per request in packed request order.
+                first_draft_ids = _glm_mtp_first_pass_input_ids(
+                    schedule, embedding_ids, depth=depth,
+                    dummy_token_id=self.scheduler_config.dummy_token_id,
+                    drafter_executes=mtp_drafter_executes)
+                model_source_inputs = V32PaddedMTPInputs(
+                    request_ids=tuple(r.request_id for r in schedule.requests),
+                    source_kind="declared_synthetic",
+                    source_id="vllm030-length-only/" + self.scheduler_config.mtp_acceptance_source_id,
+                    draft_input_token_ids=(tuple(first_draft_ids),) + (ids,) * (depth - 1),
+                    discarded_rows=tuple(_vllm030_discard_sampled_tokens(
+                        computed_tokens=request.computed_tokens,
+                        scheduled_tokens=request.scheduled_tokens,
+                        num_tokens=self.scheduler.requests[request.request_id].num_tokens)
+                        for request in schedule.requests),
+                    block_size_tokens=self.config.kv_block_size_tokens,
+                    parallel_drafting=False, use_local_argmax_reduction=False, probabilistic=False)
+        if (self.scheduler_config.scheduler_version == "0.30.0"
+                and self.scheduler_config.mtp_num_speculative_tokens == 0
+                and self.scheduler_config.pipeline_parallel_size == 1
+                and self.scheduler_config.max_model_len is not None):
+            # The ordinary fresh V2 worker receives the whole prompt, even
+            # when only a chunk is scheduled. Resumed/prefix-hit admissions
+            # require their actual extended payload and remain unavailable.
+            new_data = native_output.scheduled_new_reqs
+            new_ids = tuple(data.req_id for data in new_data)
+            cached_ids = tuple(native_output.scheduled_cached_reqs.req_ids)
+            if (all(data.num_computed_tokens == 0 and data.prompt_token_ids is not None for data in new_data)
+                    and len(set(new_ids + cached_ids)) == len(new_ids) + len(cached_ids)
+                    and set(new_ids + cached_ids) == set(native_output.num_scheduled_tokens)):
+                from src.serving.host_timing import WorkerRequestState
+                worker_request_state = WorkerRequestState("vllm_0_30_0", self.config.max_requests,
+                    self.scheduler_config.max_model_len, len(cached_ids),
+                    len(set(native_output.finished_req_ids).union(native_output.preempted_req_ids)),
+                    len(new_ids), sum(len(data.prompt_token_ids) for data in new_data), self.config.kv_block_size_tokens)
         step = BackendStep(
             schedule=schedule,
             kv_cache_events=tuple(cache_events),
@@ -3594,6 +3836,7 @@ class _NativeVLLMControlPlane:
                 else "vllm_length_only_simulation")
                 if embedding_ids is not None else None),
             model_source_inputs=model_source_inputs,
+            worker_request_state=worker_request_state,
         )
         if replay_step is not None:
             actual_replay_step = mtp_acceptance_step_from_backend_step(
@@ -3603,6 +3846,8 @@ class _NativeVLLMControlPlane:
                     "MTP acceptance replay outcome disagrees with the native "
                     f"Scheduler at step {self._step_index}: "
                     f"expected={replay_step!r}, actual={actual_replay_step!r}")
+        self._empty_preemption_releases.clear()
+        self._unpublished_empty_preemptions.clear()
         self._pending.append((step, native_output))
         self._step_index += 1
         return step
@@ -3945,6 +4190,25 @@ class _NativeVLLMControlPlane:
             return result or pending_push
         return result
 
+    def request_queue_snapshot(self) -> dict:
+        """Snapshot actual Scheduler containers without scheduling or feedback.
+
+        Native running membership may include a submitted executor step. It
+        is a control-plane state, not a measurement of physical GPU activity.
+        PD ownership not yet admitted to the Scheduler stays separate.
+        """
+        if self.scheduler_config.scheduler_version != "0.30.0":
+            raise NotImplementedError("native queue snapshots currently bind vLLM0.30")
+        result = {
+            "waiting_request_ids": tuple(request.request_id for request in self.scheduler.waiting),
+            "running_request_ids": tuple(request.request_id for request in self.scheduler.running),
+            "deferred_request_ids": tuple(request.request_id for request in self._deferred_requests),
+            "pending_step_ids": tuple(step.schedule.step_id for step, _ in self._pending),
+            "P_retained_request_ids": tuple(sorted(self._pd_retained_blocks)),
+            "D_reserved_request_ids": tuple(sorted(self._pd_reserved_requests)),
+        }
+        return _validated_request_queue_snapshot(result)
+
     def close(self) -> None:
         if self.has_work():
             raise RuntimeError("cannot close a prepared vLLM bridge with unfinished work")
@@ -4025,6 +4289,17 @@ class _NativeVLLMControlPlane:
             token_end=end,
             bytes=event_bytes,
         )
+
+    def _preemption_step_payload(self, current_ids, before_blocks, after_blocks):
+        """Publish prior empty controls with the next actual executor step."""
+        ids = tuple(self._unpublished_empty_preemptions) + tuple(current_ids)
+        if len(ids) != len(set(ids)):
+            raise RuntimeError("native preemption repeated before publication")
+        releases = tuple(self._empty_preemption_releases) + tuple(
+            event for request_id in current_ids
+            for event in self._capacity_events(request_id, KVCacheAction.RELEASE,
+                before_blocks[request_id], after_blocks[request_id]))
+        return ids, releases
 
     def _capacity_events(
         self,
@@ -5360,6 +5635,35 @@ def _make_native_request(
         block_hasher=block_hasher,
         **version_fields,
     )
+
+
+def _vllm030_v2_resumed_request_ids(new_requests, cached_resumed_ids,
+                                   status_before):
+    """Read MRV2 resume ownership from native new records and prior states."""
+    if cached_resumed_ids:
+        raise RuntimeError("vLLM 0.30 MRV2 cannot retain cached resume flags")
+    new_ids = tuple(_vllm_request_id(request.req_id) for request in new_requests)
+    if len(new_ids) != len(set(new_ids)):
+        raise ValueError("vLLM 0.30 MRV2 new request IDs contain duplicates")
+    if not set(new_ids).issubset(status_before):
+        raise ValueError("vLLM 0.30 MRV2 new record has an unknown request")
+    return tuple(request_id for request_id in new_ids
+                 if status_before[request_id] == "PREEMPTED")
+
+
+def _vllm030_discard_sampled_tokens(*, computed_tokens, scheduled_tokens, num_tokens):
+    """GMR _prepare_inputs discard mask, before sampling/output clipping.
+
+    gpu_model_runner.py uses optimistic_seq_lens < CachedRequestState.num_tokens.
+    The bridge's schedule base plus its physical row count is that same
+    optimistic sequence length. Native Request.num_tokens excludes drafts.
+    """
+    computed = _vllm_integer(computed_tokens, "sample discard computed tokens")
+    scheduled = _vllm_integer(scheduled_tokens, "sample discard scheduled tokens")
+    boundary = _vllm_integer(num_tokens, "sample discard native token boundary")
+    if computed < 0 or scheduled <= 0 or boundary < 0:
+        raise ValueError("sample discard requires nonnegative native positions and positive scheduled rows")
+    return computed + scheduled < boundary
 
 
 def _resumed_native_request_ids(cached: Any, request_ids: tuple[str, ...],

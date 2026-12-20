@@ -57,6 +57,91 @@ from src.kernel.launch_config.selection_primitives import (
     require_shape,
     require_variant,
 )
+from src.kernel.model_contract import (
+    SOURCE_BOUND_L2_READ_TRANSACTIONS_PER_WARP_PARAMETER,
+    SOURCE_BOUND_L2_READ_WARPS_PER_CTA_PARAMETER,
+)
+from src.kernel.launch_config.tiling_spec import parse_nvjet_gemm_symbol
+
+
+def cublaslt_narrow_tensor_instruction_parameters(runtime_name: str) -> dict[str, float]:
+    """Bind only instruction shapes observed in retained NVJet source entries.
+
+    The vertical 64/128/256-by-8 entries use HGMMA.64x8x16.F32. The
+    horizontal 64-by-32 and 64-by-64 entries are independently exported by
+    nvjet_instruction_counter_retry_20261107 and use N32/N64 respectively;
+    their dynamic counts also match the complete physical tile work.
+    Cluster size and split-K change ownership, not these mathematical cores.
+    Other token widths/layouts remain unbound; a tile width alone does not
+    generally certify an instruction width.
+    """
+    symbol = parse_nvjet_gemm_symbol(runtime_name)
+    if (symbol is None or symbol.types != "hsh" or symbol.tile_k != 64
+            or symbol.layout != "TNT" or symbol.cooperative is not None):
+        return {}
+    if (symbol.tile_m == 8 and symbol.tile_n in (64, 128, 256)
+            and symbol.raster == "v"):
+        instruction_n = 8
+    elif (symbol.tile_m in (32, 64) and symbol.tile_n == 64
+            and symbol.raster == "h"):
+        instruction_n = symbol.tile_m
+    else:
+        return {}
+    return {"tensor_instruction_m": 64.0, "tensor_instruction_n": float(instruction_n),
+        "tensor_instruction_k": 16.0}
+
+
+def cublaslt_uniform_split_k_parameters(
+        runtime_name: str, *, split_k: int) -> dict[str, float]:
+    """Bind retained 64/128/256-by-8 cores' equal, rounded-up K slices.
+
+    All three exported producer loops use the same uniform C0 slice bound;
+    duration-free driver arguments and the 128-by-8 HGMMA count agree on
+    S * ceil(K_tiles / S), including zero-filled Tensor work. Instruction
+    geometry alone does not certify the partition policy of other cores.
+    """
+    if type(split_k) is not int or split_k <= 0:
+        raise ValueError("uniform split-K binding requires a positive split count")
+    symbol = parse_nvjet_gemm_symbol(runtime_name)
+    if (split_k == 1 or symbol is None or not symbol.split_k or symbol.types != "hsh"
+            or symbol.tile_m != 8 or symbol.tile_n not in (64, 128, 256)
+            or symbol.tile_k != 64
+            or symbol.layout != "TNT" or symbol.raster != "v"
+            or symbol.cooperative is not None):
+        return {}
+    return {"uniform_split_k_tiles": 1.0}
+
+
+def cublaslt_fp32_partial_reducer_source_parameters(
+        *, element_count: int, split_k: int,
+        grid: tuple[int, int, int], block: tuple[int, int, int]) -> dict[str, float]:
+    """Read/issue lower bounds for the retained SM90 FP32-partial reducer.
+
+    A warp owns 32 contiguous output columns; threadIdx.y selects one of
+    sixteen rows. Row loops advance by grid.y*16. Four 32-byte sectors
+    carry each warp's FP32 partial. The issue bound counts only loads,
+    zero-initialized additions, alpha multiplication, pack and store;
+    parameter/address/control work remains explicitly unpriced.
+    """
+    for name, value in (("element_count", element_count), ("split_k", split_k)):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"SM90 reducer {name} must be a positive integer")
+    if split_k <= 1 or block != (32, 16, 1):
+        raise ValueError("SM90 reducer requires split-K and block=(32,16,1)")
+    if len(grid) != 3 or any(type(v) is not int or v <= 0 for v in grid) or grid[2] != 1:
+        raise ValueError("SM90 reducer requires a positive 2D grid")
+    columns = 32 * grid[0]
+    if element_count % columns:
+        raise ValueError("SM90 reducer requires complete source rows")
+    rows = element_count // columns
+    if grid[1] > ceil_div(rows, 16):
+        raise ValueError("SM90 reducer grid contains wholly idle row CTAs")
+    row_iterations = ceil_div(rows, grid[1] * 16)
+    return {
+        SOURCE_BOUND_L2_READ_TRANSACTIONS_PER_WARP_PARAMETER: float(4 * split_k * row_iterations),
+        SOURCE_BOUND_L2_READ_WARPS_PER_CTA_PARAMETER: float(min(rows, 16)),
+        "warp_instructions_lower_bound": float((element_count // 32) * (2 * split_k + 3)),
+    }
 
 # vLLM ``_dynamic_flashinfer_deepgemm_blockscale_gemm_impl``: M < 32 -> swapAB.
 _SWAP_AB_M_THRESHOLD = 32

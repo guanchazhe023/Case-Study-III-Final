@@ -208,7 +208,7 @@ components:
           #   rmsnorm_scalar_block128_20260908_r2/report.json
           # source/runner/report SHA256:
           #   9ab52e3e7a21e62bfd9ea627a5e04b83d02b84f7ff515cc17a79d787a945c127
-          #   5e441c60cacbc0cde9c827a8dad4080efe97d1e8e873a01a986b3af600371a18
+          #   4a53ec17779766f324eff0762c42efc5b8532de4a83bc175d2e4d2646551b8e7
           #   3786b2e01c3ed80b2c683d650515e118964ce2b08bfc4dab7710b0e421814791
           rmsnorm_input_square_resident_128: 64023866.94044592
           rmsnorm_input_square_queued_128: 24327846.149403196
@@ -269,7 +269,7 @@ components:
           # artifact: profiler_output/microbench/metax_c500/
           #   rmsnorm_phase_chain_4cc56ade_20260907_r3/report.json
           # runner/report SHA256:
-          #   a6ed7e11370ad51de7f8da8dab4cf78660b998c93ab1f36a6de3fafa7fb9b336
+          #   dc4f95b0b8972959d63ecd7a8eae8b052a7a09ee778f6a34eebd608e969d7131
           #   526ed16c8acc3fc3e4206465d784d3f6a1c5096d9e0bda83ceebb0ccad8376a9
           rmsnorm_phase_entry_first_1024: 520699.3929801098
           rmsnorm_phase_entry_first_1024_active2: 466531.65214295086
@@ -286,7 +286,7 @@ components:
           #   add_rmsnorm_phase_chain_b09cb5b7_20260907_gpu3/report.json
           # source/runner/report SHA256:
           #   c08b6ef7839f4e4cec199769d2b721a9a881f39b4e2c50e6970ea9075f877b27
-          #   4d26cfcd81b45249a2cd75f5175c04213fcf70bd6c938e1bbadd28c440a64b27
+          #   a250065eb5d25d701afac381d2466764f509c5c1d9b381e81ecb51a97271f1b9
           #   cc37e28259df5ba744d538151802a606e0a95612ab3e02a105d42cb45a94c039
           add_rmsnorm_phase_chain_excess_first_1024_active2: 2666666.643487083
           add_rmsnorm_phase_chain_excess_first_1024_active4: 2747253.5744751655
@@ -3496,7 +3496,7 @@ scheduling:
     dynamic_shared_bytes: 32768
     launch_wide_ns_per_early_exit_cta: 3.6555917741643142
     reference_path: microbench/metax_c500/references/early_exit_cta_retire_maca_3_7_2.json
-    reference_sha256: c1b422b834c763cbb234090009319ea4f3d4cbbb63ab0c07e68ff2cb6c88c440
+    reference_sha256: 2767729af7c1924e4236811c4f285920ffcd34fa62371694b5328cef9aa72a07
     production_or_evaluation_duration_consumed: false
   cta_barrier_service_cycles:
     model: isolated_cta_barrier_service_v1
@@ -3631,7 +3631,7 @@ scheduling:
     result_path: profiler_output/microbench/metax_c500/mma_accumulator_chain32_b0f6db466_20260915/raw_r2.csv
     result_sha256: 1046e5db6a217ed883b7b99ddc0f8cd5a0af680dcdfb2fd4020524aea8f51db9
     reference_path: microbench/metax_c500/references/gemm_bf16_mma_accumulator_sweep_maca_3_7_2.json
-    reference_sha256: be8f8532b2f0aec13326f827741dc4e508a2dc937dd0bd5168a7c6b065c031ac
+    reference_sha256: bd6a4f51e2bf6bfa07a29fb8d6b4295b3cdc706158be7bee541dd1df6b142cb6
     production_or_evaluation_duration_consumed: false
   # This exact BM32/BN64/BK128 Triton configuration has four wave64 threads
   # per CTA and its compiled 48-KiB double operand buffer admits one CTA/AP.
@@ -3645,7 +3645,7 @@ scheduling:
     result_path: profiler_output/microbench/metax_c500/mma_accumulator_chain2_long_db74f025_20260916_r1/raw_r2.csv
     result_sha256: 13c0c33ee800496236a23725135e6bf1aa36addc9d29ca0569b8a4650792fa46
     reference_path: microbench/metax_c500/references/fused_moe_bm32_bf16_mma_occupancy_maca_3_7_2.json
-    reference_sha256: 5bcb1c52cebdd5de2953784f1bca056173b0f121f896c7e0b0e1e9719ca4c108
+    reference_sha256: 0a36e74aba1900d6c640752ea22c40d518fef639a44d7a96cdba0832025cd144
     production_or_evaluation_duration_consumed: false
   # The same BM32/BN64/BK128 launch drains each useful CTA's expert operand
   # stream serially at one resident CTA/AP: a fixed per-CTA span plus one
@@ -3671,7 +3671,7 @@ scheduling:
     result_path: profiler_output/microbench/metax_c500/bm32_round_sweep_d5f00a50565c_20260917_r1/extraction.json
     result_sha256: bfd0d078e1371e4e4de01627801693e09bc3b9080c586bb7c736541b2fabef51
     reference_path: microbench/metax_c500/references/fused_moe_bm32_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: a4ce9e4da096c8cf9133303155e8554cd18a454a7de6a9f2c2de5e40cced249b
+    reference_sha256: 1a7686c1cd901edc8d88118630791e4751ce9a194186bd6671d2c794a81433d7
     production_or_evaluation_duration_consumed: false
   # The deployed decode-default BM16/BN64/BK128 launch is a distinct compiled
   # program (four stages, 40,960-B dynamic shared) and therefore carries its
@@ -3696,7 +3696,7 @@ scheduling:
       "256": 32768
       "512": 65536
     reference_path: microbench/metax_c500/references/dram_finite_read_stream_ramp_maca_3_7_2.json
-    reference_sha256: 0a152e1df0edef35da6017ad591a1d93f798f0590618928ef6df5a2f382099ee
+    reference_sha256: c067f580cf5d2b591a6228f754b97bfea46bf45c1daf632d3bed3e6d4a0d0cec
     production_or_evaluation_duration_consumed: false
   metax_fused_moe_bm16_operand_pipeline:
     model: metax_bm16_bf16_grouped_operand_pipeline_v1
@@ -3714,9 +3714,9 @@ scheduling:
     resident_ctas_per_ap: 1
     pipeline_depth: 4
     result_path: profiler_output/microbench/metax_c500/bm16_round_sweep_c1665a07051c_20260918_r1/extraction.json
-    result_sha256: 45aa090a956919d9733ffc92836b10a0108bee14aed845130df84ac295b36a3a
+    result_sha256: b49864a7030c30da027b3f147cbb20f9fd917e780345f624363cc596976e99c5
     reference_path: microbench/metax_c500/references/fused_moe_bm16_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: 45aa090a956919d9733ffc92836b10a0108bee14aed845130df84ac295b36a3a
+    reference_sha256: b49864a7030c30da027b3f147cbb20f9fd917e780345f624363cc596976e99c5
     production_or_evaluation_duration_consumed: false
   # The above-512 batch-token default program, which every chunked-prefill step of the retained deployment selects.
   metax_fused_moe_bm128_bn128_operand_pipeline:
@@ -3735,9 +3735,9 @@ scheduling:
     resident_ctas_per_ap: 1
     pipeline_depth: 3
     result_path: profiler_output/microbench/metax_c500/bm128_w8_sweep_c1665a07051c_20260918_r1/extraction.json
-    result_sha256: 947d13b810662f058b7bd6a2b669c5807aa3039ff68d3a25e7905ab6f1708e47
+    result_sha256: 6ca337cacd987e29c9c6736fb17cc885b5b1653c92ee3dd30921e478a914a0e1
     reference_path: microbench/metax_c500/references/fused_moe_bm128_bn128_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: 947d13b810662f058b7bd6a2b669c5807aa3039ff68d3a25e7905ab6f1708e47
+    reference_sha256: 6ca337cacd987e29c9c6736fb17cc885b5b1653c92ee3dd30921e478a914a0e1
     production_or_evaluation_duration_consumed: false
   # The 129-512 batch-token default program, the eight-warp BM64 variant.
   metax_fused_moe_bm64_bn128_warps8_operand_pipeline:
@@ -3756,9 +3756,9 @@ scheduling:
     resident_ctas_per_ap: 1
     pipeline_depth: 3
     result_path: profiler_output/microbench/metax_c500/bm64_w8_sweep_c1665a07051c_20260918_r1/extraction.json
-    result_sha256: 2a0e3e38c1622e4edceafb2afd88401db16343fbfcb466aa45296a07570163c2
+    result_sha256: b169b3d561cfdbd966cc4943210ce9f87a0d79ab165db0f09b33eae2214c9fd5
     reference_path: microbench/metax_c500/references/fused_moe_bm64_bn128_warps8_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: 2a0e3e38c1622e4edceafb2afd88401db16343fbfcb466aa45296a07570163c2
+    reference_sha256: b169b3d561cfdbd966cc4943210ce9f87a0d79ab165db0f09b33eae2214c9fd5
     production_or_evaluation_duration_consumed: false
   # The 97-128 batch-token default program.  BLOCK_SIZE_M=64 has two deployed programs that share tile shape, block threads and operand buffer; only the warp count separates them.
   metax_fused_moe_bm64_bn128_warps4_operand_pipeline:
@@ -3777,9 +3777,9 @@ scheduling:
     resident_ctas_per_ap: 1
     pipeline_depth: 3
     result_path: profiler_output/microbench/metax_c500/bm64_w4_sweep_c1665a07051c_20260918_r1/extraction.json
-    result_sha256: db90c7da0cfb517703c2e105f70693d14311991c47721f40445d6e99443437a6
+    result_sha256: 27fc374e9b6589cd4105bc3278283153cb0d075aaf39694b5586bd7eede49cc8
     reference_path: microbench/metax_c500/references/fused_moe_bm64_bn128_warps4_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: db90c7da0cfb517703c2e105f70693d14311991c47721f40445d6e99443437a6
+    reference_sha256: 27fc374e9b6589cd4105bc3278283153cb0d075aaf39694b5586bd7eede49cc8
     production_or_evaluation_duration_consumed: false
   # The 65-96 batch-token default program: BM32/BN128/BK64 with four warps, three stages and a 40,960-B operand buffer.
   metax_fused_moe_bm32_bn128_operand_pipeline:
@@ -3798,9 +3798,9 @@ scheduling:
     resident_ctas_per_ap: 1
     pipeline_depth: 3
     result_path: profiler_output/microbench/metax_c500/bm32_w4_sweep_c1665a07051c_20260918_r1/extraction.json
-    result_sha256: 2081e3b0dcbd1e1c496dd912d742e2c91739177f7c72c74e67a18a2944611af8
+    result_sha256: 189ed490fb8b5970e0e7658299034e79cee2692156900f4e18c255c678c4a6a8
     reference_path: microbench/metax_c500/references/fused_moe_bm32_bn128_grouped_operand_pipeline_maca_3_7_2.json
-    reference_sha256: 2081e3b0dcbd1e1c496dd912d742e2c91739177f7c72c74e67a18a2944611af8
+    reference_sha256: 189ed490fb8b5970e0e7658299034e79cee2692156900f4e18c255c678c4a6a8
     production_or_evaluation_duration_consumed: false
   # One source-shaped operand chain at the exact evidenced 64-AP, 256-panel
   # scope: fresh global loads, CTA completion barrier, then BF16 MMA consumers.
@@ -3810,7 +3810,7 @@ scheduling:
     model: fresh_operand_load_barrier_bf16_mma_completion_v1
     software_revision: maca_3.7.2
     reference_path: microbench/metax_c500/references/fa_tile16_operand_completion_maca_3_7_2.json
-    reference_sha256: 2ca960fbdd3b9177527cdcf9b6b0bb235d67e0d757b4327efb8bf29d01268718
+    reference_sha256: de00b47a94504a7b92f3a5b68670e27fe40e5a66e2709c3106b3d2df3bac86d2
     production_or_evaluation_duration_consumed: false
   model_clock_domain: sm
   dram_clock_domain: dram

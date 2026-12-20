@@ -36,6 +36,7 @@ GPU_SOURCE_PIPELINE_OUTER_ENVELOPE = (
     "gpu_source_pipeline_outer_envelope_v1")
 MEMORY_DEPENDENCY_TASK_INCREMENT_SERVICE = (
     "task:memory_dependency_increment")
+GLOBAL_STORE_COMPLETION_SERVICE = "memory_completion:global_write"
 SOURCE_BOUND_MEMORY_DEPENDENCY_TASK_PARAMETER = (
     "source_bound_memory_dependency_task")
 SOURCE_BOUND_L2_READ_TRANSACTIONS_PER_WARP_PARAMETER = (
@@ -1511,14 +1512,15 @@ class AnalyticalDependencyPath:
             service for service in normalized
             if (service not in (
                     "launch:submit",
-                    MEMORY_DEPENDENCY_TASK_INCREMENT_SERVICE)
+                    MEMORY_DEPENDENCY_TASK_INCREMENT_SERVICE,
+                    GLOBAL_STORE_COMPLETION_SERVICE)
                 and not service.startswith(
                     ("compute:", "local_memory:", "memory:",
                      "memory_latency:"))))
         if invalid:
             raise ValueError(
                 "AnalyticalDependencyPath services must use launch:submit, "
-                "a supported task:, compute:, local_memory:, memory:, or "
+                "a supported task:/memory_completion:, compute:, local_memory:, memory:, or "
                 "memory_latency: "
                 f"names: {invalid}")
         if len(normalized) != len(set(normalized)):
@@ -2759,7 +2761,9 @@ class PipelineStageDemand:
     # service capacity: the solved rate is derived from this very dependency
     # and already contains the idle the dependency creates between bursts, so
     # reusing it on top of the full first-request latency charges that idle
-    # twice.  Only meaningful together with include_first_request_latency.
+    # twice. The consumer joins every node's return endpoint, while the byte
+    # port is occupied only by node capacity work. Only meaningful together
+    # with include_first_request_latency.
     burst_drains_at_path_capacity: bool = False
     compute_service_demands: Tuple[ComputeServiceDemand, ...] = ()
     compute_exact_request_demands: Tuple[
@@ -2777,6 +2781,11 @@ class PipelineStageDemand:
     completion_resource_roles: Optional[Tuple[str, ...]] = None
     absolute_duration_s: Optional[float] = None
     local_memory_source_completion: Optional[str] = None
+    # An asynchronous fractional memory stage releases its service after the
+    # allocated byte/transaction work, while its consumers wait for completion.
+    # Each such stage includes its own first-request latency; finite pipeline
+    # buffers, rather than a guessed hardware credit count, limit overlap.
+    pipelined_memory_completion: bool = False
 
     @classmethod
     def bind_validated_dynamic_value(
@@ -2902,6 +2911,15 @@ class PipelineStageDemand:
             raise TypeError(
                 "PipelineStageDemand.include_first_request_latency must be "
                 "boolean")
+        if not isinstance(self.pipelined_memory_completion, bool):
+            raise TypeError(
+                "PipelineStageDemand.pipelined_memory_completion must be "
+                "boolean")
+        if (self.pipelined_memory_completion
+                and not self.include_first_request_latency):
+            raise ValueError(
+                "pipelined memory completion requires "
+                "include_first_request_latency")
         if (self.local_memory_source_completion is not None
                 and self.local_memory_source_completion
                 not in ("sequence_start", "steady")):
@@ -6360,6 +6378,9 @@ class PredictionInput:
     competing_pipeline_floor: Optional[PipelineWorkPlan] = None
     execution_time_floor_ns: Optional[float] = None
     finite_mixed_operand_stream_startup_ns: Optional[float] = None
+    # Independent launch-wide completion after ordinary global-write bytes.
+    # Coarse dependency paths only: worker pipelines price their own store.
+    global_store_completion_ns: Optional[float] = None
     # Launch-wide time added by CTAs that start, reject their tile and return
     # without entering the operator body.  Measured per such CTA and
     # multiplied by their count; it is additive because those CTAs occupy
@@ -6526,6 +6547,28 @@ class PredictionInput:
             raise ValueError(
                 "coarse analytical dependency paths cannot combine with a "
                 "worker pipeline plan")
+        completion_paths = tuple(path for path in self.dependency_paths
+            if GLOBAL_STORE_COMPLETION_SERVICE in path.services)
+        if self.global_store_completion_ns is None:
+            if completion_paths:
+                raise ValueError("global store completion requires a measured service")
+        else:
+            value = self.global_store_completion_ns
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value <= 0):
+                raise ValueError("global store completion must be finite and positive")
+            if (self.mem_model != "gpu_mshr" or self.launch_task_kind != "generic"
+                    or self.pipeline_plan is not None or len(completion_paths) != 1):
+                raise ValueError("global store completion requires one coarse GPU dependency path")
+            path, = completion_paths
+            if (path.services[-2:] != (
+                    "memory:global_write", GLOBAL_STORE_COMPLETION_SERVICE)
+                    or any(GLOBAL_STORE_COMPLETION_SERVICE in group
+                           for group in path.concurrent_service_groups)
+                    or any(service == GLOBAL_STORE_COMPLETION_SERVICE
+                           for service, _ in path.serial_service_counts)
+                    or not any(p.name == "global_write" for p in self.memory_paths)):
+                raise ValueError("global store completion must follow its write exactly once")
         required_resources = {
             "l1_cache", "smem", "xbar", "l2_cache", "dram",
             "mte3",

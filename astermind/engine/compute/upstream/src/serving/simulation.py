@@ -95,7 +95,7 @@ _METADATA_COLLECTION_WINDOW_STEPS = 128
 
 
 @contextmanager
-def _managed_backend(backend):
+def _managed_backend(backend, *, censored_observation=False):
     """Close one backend without replacing a primary simulation failure."""
 
     try:
@@ -103,14 +103,20 @@ def _managed_backend(backend):
     except BaseException as primary_error:
         primary_traceback = primary_error.__traceback__
         try:
-            backend.close()
+            if censored_observation:
+                backend.abort_observation()
+            else:
+                backend.close()
         except BaseException:
             # Raising the primary error while handling the close failure keeps
             # both tracebacks, with the simulation failure as the final error.
             raise primary_error.with_traceback(primary_traceback)
         raise
     else:
-        backend.close()
+        if censored_observation:
+            backend.abort_observation()
+        else:
+            backend.close()
 from src.serving.workload.workload_graph import WorkloadKind
 
 
@@ -237,6 +243,7 @@ def _closed_loop_clients(
         config.requests,
         config.closed_loop_client_count,
         arrival_transform,
+        successor_policy=config.closed_loop_successor_policy,
     )
 
 
@@ -268,14 +275,29 @@ class SimulationConfig:
     collect_source_state: bool = False
     record_execution_timeline: bool = False
     vllm_executor_backend: str | None = None
+    closed_loop_successor_policy: str = "per_client"
+    observation_end_time_s: float | None = None
+    fresh_kernel_predictions: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.fresh_kernel_predictions) is not bool:
+            raise TypeError("fresh kernel predictions flag must be boolean")
         if not isinstance(self.model, ModelConfig):
             raise TypeError("SimulationConfig model must be ModelConfig")
         if not isinstance(self.deployment, DeploymentPlan):
             raise TypeError("SimulationConfig deployment must be DeploymentPlan")
         if not isinstance(self.requests, RequestStream):
             raise TypeError("SimulationConfig requests must be RequestStream")
+        if self.observation_end_time_s is not None:
+            value = self.observation_end_time_s
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError("observation end must be finite and positive")
+            if self.step_retention != "streaming_aggregate" or self.timing_mode != "device_only":
+                raise NotImplementedError("finite observations require device-only streaming retention")
+        if self.closed_loop_successor_policy not in ("per_client", "next_request"):
+            raise ValueError("closed-loop successor policy must be per_client or next_request")
+        if self.closed_loop_client_count is None and self.closed_loop_successor_policy != "per_client":
+            raise ValueError("closed-loop successor policy requires a client count")
         if self.closed_loop_client_count is not None:
             if (isinstance(self.closed_loop_client_count, bool)
                     or not isinstance(self.closed_loop_client_count, int)
@@ -329,8 +351,11 @@ class SimulationConfig:
             pool.hardware_id for pool in self.deployment.worker_pools.values()
         }
         if self.vllm_executor_backend is not None:
-            if hardware_ids != {"ascend_910b"}:
-                raise ValueError("explicit vLLM executor backend currently supports only 910B")
+            h200_v030 = (hardware_ids == {"nvidia_h200"}
+                and self.runtime_inputs.model_execution_version == "vllm_0_30_0")
+            if hardware_ids != {"ascend_910b"} and not h200_v030:
+                raise ValueError(
+                    "explicit vLLM executor backend supports 910B or H200 vLLM0.30")
             if (self.vllm_executor_backend == "uni"
                     and any(len(pool.ranks) != 1
                         for pool in self.deployment.worker_pools.values())):
@@ -1137,7 +1162,7 @@ class StreamingSimulationResult:
     """Aggregate-only result whose heavy per-step IR was consumed in flight."""
 
     schedule_trace: ScheduleTrace
-    metrics: ServingMetrics
+    metrics: ServingMetrics | None
     num_steps: int
     num_kernel_calls: int
     step_timings: Tuple[StreamingStepTiming, ...]
@@ -1150,6 +1175,8 @@ class StreamingSimulationResult:
     recorded_transfers: Tuple["SimulationTransfer", ...] = ()
 
     def __post_init__(self) -> None:
+        if (self.metrics is None) != (self.schedule_trace.observation_end_time_s is not None):
+            raise ValueError("finite observations must omit complete-cohort metrics")
         if not isinstance(self.recorded_transfers, tuple) or any(
                 not isinstance(item, SimulationTransfer) for item in self.recorded_transfers):
             raise TypeError("recorded_transfers must be a tuple of SimulationTransfer")
@@ -1160,7 +1187,7 @@ class StreamingSimulationResult:
             if (isinstance(value, bool) or not isinstance(value, int)):
                 raise TypeError(
                     f"streaming simulation {name} must be an integer")
-            if value <= 0:
+            if value < 0 or (value == 0 and self.schedule_trace.observation_end_time_s is None):
                 raise ValueError(
                     f"streaming simulation {name} must be positive")
         transfer_count = self.num_simulation_transfers
@@ -1189,7 +1216,7 @@ class StreamingSimulationResult:
         if len(timing_ids) != len(set(timing_ids)):
             raise ValueError(
                 "streaming simulation step timing IDs must be unique")
-        timing_mode = self.schedule_trace.entries[0].timing_mode
+        timing_mode = self.schedule_trace.entries[0].timing_mode if self.schedule_trace.entries else "device_only"
         if timing_mode == "device_only":
             if timing_ids:
                 raise ValueError(
@@ -1274,6 +1301,7 @@ class _ParallelStepExecution:
     source_activation_memory: Mapping[str, object] | None = None
     step_timing: StreamingStepTiming | None = None
     state_audit_snapshot: Mapping[str, object] | None = None
+    worker_host_wall_s: float = 0.0
 
 
 _PARALLEL_EXECUTION_CONTEXT = None
@@ -1326,7 +1354,8 @@ def _restore_fixed_source_program_order(cache, steps, programs_by_shape):
 
 @_metadata_collection_scope()
 def _parallel_execute_step(backend_step: BackendStep, *, execution=None, projector=None,
-        allow_capture_history=False, allow_invariant_decode_workspace=False) -> _ParallelStepExecution:
+        allow_capture_history=False, allow_invariant_decode_workspace=False,
+        timeline_origin_provider=None) -> _ParallelStepExecution:
     execution = _PARALLEL_EXECUTION_CONTEXT if execution is None else execution
     projector = _PARALLEL_STEP_PROJECTOR if projector is None else projector
     if execution is None or projector is None:
@@ -1350,6 +1379,8 @@ def _parallel_execute_step(backend_step: BackendStep, *, execution=None, project
         kv_cache_events=backend_step.kv_cache_events,
         embedding_token_ids=backend_step.embedding_token_ids,
         model_source_inputs=backend_step.model_source_inputs,
+        worker_request_state=backend_step.worker_request_state,
+        timeline_origin_provider=timeline_origin_provider,
     )
     if workspace_capacities is not None:
         pool = execution.deployment.worker_pools[backend_step.schedule.pool_name]
@@ -1403,6 +1434,7 @@ def _parallel_execute_step(backend_step: BackendStep, *, execution=None, project
             components.execution_timeline.launch_kinds,
         )),
         _state_audit_snapshot(simulation_step) if execution.collect_source_state else None,
+        worker_host_wall_s=components.execution_timeline.worker_host_wall_s,
     )
 
 
@@ -1427,6 +1459,7 @@ def _single_worker_tail_executor(initial_execution, projector, *, allow_capture_
                 initial_execution.hardware_by_id, initial_execution.launch_policy,
                 initial_execution.prediction_method, initial_execution.runtime_inputs,
                 execution_mode=initial_execution.execution_mode,
+                fresh_kernel_predictions=initial_execution.fresh_kernel_predictions,
                 host_launch_profiles=initial_execution.host_launch_profiles,
                 host_runtime_prepare_profiles=initial_execution.host_runtime_prepare_profiles,
                 runtime_prepare_event_builder=initial_execution.runtime_prepare_event_builder,
@@ -1461,6 +1494,17 @@ def _causal_execute_step(backend_step):
     started = time.perf_counter()
     result = _parallel_execute_step(backend_step, allow_capture_history=True)
     return started, time.perf_counter(), result
+
+
+def _source_ordered_causal_execute_step(backend_step, origin_receiver):
+    """Prepare independently, then consume the FIFO owner's actual clock."""
+    started = time.perf_counter()
+    try:
+        result = _parallel_execute_step(backend_step, allow_capture_history=True,
+            timeline_origin_provider=origin_receiver.recv)
+        return started, time.perf_counter(), result
+    finally:
+        origin_receiver.close()
 
 
 def _resolve_causal_cpu_result(pending, workers):
@@ -1779,6 +1823,10 @@ class _BoundKVLifecycle:
     ) -> tuple[BackendStep, Tuple[KVCacheEvent, ...]]:
         if not isinstance(backend_step, BackendStep):
             raise TypeError("KV lifecycle step must be a BackendStep")
+        if set(backend_step.schedule.preempted_request_ids).intersection(
+                request.request_id for request in backend_step.schedule.requests):
+            raise NotImplementedError(
+                "modeled Host KV lifecycle does not support folded native preemption/resume")
         backend_step = self._fixed_prefix_events(backend_step)
         if self._cursor is None:
             replay_events = ()
@@ -2958,6 +3006,8 @@ class Simulation:
         if self._has_run:
             raise RuntimeError("Simulation instances are single-use")
         self._has_run = True
+        if self.config.observation_end_time_s is not None:
+            raise NotImplementedError("finite observations currently require MultiSimulation")
         source_memory = SourceActivationMemoryAccumulator(rank_pools={str(rank): pool.name
             for pool in self.config.deployment.worker_pools.values() for rank in pool.ranks})
         retain_full_steps = self.config.step_retention == "full"
@@ -2981,6 +3031,7 @@ class Simulation:
             self.config.prediction_method,
             self.config.runtime_inputs,
             execution_mode=self.config.execution_mode,
+            fresh_kernel_predictions=self.config.fresh_kernel_predictions,
             host_launch_profiles=self.config.host_launch_profiles,
             host_runtime_prepare_profiles=self.config.host_runtime_prepare_profiles,
             runtime_prepare_event_builder=self.config.runtime_prepare_event_builder,
@@ -3014,6 +3065,7 @@ class Simulation:
                 kv_cache_events=backend_step.kv_cache_events,
                 embedding_token_ids=backend_step.embedding_token_ids,
                 model_source_inputs=backend_step.model_source_inputs,
+                worker_request_state=backend_step.worker_request_state,
                 require_timeline_details=bool(transfer_events),
             )
             # The step already defers cyclic scans while constructing metadata.
@@ -3241,7 +3293,8 @@ class Simulation:
                 capacities = (execution._independent_decode_workspace_capacities(step.schedule)
                     if execution.runtime_inputs.symbolic_workspace_initial_capacity_bytes is not None else None)
                 components = execution.execute_step(step.schedule, kv_cache_events=step.kv_cache_events,
-                    embedding_token_ids=step.embedding_token_ids, model_source_inputs=step.model_source_inputs)
+                    embedding_token_ids=step.embedding_token_ids, model_source_inputs=step.model_source_inputs,
+                    worker_request_state=step.worker_request_state)
                 programs_by_shape[shape] = _fixed_source_program_key(
                     execution._source_program_cache, components.workload)
                 if (capacities is not None
@@ -3369,6 +3422,7 @@ class Simulation:
                 self.config.prediction_method,
                 self.config.runtime_inputs,
                 execution_mode=self.config.execution_mode,
+                fresh_kernel_predictions=self.config.fresh_kernel_predictions,
                 host_launch_profiles=self.config.host_launch_profiles,
                 host_runtime_prepare_profiles=self.config.host_runtime_prepare_profiles,
                 runtime_prepare_event_builder=self.config.runtime_prepare_event_builder,
@@ -3565,7 +3619,7 @@ class Simulation:
             >= 512
         )
         pool = next(iter(self.config.deployment.worker_pools.values()))
-        fast_parallel_tail = (
+        fast_parallel_execution = (
             not retain_full_steps
             and self._kv_lifecycle is None
             and self.config.execution_mode == "fast"
@@ -3584,7 +3638,7 @@ class Simulation:
             and self.config.runtime_inputs.symbolic_forward_source in (
                 "cuda_eager_inplace", "vllm_ascend_eager")
             and self.config.runtime_inputs.model_execution_version in (
-                "vllm_0_11_0", "vllm_0_18_0", "vllm_0_24_0")
+                "vllm_0_11_0", "vllm_0_18_0", "vllm_0_24_0", "vllm_0_30_0")
             and self.config.runtime_inputs.graph_execution.enabled
             and self.config.runtime_inputs.symbolic_workspace_initial_capacity_bytes is None
             and self.config.closed_loop_client_count is None
@@ -3596,6 +3650,11 @@ class Simulation:
                 request.output_tokens for request in self.config.requests)
             >= 512
         )
+        #0.30 keeps its genuine online Scheduler. The older tail-drain
+        # protocol cannot consume its state; only the existing causal,
+        # two-pending-plan producer below may run its pure CPU work early.
+        fast_parallel_tail = (fast_parallel_execution
+            and self.config.runtime_inputs.model_execution_version != "vllm_0_30_0")
         use_parallel_tail = legacy_parallel_tail or fast_parallel_tail
         from src.serving.backend.vllm import VLLMBackend, _NativeVLLMControlPlane
         from src.serving.backend.vllm_scheduler_process import VLLMSchedulerProcess, VLLM030SchedulerProcess
@@ -3632,13 +3691,22 @@ class Simulation:
             and self.streaming_step_projector is not None
             and self.streaming_prehashed_step_consumer is not None
             and len(os.sched_getaffinity(0)) >= 2)
-        causal_execution = (fast_parallel_tail
+        causal_execution = (fast_parallel_execution
             and self._async_output_release() == "self"
             and _independent_runtime_prepare_builder(self.config.runtime_prepare_event_builder)
             and self.config.model_source_inputs_by_step is None
             and self.streaming_prehashed_step_consumer is not None
             and type(self.backend) is VLLMBackend
             and (type(self.backend._control_plane) is VLLMSchedulerProcess
+                or (type(self.backend._control_plane) is VLLM030SchedulerProcess
+                    and pool.hardware_id == "nvidia_h200"
+                    and self.config.launch_policy == "analytical_launch"
+                    and self.config.runtime_inputs.model_execution_version == "vllm_0_30_0"
+                    and self.config.runtime_inputs.symbolic_forward_source == "cuda_eager_inplace"
+                    and self.config.runtime_inputs.target_sampling_source == "vllm_0_30_plain_greedy_bf16"
+                    and self.config.runtime_inputs.model_source_inputs is None
+                    and self.config.runtime_inputs.mtp_draft_sampling_source is None
+                    and self.backend._control_plane.scheduler_config.mtp_num_speculative_tokens == 0)
                 or (type(self.backend._control_plane) is _NativeVLLMControlPlane
                     and self.backend._in_process_baseline_libraries is not None))
             and self.backend._control_plane.scheduler_config.scheduler_host_profile is not None
@@ -3648,6 +3716,13 @@ class Simulation:
         cpu_execution_intervals = []
         cpu_pool = None
         cpu_workers = ()
+        cpu_clock_pipes = {}
+
+        def close_cpu_clock_pipes():
+            for sender, receiver in cpu_clock_pipes.values():
+                sender.close()
+                receiver.close()
+            cpu_clock_pipes.clear()
 
         def submit_cpu_step(backend_step):
             step_id = backend_step.schedule.step_id
@@ -3655,15 +3730,27 @@ class Simulation:
                 raise RuntimeError("causal CPU submission has no pool or duplicates a step")
             if len(cpu_pending) >= 2:
                 raise RuntimeError("causal CPU execution exceeded its Scheduler slots")
-            cpu_pending[step_id] = cpu_pool.apply_async(_causal_execute_step, (backend_step,))
+            if source_ordered_parallel:
+                receiver, sender = multiprocessing.get_context("fork").Pipe(duplex=False)
+                cpu_clock_pipes[step_id] = sender, receiver
+                cpu_pending[step_id] = cpu_pool.apply_async(
+                    _source_ordered_causal_execute_step, (backend_step, receiver))
+            else:
+                cpu_pending[step_id] = cpu_pool.apply_async(_causal_execute_step, (backend_step,))
 
         def resolve_cpu_step(backend_step):
             nonlocal parallel_step_count
             step_id = backend_step.schedule.step_id
             if step_id not in cpu_pending:
                 raise RuntimeError("causal CPU resolution has no submitted step")
-            started, finished, result = _resolve_causal_cpu_result(
-                cpu_pending.pop(step_id), cpu_workers)
+            try:
+                started, finished, result = _resolve_causal_cpu_result(
+                    cpu_pending.pop(step_id), cpu_workers)
+            finally:
+                if step_id in cpu_clock_pipes:
+                    sender, receiver = cpu_clock_pipes.pop(step_id)
+                    sender.close()
+                    receiver.close()
             cpu_execution_intervals.append((started, finished))
             result = normalize_capture_history(backend_step, result)
             parallel_results_by_step_id[step_id] = result
@@ -3685,24 +3772,33 @@ class Simulation:
             engine_requests = RequestStream(
                 closed_loop_clients.initial_requests())
         async_output_release = self._async_output_release()
-        # Installed vLLM-Ascend 0.18 inherits WorkerProc.worker_busy_loop:
-        # one Host execute_model call at a time, with a separate async output
-        # thread waiting on each step's own Device event. Retiming the actual
-        # per-call DAG keeps that worker boundary distinct from Device work.
+        # WorkerProc.worker_busy_loop and vLLM0.30 UniProcExecutor both run
+        # one Host call at a time. UniProc collective_rpc(non_block=True)
+        # calls run_method on the EngineCore thread before returning a future;
+        # only the output event wait is asynchronous. Retiming the per-call
+        # DAG separates Host return from the step's own Device completion.
+        h200_async_worker = (
+            pool.hardware_id == "nvidia_h200"
+            and self.config.runtime_inputs.model_execution_version == "vllm_0_30_0"
+            and self.config.vllm_executor_backend is not None)
         source_async_worker = (
             self.backend.config.scheduler_pipeline_depth > 1
             and self.config.timing_mode != "device_only"
             and async_output_release == "self"
-            and {pool.hardware_id for pool in
+            and ({pool.hardware_id for pool in
                  self.config.deployment.worker_pools.values()}
-            == {"ascend_910b"})
+                 == {"ascend_910b"} or h200_async_worker))
 
+        source_ordered_parallel = (source_async_worker and causal_execution
+            and pool.hardware_id == "nvidia_h200"
+            and self.config.vllm_executor_backend == "mp")
         if source_async_worker:
             if self.config.vllm_executor_backend is None:
                 raise ValueError("910B async Host timing requires explicit vLLM executor backend")
-            # This path requires the current absolute Host/Device origins.
-            # Independent duration workers cannot determine those origins.
-            causal_execution = False
+            # Only the FIFO owner determines absolute origins. Multiproc CPU
+            # workers prepare graph/prices early and wait before the timeline;
+            # UniProc must return its Host service before another plan exists.
+            causal_execution = source_ordered_parallel
             use_parallel_tail = False
 
         from src.serving.workload.runtime_inputs import DSparkFirstProposalInputs
@@ -3723,6 +3819,14 @@ class Simulation:
 
         def execute_async_worker_step(backend_step, origin_time_s,
                                       device_floor_s):
+            if source_ordered_parallel:
+                step_id = backend_step.schedule.step_id
+                if step_id not in cpu_clock_pipes:
+                    raise RuntimeError("source-ordered CPU step has no origin pipe")
+                sender, _receiver = cpu_clock_pipes[step_id]
+                sender.send((origin_time_s, device_floor_s))
+                duration_s = resolve_cpu_step(backend_step)
+                return duration_s, parallel_results_by_step_id[step_id].worker_host_wall_s
             return step_duration(
                 backend_step, origin_time_s=origin_time_s,
                 device_floor_s=device_floor_s,
@@ -3746,6 +3850,7 @@ class Simulation:
                         initializer=_initialize_causal_execution_worker,
                         initargs=(execution, self.streaming_step_projector)))
                 cpu_workers = tuple(cpu_pool._pool)
+                backend_lifecycle.callback(close_cpu_clock_pipes)
                 parallel_worker_count = 2
             schedule_trace = run_single_pool_schedule(
                 self.backend,
@@ -3871,6 +3976,22 @@ def _is_discarded_async_terminal_step(
     )
 
 
+def _authorized_glm53_multinode_pd_mtp(config):
+    pools = tuple(config.deployment.worker_pools.values())
+    return (config.authorized_h200_pd_mtp_sweep and config.deployment.mode == "pd_disagg"
+        and config.model.model_id == "zai-org/GLM-5.3" and config.model.weight_dtype == "fp8"
+        and config.runtime_inputs.symbolic_forward_source == "vllm_0_30_v32_fp8_sync_explicit_allreduce"
+        and {pool.role for pool in pools} == {"prefill", "decode"}
+        and all(pool.hardware_id == "nvidia_h200" and len(pool.ranks) == 8
+            and pool.parallel_plan.config.tensor_parallel_size == 8
+            and pool.parallel_plan.config.pipeline_parallel_size == 1
+            and pool.parallel_plan.config.data_parallel_size == 1
+            and pool.parallel_plan.config.context_parallel_size == 1
+            and pool.parallel_plan.config.expert_parallel_size == 1
+            and len(set(pool.node_ids)) == 1 for pool in pools)
+        and len({pool.node_ids[0] for pool in pools}) == len(pools))
+
+
 class MultiSimulation:
     """Single-use composition root owning all scheduler backends."""
 
@@ -3897,8 +4018,29 @@ class MultiSimulation:
         streaming_prehashed_step_consumer: Optional[Callable[..., None]] = None,
         weight_placement_consumer: Optional[Callable[[tuple[dict, ...]], None]] = None,
         v4_weight_storage_profile: Optional[str] = None,
+        streaming_inflight_step_consumer: Optional[Callable[[SimulationStep, ScheduleTraceEntry], None]] = None,
+        queue_observation_consumer: Optional[Callable[[dict], None]] = None,
     ) -> None:
         self.config = config
+        self._glm53_multinode_pd_mtp = _authorized_glm53_multinode_pd_mtp(config)
+        self.queue_observation_consumer = queue_observation_consumer
+        if queue_observation_consumer is not None:
+            if not callable(queue_observation_consumer):
+                raise TypeError("queue observation consumer must be callable")
+            from src.serving.backend.vllm import VLLMBackend
+            if any(not isinstance(backend, VLLMBackend) for backend in backends.values()):
+                raise NotImplementedError("native queue observation requires actual vLLM backends")
+        self.streaming_inflight_step_consumer = streaming_inflight_step_consumer
+        if config.observation_end_time_s is not None:
+            if streaming_inflight_step_consumer is None or not callable(streaming_inflight_step_consumer):
+                raise ValueError("finite observations require an explicit inflight resource consumer")
+            if kv_cache_tier_manager is not None or streaming_step_projector is not None:
+                raise NotImplementedError("finite observations do not yet support offload or projected parallel step results")
+            from src.serving.backend.vllm import VLLMBackend
+            if any(not isinstance(backend, VLLMBackend) for backend in backends.values()):
+                raise NotImplementedError("finite observations require isolated native CPU backends")
+        elif streaming_inflight_step_consumer is not None:
+            raise ValueError("inflight consumer requires an observation end")
         self.backends = dict(backends)
         self.hardware_by_id = dict(hardware_by_id)
         self.kv_cache_tier_manager = kv_cache_tier_manager
@@ -4314,6 +4456,7 @@ class MultiSimulation:
         )
         resource_calendar = ExecutionResourceCalendar()
         handed_off_request_ids = set()
+        pending_handoffs = {}
         released_route_assignments = set()
         execution = ServingExecutionContext(
             self.config.model,
@@ -4323,6 +4466,7 @@ class MultiSimulation:
             self.config.prediction_method,
             self.config.runtime_inputs,
             execution_mode=self.config.execution_mode,
+            fresh_kernel_predictions=self.config.fresh_kernel_predictions,
             host_launch_profiles=self.config.host_launch_profiles,
             host_runtime_prepare_profiles=self.config.host_runtime_prepare_profiles,
             runtime_prepare_event_builder=self.config.runtime_prepare_event_builder,
@@ -4378,12 +4522,12 @@ class MultiSimulation:
                 pd_mtp = (
                     self.config.deployment.mode == "pd_disagg"
                     and pool_phase == "decode"
-                    and len(self._ingress_engine_ids) == 1
-                    and len(self._decode_engine_ids) == 1
+                    and ((len(self._ingress_engine_ids) == 1 and len(self._decode_engine_ids) == 1)
+                        or self._glm53_multinode_pd_mtp)
                     and (self.backends[pool_name].config.max_requests in (1, 64)
                          or (self.config.authorized_h200_pd_mtp_sweep
                              and self.backends[pool_name].config.max_requests
-                             in (1, 2, 4, 8, 16, 32, 64, 128)))
+                             in (1, 2, 4, 8, 16, 32, 64, 128, 256)))
                 )
                 pd_af_mtp = (
                     self.config.deployment.mode == "pd_af_disagg"
@@ -4454,6 +4598,7 @@ class MultiSimulation:
                 kv_cache_events=backend_step.kv_cache_events,
                 embedding_token_ids=backend_step.embedding_token_ids,
                 model_source_inputs=backend_step.model_source_inputs,
+                worker_request_state=backend_step.worker_request_state,
                 require_timeline_details=bool(transfer_events),
                 origin_time_s=start_time_s,
                 shared_resource_calendar=resource_calendar,
@@ -4611,6 +4756,7 @@ class MultiSimulation:
                 self.config.prediction_method,
                 self.config.runtime_inputs,
                 execution_mode=self.config.execution_mode,
+                fresh_kernel_predictions=self.config.fresh_kernel_predictions,
                 host_launch_profiles=self.config.host_launch_profiles,
                 host_runtime_prepare_profiles=(
                     self.config.host_runtime_prepare_profiles),
@@ -4680,6 +4826,127 @@ class MultiSimulation:
                 queued_tokens,
                 now,
             )
+
+        def dispatch_pending_handoffs(now):
+            from src.serving.backend.vllm import VLLMBackend
+            handoffs = []
+            # FIFO by real P completion. Keep the source's native blocks held
+            # while D is full; neither a copy nor a route assignment exists yet.
+            for request_id, (pool_name, original) in tuple(pending_handoffs.items()):
+                destinations = self._decode_destinations(pool_name)
+                destination_request = replace(original, arrival_time_s=now, prefix_hit_tokens=0)
+                capacity_snapshot, rejected = (), ()
+                if all(isinstance(self.backends[name], VLLMBackend) for name in destinations):
+                    from src.serving.schedule.multi_pool_engine import reserve_pd_handoff_destination
+                    admission = reserve_pd_handoff_destination(router, self.backends,
+                        destinations, destination_request, pool_name, now)
+                    if admission is None:
+                        if self.config.timing_mode != "device_only":
+                            raise NotImplementedError(
+                                "PD destination KV backpressure currently requires device_only; "
+                                "Host completion wakeup is not bound")
+                        break
+                    decision, blocks, capacity_snapshot, rejected = admission
+                    destination_backend = self.backends[decision.selected_engine_id]
+                else:
+                    # Non-native backends retain their existing strict path;
+                    # only actual native adapters expose atomic KV attempts.
+                    decision = router.route(request_id, "prefill_to_decode", destinations,
+                        1, now, source_engine_id=pool_name)
+                    destination_backend = self.backends[decision.selected_engine_id]
+                    if isinstance(destination_backend, VLLMBackend):
+                        blocks = destination_backend.reserve_pd_destination(destination_request)
+                if isinstance(destination_backend, VLLMBackend):
+                    pd_kv_lifecycle.append({"action": "reserve_destination", "pool": decision.selected_engine_id,
+                        "ranks": request_placement(decision.selected_engine_id, request_id)[1],
+                        "data_parallel_rank": request_placement(decision.selected_engine_id, request_id)[0],
+                        "request_id": request_id, "time_s": now, "block_groups": blocks})
+                    pd_kv_lifecycle[-1].update({"capacity_routing_snapshot": capacity_snapshot,
+                        "capacity_rejected_destinations": rejected})
+                transfer_workload = build_pd_kv_transfer_workload(
+                    request_id,
+                    original.input_tokens,
+                    self.config.model,
+                    self.config.deployment,
+                    pool_name,
+                    decision.selected_engine_id,
+                    source_data_parallel_rank=request_placement(pool_name, request_id)[0],
+                    destination_data_parallel_rank=request_placement(decision.selected_engine_id, request_id)[0],
+                )
+                physical_transfers = []
+                for transfer_node in transfer_workload.nodes:
+                    lane_workload = WorkloadGraph((transfer_node,))
+                    # PD KV movement is issued outside model Graph capture.
+                    # Keep its Host submission contract explicit so Host
+                    # timing does not try to infer a Graph mode from a
+                    # model ScheduleStep that does not exist here.
+                    transfer_components = execution.execute_workload(
+                        lane_workload,
+                        origin_time_s=decision.dispatch_time_s,
+                        shared_resource_calendar=resource_calendar,
+                        runtime_graph_mode="NONE",
+                        # The handoff consumes the physical interval even
+                        # when model-step history is retained as summaries.
+                        require_timeline_details=True,
+                    )
+                    transfer_plan = transfer_components.kernel_plan
+                    transfer_predictions = transfer_components.predictions
+                    transfer_timeline = (
+                        transfer_components.execution_timeline)
+                    if len(transfer_plan.calls) != 1:
+                        raise RuntimeError(
+                            "each PD KV lane must lower to exactly one call")
+                    transfer_call = transfer_plan.calls[0]
+                    if len(transfer_timeline.intervals) != 1:
+                        raise RuntimeError(
+                            "each PD KV lane requires one physical interval")
+                    transfer_interval, = transfer_timeline.intervals
+                    if (transfer_interval.call_id != transfer_call.call_id
+                            or not math.isclose(transfer_interval.end_time_s,
+                                transfer_timeline.duration_s,
+                                rel_tol=1e-12, abs_tol=1e-15)):
+                        raise RuntimeError(
+                            "PD KV lane interval disagrees with its timeline")
+                    transfer_reserved_resources = (
+                        call_reserved_resource_ids(transfer_call))
+                    simulation_transfers.append(SimulationTransfer(
+                        request_id=request_id,
+                        source_engine_id=pool_name,
+                        destination_engine_id=(
+                            decision.selected_engine_id),
+                        workload=lane_workload,
+                        kernel_plan=transfer_plan,
+                        predictions=transfer_predictions,
+                        execution_timeline=transfer_timeline,
+                    ))
+                    physical_transfers.append(HandoffTransfer(
+                        transfer_id=transfer_node.node_id,
+                        transfer_duration_s=(transfer_interval.end_time_s
+                            - transfer_interval.start_time_s),
+                        transfer_submission_s=max((
+                            event.end_time_s for event in transfer_timeline.host_intervals), default=0.0),
+                        reserved_interval=(
+                            decision.dispatch_time_s + transfer_interval.start_time_s,
+                            decision.dispatch_time_s + transfer_interval.end_time_s),
+                        transfer_resource_id=(
+                            transfer_node.attributes["resource_id"]),
+                        transfer_link=transfer_node.attributes["link"],
+                        transfer_reserved_resource_ids=(
+                            transfer_reserved_resources),
+                        transfer_byte_count=(
+                            transfer_node.attributes["bytes"]),
+                        bandwidth_segments=tuple(
+                            (decision.dispatch_time_s + start, decision.dispatch_time_s + end, count)
+                            for start, end, count in transfer_interval.bandwidth_segments),
+                    ))
+                handoffs.append(HandoffDispatch(
+                    decision=decision,
+                    request=destination_request,
+                    transfers=tuple(physical_transfers),
+                ))
+                handed_off_request_ids.add(request_id)
+                del pending_handoffs[request_id]
+            return tuple(handoffs)
 
         def on_completion(pool_name, backend_step, now):
             pool_phase = backend_phase(self.backends[pool_name].config.role)
@@ -4756,144 +5023,39 @@ class MultiSimulation:
                 )
                 if remaining == 0:
                     released_route_assignments.add(assignment_key)
-            if pool_phase != "prefill" or not finished:
-                return ()
-            scheduled_by_id = {
-                scheduled.request_id: scheduled
-                for scheduled in backend_step.schedule.requests
-            }
-            handoffs = []
-            for request_id in backend_step.finished_request_ids:
-                if request_id in handed_off_request_ids:
-                    raise RuntimeError(
-                        f"request {request_id!r} was handed off more than once")
-                original = requests_by_id[request_id]
-                produced = backend_step.generated_tokens[request_id]
-                if produced < original.output_tokens:
-                    if produced != 1:
-                        raise NotImplementedError(
-                            "current vLLM-compatible PD handoff requires the "
-                            "prefill engine to produce exactly one first token")
-                    scheduled = scheduled_by_id[request_id]
-                    if scheduled.raw_model_output_tokens != 1:
-                        raise RuntimeError(
-                            "PD prefill handoff requires exactly one raw "
-                            f"terminal seed for {request_id!r}")
-                    if (scheduled.mtp_proposer_mode != "disabled"
-                            or scheduled.mtp_acceptance_source_kind != "disabled"
-                            or scheduled.mtp_acceptance_source_id != "disabled"
-                            or any((
-                                scheduled.mtp_proposed_tokens,
-                                scheduled.mtp_verified_tokens,
-                                scheduled.mtp_accepted_tokens,
-                                scheduled.mtp_rejected_tokens,
-                                scheduled.mtp_proposer_tokens,
-                                scheduled.mtp_next_proposed_tokens,
-                            ))):
-                        raise RuntimeError(
-                            "PD prefill handoff cannot carry, verify, accept, "
-                            f"or retain MTP draft state for {request_id!r}")
-                    decision = router.route(
-                        request_id,
-                        "prefill_to_decode",
-                        self._decode_destinations(pool_name),
-                        1,
-                        now,
-                        source_engine_id=pool_name,
-                    )
-                    from src.serving.backend.vllm import VLLMBackend
-                    destination_backend = self.backends[decision.selected_engine_id]
-                    # The trace hit describes KV already available at P.
-                    # D receives the complete prompt KV through this handoff;
-                    # reserve and admission must use that same destination
-                    # identity without replaying P's cache-hit observation.
-                    destination_request = replace(
-                        original, arrival_time_s=now, prefix_hit_tokens=0)
-                    if isinstance(destination_backend, VLLMBackend):
-                        blocks = destination_backend.reserve_pd_destination(destination_request)
-                        pd_kv_lifecycle.append({"action": "reserve_destination", "pool": decision.selected_engine_id,
-                            "ranks": request_placement(decision.selected_engine_id, request_id)[1],
-                            "data_parallel_rank": request_placement(decision.selected_engine_id, request_id)[0], "request_id": request_id, "time_s": now, "block_groups": blocks})
-                    transfer_workload = build_pd_kv_transfer_workload(
-                        request_id,
-                        original.input_tokens,
-                        self.config.model,
-                        self.config.deployment,
-                        pool_name,
-                        decision.selected_engine_id,
-                        source_data_parallel_rank=request_placement(pool_name, request_id)[0],
-                        destination_data_parallel_rank=request_placement(decision.selected_engine_id, request_id)[0],
-                    )
-                    physical_transfers = []
-                    for transfer_node in transfer_workload.nodes:
-                        lane_workload = WorkloadGraph((transfer_node,))
-                        # PD KV movement is issued outside model Graph capture.
-                        # Keep its Host submission contract explicit so Host
-                        # timing does not try to infer a Graph mode from a
-                        # model ScheduleStep that does not exist here.
-                        transfer_components = execution.execute_workload(
-                            lane_workload,
-                            origin_time_s=decision.dispatch_time_s,
-                            shared_resource_calendar=resource_calendar,
-                            runtime_graph_mode="NONE",
-                            # The handoff consumes the physical interval even
-                            # when model-step history is retained as summaries.
-                            require_timeline_details=True,
-                        )
-                        transfer_plan = transfer_components.kernel_plan
-                        transfer_predictions = transfer_components.predictions
-                        transfer_timeline = (
-                            transfer_components.execution_timeline)
-                        if len(transfer_plan.calls) != 1:
+            if pool_phase == "prefill" and finished:
+                scheduled_by_id = {scheduled.request_id: scheduled for scheduled in backend_step.schedule.requests}
+                for request_id in backend_step.finished_request_ids:
+                    if request_id in handed_off_request_ids or request_id in pending_handoffs:
+                        raise RuntimeError(f"request {request_id!r} was handed off more than once")
+                    original = requests_by_id[request_id]
+                    produced = backend_step.generated_tokens[request_id]
+                    if produced < original.output_tokens:
+                        if produced != 1:
+                            raise NotImplementedError(
+                                "current vLLM-compatible PD handoff requires the "
+                                "prefill engine to produce exactly one first token")
+                        scheduled = scheduled_by_id[request_id]
+                        if scheduled.raw_model_output_tokens != 1:
                             raise RuntimeError(
-                                "each PD KV lane must lower to exactly one call")
-                        transfer_call = transfer_plan.calls[0]
-                        if len(transfer_timeline.intervals) != 1:
+                                "PD prefill handoff requires exactly one raw "
+                                f"terminal seed for {request_id!r}")
+                        if (scheduled.mtp_proposer_mode != "disabled"
+                                or scheduled.mtp_acceptance_source_kind != "disabled"
+                                or scheduled.mtp_acceptance_source_id != "disabled"
+                                or any((
+                                    scheduled.mtp_proposed_tokens,
+                                    scheduled.mtp_verified_tokens,
+                                    scheduled.mtp_accepted_tokens,
+                                    scheduled.mtp_rejected_tokens,
+                                    scheduled.mtp_proposer_tokens,
+                                    scheduled.mtp_next_proposed_tokens,
+                                ))):
                             raise RuntimeError(
-                                "each PD KV lane requires one physical interval")
-                        transfer_interval, = transfer_timeline.intervals
-                        if (transfer_interval.call_id != transfer_call.call_id
-                                or not math.isclose(transfer_interval.end_time_s,
-                                    transfer_timeline.duration_s,
-                                    rel_tol=1e-12, abs_tol=1e-15)):
-                            raise RuntimeError(
-                                "PD KV lane interval disagrees with its timeline")
-                        transfer_reserved_resources = (
-                            call_reserved_resource_ids(transfer_call))
-                        simulation_transfers.append(SimulationTransfer(
-                            request_id=request_id,
-                            source_engine_id=pool_name,
-                            destination_engine_id=(
-                                decision.selected_engine_id),
-                            workload=lane_workload,
-                            kernel_plan=transfer_plan,
-                            predictions=transfer_predictions,
-                            execution_timeline=transfer_timeline,
-                        ))
-                        physical_transfers.append(HandoffTransfer(
-                            transfer_id=transfer_node.node_id,
-                            transfer_duration_s=(transfer_interval.end_time_s
-                                - transfer_interval.start_time_s),
-                            transfer_submission_s=max((
-                                event.end_time_s for event in transfer_timeline.host_intervals), default=0.0),
-                            reserved_interval=(
-                                decision.dispatch_time_s + transfer_interval.start_time_s,
-                                decision.dispatch_time_s + transfer_interval.end_time_s),
-                            transfer_resource_id=(
-                                transfer_node.attributes["resource_id"]),
-                            transfer_link=transfer_node.attributes["link"],
-                            transfer_reserved_resource_ids=(
-                                transfer_reserved_resources),
-                            transfer_byte_count=(
-                                transfer_node.attributes["bytes"]),
-                        ))
-                    handoffs.append(HandoffDispatch(
-                        decision=decision,
-                        request=destination_request,
-                        transfers=tuple(physical_transfers),
-                    ))
-                    handed_off_request_ids.add(request_id)
-            return tuple(handoffs)
+                                "PD prefill handoff cannot carry, verify, accept, "
+                                f"or retain MTP draft state for {request_id!r}")
+                        pending_handoffs[request_id] = (pool_name, original)
+            return dispatch_pending_handoffs(now)
 
         closed_loop_clients = _closed_loop_clients(self.config)
         if closed_loop_clients is None:
@@ -4918,9 +5080,22 @@ class MultiSimulation:
                     "ranks": request_placement(source, request_id)[1],
                     "data_parallel_rank": request_placement(source, request_id)[0], "request_id": request_id, "time_s": now, "blocks": blocks})
 
+        observed_lifecycle_events = 0
+        def observe_queues(now):
+            nonlocal observed_lifecycle_events
+            observed_started = time.perf_counter()
+            snapshot = {"time_s": now,
+                "boundary": "after causal event batch before the next Scheduler plan; native planning state, not SM activity",
+                "pools": {name: backend.request_queue_snapshot() for name, backend in self.backends.items()},
+                "capacity_wait_handoffs": tuple(sorted(pending_handoffs)),
+                "pd_kv_lifecycle_delta": tuple(pd_kv_lifecycle[observed_lifecycle_events:])}
+            snapshot["native_snapshot_wall_s"] = time.perf_counter() - observed_started
+            self.queue_observation_consumer(snapshot)
+            observed_lifecycle_events = len(pd_kv_lifecycle)
+
         with ExitStack() as backend_lifecycle:
             for backend in self.backends.values():
-                backend_lifecycle.enter_context(_managed_backend(backend))
+                backend_lifecycle.enter_context(_managed_backend(backend, censored_observation=self.config.observation_end_time_s is not None))
             schedule_trace = run_multi_pool_schedule(
                 self.backends,
                 engine_requests,
@@ -4946,11 +5121,23 @@ class MultiSimulation:
                 timing_mode=self.config.timing_mode,
                 closed_loop=closed_loop_clients,
                 on_transfer_complete=transfer_completed,
+                has_pending_handoffs=lambda: bool(pending_handoffs),
+                observation_end_time_s=self.config.observation_end_time_s,
+                on_queue_observation=observe_queues if self.queue_observation_consumer is not None else None,
             )
+        bounded = self.config.observation_end_time_s is not None
+        if bounded:
+            for entry in schedule_trace.pending_entries:
+                step_id = entry.backend_step.schedule.step_id
+                self.streaming_inflight_step_consumer(pending_streaming_steps.pop(step_id), entry)
+        if pending_handoffs and not bounded:
+            raise RuntimeError("PD destination KV capacity never became available for pending handoffs: "
+                + repr(tuple(pending_handoffs)))
         metrics_requests = (
-            self.config.requests if closed_loop_clients is None
+            self.config.requests if closed_loop_clients is None or bounded
             else closed_loop_clients.effective_request_stream())
-        router.assert_drained()
+        if not bounded:
+            router.assert_drained()
         if not retain_full_steps:
             if pending_streaming_steps:
                 raise RuntimeError(
@@ -4981,9 +5168,9 @@ class MultiSimulation:
                 kv_offload = None
             return StreamingSimulationResult(
                 schedule_trace=schedule_trace,
-                metrics=compute_serving_metrics(
+                metrics=(None if bounded else compute_serving_metrics(
                     metrics_requests, schedule_trace,
-                    _first_token_delivery_s(self.config)),
+                    _first_token_delivery_s(self.config))),
                 num_steps=streamed_step_count,
                 num_kernel_calls=streamed_kernel_call_count,
                 num_simulation_transfers=len(simulation_transfers),
@@ -4992,7 +5179,7 @@ class MultiSimulation:
                 step_timings=tuple(streamed_step_timings),
                 execution_cache_stats=cache_stats,
                 execution_performance_stats=performance_stats,
-                source_activation_memory=source_memory.manifest(total_steps=streamed_step_count),
+                source_activation_memory=source_memory.manifest(total_steps=streamed_step_count + len(schedule_trace.pending_entries)),
                 kv_offload=kv_offload,
             )
         schedule_trace = _with_in_step_transfer_trace(

@@ -23,6 +23,10 @@ clock_domains:
   # 3.125-GHz DDR clock.  The dram resource below preserves the same aggregate
   # public bandwidth.
   dram: 3125000000
+  # Direct independent lts__cycles_elapsed.avg.per_second, median of all16
+  # qualified cells; reference: lts_clock_domain_sm90.json. LTS remains stable
+  # when SM frequency/effective progress changes. No new byte service rate.
+  lts: 1707201484.5349998
 
 components:
   # ─── SM subtree (per-SM resources) ───────────────────────
@@ -261,23 +265,25 @@ components:
     type: memory
     # Retained A800 derivation (no H200 measurement): the A800 aggregate L2
     # datapath 40 slices * 2 sub-partitions * 64 B/clk = 5120 B/clk.  H200's
-    # slice count is not documented; the measured H200 L2 read service below
-    # (4454.6 B/clk) stays under this envelope.
+    # slice count is not documented; the measured8.82TB/s L2 service stays
+    # below this nominal10.14TB/s envelope (different reference clocks).
     throughput_per_clk: 5120
     traffic_filter: null
 
   - name: l2
     role: l2_cache
     scope: shared
-    clock_domain: sm
+    clock_domain: lts
     count: 1
     type: memory
     # H200 re-run of the L2-resident ld.global.cg streaming probe
     # (l2_read_bandwidth_sm90.json, CUDA events, clock-gated at 1.98 GHz),
-    # expressed per SM-domain cycle.  This is the sustained-read capacity for
+    # now expressed per direct LTS-domain cycle. This is sustained read for
     # the ld.global.cg path; write and read/write-duplex capacity are not
     # established by this read-only probe (no NCU on the H200 host).
-    throughput_per_clk: 4454.6343434343435  # H200 l2_read_bandwidth_sm90.json (CUDA-event L2-resident ld.global.cg)
+    # Preserve the existing8.820176TB/s in the direct LTS reference domain;
+    # a provisional per-kernel SM clock must not scale this independent port.
+    throughput_per_clk: 5166.452864468075  # lts_clock_domain_sm90.json
     traffic_filter: lru
     size_bytes: 62914560                  # 60 MiB, device-reported H200 L2
     num_partitions: null                  # partition topology not independently established
@@ -444,6 +450,8 @@ memory_subsystem:
         1024: 3556755564977.74
       evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b16384_s2_r128_stride4096
       replay_to_dram_fraction: null
+    # Single-panel tables only admit the existing work-conserving envelope;
+    # their byte-body rates do not price operand/matrix/output stages.
     - service: single_panel_async_copy_threads128_resident8_b16384
       access_kind: read
       ingress_resource_role: l2_cache
@@ -454,9 +462,10 @@ memory_subsystem:
         tile_k: 128
         logical_row_bytes: 1536
       scope: full_chip
-      logical_byte_capacity_per_s: 2811119584055.459
+      logical_byte_capacity_per_s: 2736403361344.5376
       logical_byte_capacity_per_s_by_grid_ctas:
         528: 2811119584055.459
+        1024: 3200130213631.7397
         1056: 3131305019305.0195
         1272: 2736403361344.5376
         1320: 2821878914405.0107
@@ -465,7 +474,9 @@ memory_subsystem:
         2048: 3560529711375.2124
         2112: 3608489432703.0034
         3168: 3831533858267.7163
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b16384_s1_r256_stride1536
+        3712: 3980196858638.7437
+        3968: 4055121756487.026
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b16384_s1_r256_stride1536
       replay_to_dram_fraction: null
     - service: single_panel_async_copy_threads128_resident8_b16384
       access_kind: read
@@ -477,15 +488,180 @@ memory_subsystem:
         tile_k: 128
         logical_row_bytes: 4096
       scope: full_chip
-      logical_byte_capacity_per_s: 3237556886227.545
+      logical_byte_capacity_per_s: 3110514626865.672
       logical_byte_capacity_per_s_by_grid_ctas:
         528: 3237556886227.545
+        768: 3655697850087.1587
         1056: 3787544658493.8706
         1272: 3110514626865.672
         1320: 3223081967213.1147
         1584: 3835686668637.304
         1696: 3935873087818.6973
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b16384_s1_r256_stride4096
+        2784: 4256537513997.7603
+        2976: 4276336081389.23
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b16384_s1_r256_stride4096
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident5_b32768
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident5_b32768
+        dtype: bf16
+        tile_m: 16
+        tile_k: 256
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 3510857142857.143
+      logical_byte_capacity_per_s_by_grid_ctas:
+        660: 3587737226277.372
+        825: 3510857142857.143
+        2112: 4044297335203.366
+        2784: 4247025698324.0225
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b32768_t128_a16_r512_res5_stride4096
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident5_b32768
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident5_b32768
+        dtype: bf16
+        tile_m: 16
+        tile_k: 256
+        logical_row_bytes: 1536
+      scope: full_chip
+      logical_byte_capacity_per_s: 2953846153846.154
+      logical_byte_capacity_per_s_by_grid_ctas:
+        660: 3008189910979.2285
+        825: 2953846153846.154
+        2816: 3874049261083.7437
+        3712: 4033697912981.9595
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b32768_t128_a16_r512_res5_stride1536
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident4_b32768
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident4_b32768
+        dtype: bf16
+        tile_m: 16
+        tile_k: 128
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 3592504983388.704
+      logical_byte_capacity_per_s_by_grid_ctas:
+        528: 3894980639351.6436
+        660: 3592504983388.704
+        1548: 4306746816097.8096
+        2124: 4342352882455.7026
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b32768_t128_a16_r256_res4_stride4096
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident4_b32768
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident4_b32768
+        dtype: bf16
+        tile_m: 16
+        tile_k: 128
+        logical_row_bytes: 1536
+      scope: full_chip
+      logical_byte_capacity_per_s: 3090731707317.073
+      logical_byte_capacity_per_s_by_grid_ctas:
+        528: 3192944881889.7637
+        660: 3090731707317.073
+        2064: 4076250723240.1157
+        2832: 4119272727272.727
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b32768_t128_a16_r256_res4_stride1536
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident2_b65536
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident2_b65536
+        dtype: bf16
+        tile_m: 32
+        tile_k: 128
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 3417648546144.1216
+      logical_byte_capacity_per_s_by_grid_ctas:
+        264: 3827766371681.416
+        330: 3417648546144.1216
+        768: 4276265760407.8164
+        1086: 4133586711580.904
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b65536_t128_a32_r256_res2_stride4096
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads128_resident2_b65536
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads128_resident2_b65536
+        dtype: bf16
+        tile_m: 32
+        tile_k: 128
+        logical_row_bytes: 1536
+      scope: full_chip
+      logical_byte_capacity_per_s: 2925714285714.2856
+      logical_byte_capacity_per_s_by_grid_ctas:
+        264: 3098406876790.831
+        330: 2925714285714.2856
+        1024: 4030401024983.985
+        1448: 4118755555555.5557
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b65536_t128_a32_r256_res2_stride1536
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads256_resident2_b65536
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads256_resident2_b65536
+        dtype: bf16
+        tile_m: 16
+        tile_k: 128
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 3513138401559.454
+      logical_byte_capacity_per_s_by_grid_ctas:
+        264: 3879260986547.085
+        330: 3513138401559.454
+        744: 4279338599262.77
+        774: 4292169910306.3125
+        2084: 4468558565632.7705
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b65536_t256_a16_r256_res2_stride4096
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads256_resident2_b65536
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads256_resident2_b65536
+        dtype: bf16
+        tile_m: 16
+        tile_k: 128
+        logical_row_bytes: 1536
+      scope: full_chip
+      logical_byte_capacity_per_s: 3037483146067.4155
+      logical_byte_capacity_per_s_by_grid_ctas:
+        264: 3189805309734.513
+        330: 3037483146067.4155
+        992: 4047043824701.1953
+        1032: 4071016372391.6533
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b65536_t256_a16_r256_res2_stride1536
+      replay_to_dram_fraction: null
+    - service: single_panel_async_copy_threads256_resident2_b65536
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: single_panel_async_copy_threads256_resident2_b65536
+        dtype: bf16
+        tile_m: 16
+        tile_k: 128
+        logical_row_bytes: 1024
+      scope: full_chip
+      logical_byte_capacity_per_s: 2857674418604.6514
+      logical_byte_capacity_per_s_by_grid_ctas:
+        264: 3016301255230.1255
+        330: 2857674418604.6514
+        4168: 4388721850899.743
+      evidence_ref: microbench/nvidia_h200/references/single_panel_partial_cohorts_sm90.json#programs/b65536_t256_a16_r256_res2_stride1024
       replay_to_dram_fraction: null
     - service: finite_async_copy_threads256_slots4_b32768
       access_kind: read
@@ -561,6 +737,730 @@ memory_subsystem:
         9184: 3807455870445.344
       evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096
       replay_to_dram_fraction: null
+    # Independently qualified two-resident 16 KiB cold-request progress.
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 1024
+      scope: full_chip
+      logical_byte_capacity_per_s: 3406972045120.1567
+      logical_byte_capacity_per_s_by_grid_ctas:
+        5088: 3406972045120.1567
+        6112: 3462142442262.481
+        8160: 3533124735729.3867
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride1024_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 1024
+      scope: full_chip
+      logical_byte_capacity_per_s: 3677509793541.556
+      logical_byte_capacity_per_s_by_grid_ctas:
+        5088: 3677509793541.556
+        8160: 3737376719221.738
+        12256: 3769661034767.5903
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride1024_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 1024
+      scope: full_chip
+      logical_byte_capacity_per_s: 3809712074068.4526
+      logical_byte_capacity_per_s_by_grid_ctas:
+        12256: 3809712074068.4526
+        20448: 3810336563395.6597
+        36832: 3821370146153.6514
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride1024_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 1024
+      scope: full_chip
+      logical_byte_capacity_per_s: 3769297883884.97
+      logical_byte_capacity_per_s_by_grid_ctas:
+        5088: 3769297883884.97
+        20448: 3809989901287.3584
+        36832: 3817985321658.1465
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride1024_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 2048
+      scope: full_chip
+      logical_byte_capacity_per_s: 4209883432566.778
+      logical_byte_capacity_per_s_by_grid_ctas:
+        18816: 4209883432566.778
+        21376: 4227006348516.668
+        26496: 4242674589523.065
+        36736: 4262624815864.0225
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride2048_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 2048
+      scope: full_chip
+      logical_byte_capacity_per_s: 4604925522062.558
+      logical_byte_capacity_per_s_by_grid_ctas:
+        18816: 4604925522062.558
+        36736: 4620979838771.593
+        57216: 4628811692672.329
+        98176: 4636426898798.028
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride2048_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 2048
+      scope: full_chip
+      logical_byte_capacity_per_s: 4640135825882.778
+      logical_byte_capacity_per_s_by_grid_ctas:
+        18816: 4640135825882.778
+        57216: 4654414188256.557
+        98176: 4658987933381.607
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride2048_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 3072
+      scope: full_chip
+      logical_byte_capacity_per_s: 4143454485269.7783
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6112: 4143454485269.7783
+        8160: 4195576383949.119
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride3072_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 3072
+      scope: full_chip
+      logical_byte_capacity_per_s: 4874683974816.642
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6112: 4874683974816.642
+        8160: 4923163941670.349
+        12256: 4964619350585.133
+        20448: 4980969848349.6875
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride3072_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 3072
+      scope: full_chip
+      logical_byte_capacity_per_s: 4969861993861.994
+      logical_byte_capacity_per_s_by_grid_ctas:
+        12256: 4969861993861.994
+        20448: 4979193151417.87
+        36832: 5000736047732.17
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride3072_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 3072
+      scope: full_chip
+      logical_byte_capacity_per_s: 4971622079420.003
+      logical_byte_capacity_per_s_by_grid_ctas:
+        36832: 4971622079420.003
+        69600: 4976606751118.688
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride3072_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 3072
+      scope: full_chip
+      logical_byte_capacity_per_s: 4857972574385.511
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6112: 4857972574385.511
+        69600: 4960270039844.797
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride3072_fanout16
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 3969609142857.143
+      logical_byte_capacity_per_s_by_grid_ctas:
+        2544: 3969609142857.143
+        3056: 4023262675773.403
+        4080: 4133996289424.861
+        17808: 4338144879267.2773
+        21392: 4349493404152.3438
+        28560: 4363525681674.0645
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride4096_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 4891549818096.468
+      logical_byte_capacity_per_s_by_grid_ctas:
+        2544: 4891549818096.468
+        4080: 5054954627949.184
+        6128: 5083087889833.94
+        28560: 5189099417798.725
+        42896: 5197285019153.121
+        71568: 5207811970367.212
+        128912: 5212640602980.846
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride4096_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 5074353179015.466
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6128: 5074353179015.466
+        10224: 5136925879358.459
+        18416: 5161533161126.982
+        42896: 5184097248653.832
+        71568: 5187032142193.597
+        128912: 5193925463608.486
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride4096_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 4096
+      scope: full_chip
+      logical_byte_capacity_per_s: 4936155376598.769
+      logical_byte_capacity_per_s_by_grid_ctas:
+        2544: 4936155376598.769
+        10224: 5107012682926.829
+        18416: 5127761530879.304
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride4096_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 5760
+      scope: full_chip
+      logical_byte_capacity_per_s: 3864062891648.627
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1472: 3864062891648.627
+        2880: 4107409470752.0894
+        3657: 4143257277734.068
+        4393: 4158882360192.3
+        5865: 4198788180095.081
+        7155: 4232923353447.169
+        8595: 4250730890591.796
+        11475: 4270043284449.9
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride5760_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 5760
+      scope: full_chip
+      logical_byte_capacity_per_s: 4861651376146.789
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1472: 4861651376146.789
+        2208: 5144334108605.521
+        2880: 5223996221067.549
+        3680: 5262036864643.456
+        4320: 5267679280232.866
+        5865: 5277057054711.603
+        7200: 5307396979779.882
+        8809: 5327436806047.721
+        11475: 5356239870340.356
+        14697: 5366554882880.599
+        17235: 5376384733072.476
+        28755: 5384682656436.682
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride5760_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 5760
+      scope: full_chip
+      logical_byte_capacity_per_s: 5217673846153.846
+      logical_byte_capacity_per_s_by_grid_ctas:
+        2208: 5217673846153.846
+        3680: 5264977645305.514
+        4320: 5239947354566.991
+        6624: 5254138465245.98
+        7200: 5275329135661.134
+        8809: 5313628652214.892
+        12960: 5345095231275.956
+        14697: 5359420087999.747
+        17235: 5358031088082.901
+        26473: 5370353686990.976
+        28755: 5373545728838.8545
+        51795: 5381128842433.726
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride5760_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 5760
+      scope: full_chip
+      logical_byte_capacity_per_s: 5216960415669.652
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6624: 5216960415669.652
+        12512: 5325238851738.279
+        12960: 5319196237708.423
+        24288: 5335578947368.421
+        24480: 5337098193586.237
+        26473: 5343863743888.977
+        47520: 5343703877240.248
+        51795: 5350056264150.098
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride5760_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 5760
+      scope: full_chip
+      logical_byte_capacity_per_s: 4961217086015.214
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1472: 4961217086015.214
+        12512: 5308861346936.5205
+        24288: 5315256504022.568
+        24480: 5318627765309.394
+        47520: 5324033163947.579
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride5760_fanout16
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 8192
+      scope: full_chip
+      logical_byte_capacity_per_s: 4209172000224.1777
+      logical_byte_capacity_per_s_by_grid_ctas:
+        4584: 4209172000224.1777
+        6120: 4238674332093.338
+        9408: 4278001498709.445
+        10688: 4284562019060.202
+        13248: 4293744636657.666
+        18368: 4305958863634.738
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride8192_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 8192
+      scope: full_chip
+      logical_byte_capacity_per_s: 5389612917115.178
+      logical_byte_capacity_per_s_by_grid_ctas:
+        4584: 5389612917115.178
+        6120: 5406706748267.773
+        9192: 5471054891561.013
+        15336: 5496637112387.202
+        18368: 5500261578389.443
+        28608: 5520901222643.643
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride8192_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 8192
+      scope: full_chip
+      logical_byte_capacity_per_s: 5427284875130.636
+      logical_byte_capacity_per_s_by_grid_ctas:
+        9192: 5427284875130.636
+        15336: 5474064268752.314
+        27624: 5492983342334.743
+        28608: 5495236762042.102
+        49088: 5497450670385.143
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride8192_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 8192
+      scope: full_chip
+      logical_byte_capacity_per_s: 5456428131385.894
+      logical_byte_capacity_per_s_by_grid_ctas:
+        27624: 5456428131385.894
+        49088: 5456164826479.697
+        52200: 5464089802646.29
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride8192_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 8192
+      scope: full_chip
+      logical_byte_capacity_per_s: 5329377754124.534
+      logical_byte_capacity_per_s_by_grid_ctas:
+        4584: 5329377754124.534
+        52200: 5441838624086.128
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride8192_fanout16
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 12288
+      scope: full_chip
+      logical_byte_capacity_per_s: 4205225906172.977
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6144: 4205225906172.977
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride12288_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 12288
+      scope: full_chip
+      logical_byte_capacity_per_s: 5563147299388.401
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6144: 5563147299388.401
+        10240: 5616431177816.214
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride12288_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 12288
+      scope: full_chip
+      logical_byte_capacity_per_s: 5576357814733.157
+      logical_byte_capacity_per_s_by_grid_ctas:
+        10240: 5576357814733.157
+        18432: 5607427701372.813
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride12288_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 12288
+      scope: full_chip
+      logical_byte_capacity_per_s: 5568721081326.949
+      logical_byte_capacity_per_s_by_grid_ctas:
+        18432: 5568721081326.949
+        34816: 5589975703370.757
+        67584: 5606099694708.792
+        133120: 5610002520727.41
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride12288_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 12288
+      scope: full_chip
+      logical_byte_capacity_per_s: 5450293964770.431
+      logical_byte_capacity_per_s_by_grid_ctas:
+        6144: 5450293964770.431
+        34816: 5569164083221.328
+        67584: 5584677042880.055
+        133120: 5589811087674.694
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride12288_fanout16
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 14336
+      scope: full_chip
+      logical_byte_capacity_per_s: 4237462921544.1367
+      logical_byte_capacity_per_s_by_grid_ctas:
+        10176: 4237462921544.1367
+        12224: 4242793063583.815
+        16320: 4251852888394.1753
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride14336_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 14336
+      scope: full_chip
+      logical_byte_capacity_per_s: 5639139767489.056
+      logical_byte_capacity_per_s_by_grid_ctas:
+        10176: 5639139767489.056
+        16320: 5678416105916.546
+        24512: 5682770067961.204
+        40896: 5663071553279.193
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride14336_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 14336
+      scope: full_chip
+      logical_byte_capacity_per_s: 5659363562427.024
+      logical_byte_capacity_per_s_by_grid_ctas:
+        24512: 5659363562427.024
+        40896: 5672358578052.55
+        73664: 5674827560913.682
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride14336_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 14336
+      scope: full_chip
+      logical_byte_capacity_per_s: 5562591575074.116
+      logical_byte_capacity_per_s_by_grid_ctas:
+        10176: 5562591575074.116
+        73664: 5635549896539.441
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride14336_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout1
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 32768
+      scope: full_chip
+      logical_byte_capacity_per_s: 3918282748598.713
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1152: 3918282748598.713
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride32768_fanout1
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout2
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 32768
+      scope: full_chip
+      logical_byte_capacity_per_s: 5440475030626.216
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1152: 5440475030626.216
+        1920: 5524879034028.54
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride32768_fanout2
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout4
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 32768
+      scope: full_chip
+      logical_byte_capacity_per_s: 5534234380841.378
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1920: 5534234380841.378
+        3456: 5569166097027.22
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride32768_fanout4
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout8
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 32768
+      scope: full_chip
+      logical_byte_capacity_per_s: 5520704333837.079
+      logical_byte_capacity_per_s_by_grid_ctas:
+        3456: 5520704333837.079
+        6528: 5577241070031.809
+        12672: 5686646662877.725
+        24960: 5704436567040.5625
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride32768_fanout8
+      replay_to_dram_fraction: null
+    - service: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+      access_kind: read
+      ingress_resource_role: l2_cache
+      signature:
+        access_class: coalesced_async_copy_threads256_slots3_b16384_resident2_fanout16
+        dtype: bf16
+        tile_m: 128
+        tile_k: 64
+        logical_row_bytes: 32768
+      scope: full_chip
+      logical_byte_capacity_per_s: 5459753543534.856
+      logical_byte_capacity_per_s_by_grid_ctas:
+        1152: 5459753543534.856
+        6528: 5551837008006.852
+        12672: 5661988696096.8125
+        24960: 5680131813565.061
+      evidence_ref: microbench/nvidia_h200/references/two_resident_cold_progress_sm90.json#programs/b16384_s3_r128_resident2_stride32768_fanout16
+      replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout1
       access_kind: read
       ingress_resource_role: l2_cache
@@ -577,8 +1477,10 @@ memory_subsystem:
         1530: 2690802919708.0293
         2040: 2700222976248.1826
         4592: 2813587434554.9736
+        6624: 2848045347189.419
         9184: 2828714817460.6157
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1024_fanout1
+        24544: 2909886796821.859
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1024_fanout1
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout2
       access_kind: read
@@ -597,7 +1499,9 @@ memory_subsystem:
         2040: 2942715266772.319
         4592: 3003646119450.655
         9184: 2999096228972.3354
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1024_fanout2
+        14304: 3085833829299.7656
+        24544: 3087267154943.4185
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1024_fanout2
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout4
       access_kind: read
@@ -616,7 +1520,9 @@ memory_subsystem:
         2040: 2954681753889.675
         4592: 3009413120000.0
         9184: 3000770899808.5513
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1024_fanout4
+        14304: 3086402781436.0215
+        24544: 3091777094353.549
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1024_fanout4
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout8
       access_kind: read
@@ -635,7 +1541,8 @@ memory_subsystem:
         2040: 2957819469026.549
         4592: 3008691034151.8037
         9184: 3000651218442.149
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1024_fanout8
+        24544: 3090161497556.3276
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1024_fanout8
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout16
       access_kind: read
@@ -654,7 +1561,7 @@ memory_subsystem:
         2040: 2952593639575.9717
         4592: 3008691034151.8037
         9184: 2999454929633.616
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1024_fanout16
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1024_fanout16
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout1
       access_kind: read
@@ -671,9 +1578,10 @@ memory_subsystem:
         132: 2735271500843.1704
         1530: 3018728323699.4224
         2040: 3041805606115.7627
+        3064: 3139629086057.3716
         4592: 3161148235294.1177
         9184: 3175111611287.7363
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1536_fanout1
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1536_fanout1
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout2
       access_kind: read
@@ -690,9 +1598,10 @@ memory_subsystem:
         132: 3956136585365.8535
         1530: 3214334074200.7183
         2040: 3207616122840.691
+        3064: 3307311314125.088
         4592: 3285959468902.8647
         9184: 3281277934463.408
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1536_fanout2
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1536_fanout2
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout4
       access_kind: read
@@ -709,9 +1618,10 @@ memory_subsystem:
         132: 4106369620253.1646
         1530: 3230350515463.9175
         2040: 3222460470497.493
+        3064: 3311383641160.9497
         4592: 3293823828147.8022
         9184: 3283951462243.5615
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1536_fanout4
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1536_fanout4
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout8
       access_kind: read
@@ -730,7 +1640,7 @@ memory_subsystem:
         2040: 3224533058914.33
         4592: 3288065730435.2896
         9184: 3283187152707.0664
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1536_fanout8
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1536_fanout8
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout16
       access_kind: read
@@ -749,7 +1659,7 @@ memory_subsystem:
         2040: 3223289186061.4634
         4592: 3288065730435.2896
         9184: 3281755030824.7065
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride1536_fanout16
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride1536_fanout16
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout1
       access_kind: read
@@ -764,11 +1674,14 @@ memory_subsystem:
       logical_byte_capacity_per_s: 3082947968638.632
       logical_byte_capacity_per_s_by_grid_ctas:
         132: 3082947968638.632
+        1146: 3749214057507.9873
         1530: 3622473988439.306
         2040: 3626076484947.1113
+        3312: 3777764411027.569
         4592: 3740259905543.127
         9184: 3745753304622.738
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096_fanout1
+        25338: 3919833363233.781
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride4096_fanout1
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout2
       access_kind: read
@@ -785,9 +1698,12 @@ memory_subsystem:
         132: 4224000000000.0
         1530: 3806760820045.558
         2040: 3805677198975.235
+        2298: 3991564484495.0967
         4592: 3899820029027.576
+        7152: 4053282415814.8706
         9184: 3904576277343.8516
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096_fanout2
+        25338: 4093980315970.099
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride4096_fanout2
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout4
       access_kind: read
@@ -804,9 +1720,14 @@ memory_subsystem:
         132: 4265656804733.7275
         1530: 3816613885505.481
         2040: 3811101482326.112
+        2298: 3991352909996.82
+        3834: 3996707768658.1406
         4592: 3900932154615.923
+        6906: 4061959182208.1816
+        7152: 4059249939377.1436
         9184: 3905184293166.541
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096_fanout4
+        12272: 4093498269473.5127
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride4096_fanout4
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout8
       access_kind: read
@@ -823,9 +1744,14 @@ memory_subsystem:
         132: 4269867719644.6196
         1530: 3814000760745.5303
         2040: 3812405611953.918
+        3834: 3994420450209.8438
         4592: 3898910579638.7944
+        6906: 4065096788100.884
         9184: 3903107687119.8267
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096_fanout8
+        12272: 4090250584860.7524
+        13050: 4098041169931.3833
+        25338: 4095050500367.446
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride4096_fanout8
       replay_to_dram_fraction: null
     - service: coalesced_async_copy_threads256_slots4_b32768_fanout16
       access_kind: read
@@ -844,7 +1770,9 @@ memory_subsystem:
         2040: 3809146959940.7373
         4592: 3897799606258.419
         9184: 3900123273113.709
-      evidence_ref: microbench/nvidia_h200/references/finite_async_byte_progress_sm90.json#programs/b32768_s4_r128_stride4096_fanout16
+        13050: 4092432841105.9326
+        25338: 4091014993766.9683
+      evidence_ref: microbench/nvidia_h200/references/coalesced_async_copy_scope_sm90.json#programs/b32768_s4_r128_stride4096_fanout16
       replay_to_dram_fraction: null
     - service: finite_async_copy_threads128_slots3_b4096
       access_kind: read
@@ -2685,7 +3613,7 @@ memory_subsystem:
   ldgsts_finite_resident_affine_startup_cycles: 5884.431940298513
   ldgsts_finite_resident_affine_panel_cycles: 3802.753240938166
   ldgsts_finite_resident_maximum_panels: 64
-  ldgsts_finite_resident_reference_sha256: 650899b48a75b9779e41157f510a6c73a2531f9954de92d521b43e5e75074826
+  ldgsts_finite_resident_reference_sha256: 52c1af6ec32331d7bc9f67b1b7bc7fba6e6465af1fcff1cc6f64cfcc7931e65b
   # On H200 the source-exact Q64/KV128 causal period (1,1,2,2,3,3,4,4)
   # reaches a converged queued-cohort frontend capacity by 2,048 CTAs.  The
   # retained rate is the lower direct median of the 2,048- and 4,096-CTA
@@ -2696,10 +3624,15 @@ memory_subsystem:
   ldgsts_queued_steady_maximum_panels_per_cta: 4
   ldgsts_queued_steady_average_panels_per_cta: 2.5
   ldgsts_queued_steady_full_chip_initial_32b_transactions_per_cycle: 98.83245714837236
-  ldgsts_queued_steady_reference_sha256: 169da008f9962077b26b79b7af962096826c0e5b6d6659050423d63d06e1626c
+  ldgsts_queued_steady_reference_sha256: 59a4f45b2a35759a162fed866fa6d6aadb0f3bebca53dae2f168c281a91b04da
 
 # ─── Scheduling ──────────────────────────────────────────
 scheduling:
+  prepared_moe_operand_resources:
+    model: prepared_bf16_ep_operand_resources_v1
+    reference_path: microbench/nvidia_h200/references/prepared_bf16_ep_operand_resources_sm90.json
+    reference_sha256: 8f6e13acb21a51610050656b9c7221935ca96044a96eb9a47d9650e066ad0561
+    production_or_evaluation_duration_consumed: false
   parallel_unit: warp
   parallel_width: 32
   num_compute_units: 132  # physical H200 SXM SM count
@@ -2764,7 +3697,7 @@ scheduling:
     launch_lifetime_maximum_gamma_bytes: 4096
     maximum_evidenced_gamma_bytes: 32768
     upstream_source_sha256: fb3b6102d6c0efdf66ed7a2030d0bebf6a25aa46e07fe7274ec545f39e200409
-    reference_sha256: 5518967fe82df3b33cddce3345381831665361d6c2f56188c5e6590c5322b222
+    reference_sha256: 0c783f1122ec94791c1ec0c2e8e95700fb9d7fb5a1826879a7baa5e1117bfe82
   add_rmsnorm_source_round_pipeline:
     model: sm80_bf16_add_rmsnorm_block1024_one_wave_v8
     software_revision: vllm_0.11.0_source_cuda_12.9_sm90
@@ -2794,8 +3727,8 @@ scheduling:
     resident_ctas_per_sm: 2
     maximum_one_wave_grid_blocks: 132
     production_function_sass_sha256: b1f9aaf1a8a221567499e1214b053592c62ff594815742bdc881b912e971cf4b
-    reference_sha256: 777db6c0a48e94edbbd4e6dfe60591a886eafb6ed269e308d416bdec03e51f9d
-    fourth_additional_reference_sha256: 777db6c0a48e94edbbd4e6dfe60591a886eafb6ed269e308d416bdec03e51f9d
+    reference_sha256: 539ee7af83481e81fffd6013ea6b00f40055c385549e188ec4b0aed1b526d628
+    fourth_additional_reference_sha256: 539ee7af83481e81fffd6013ea6b00f40055c385549e188ec4b0aed1b526d628
     h4096_grid64_cold_entry_reference_sha256: a1a7e9cb79a764cfd542e92d674dcbc6625ae4e14c237067ee2e6ed0234de23e
   add_rmsnorm_block256_source_round_pipeline:
     model: sm80_bf16_add_rmsnorm_block256_resident_v1
@@ -2811,10 +3744,10 @@ scheduling:
     minimum_grid_blocks: 1
     maximum_grid_blocks: 1056 # 132 physical H200 SMs x 8 resident CTAs/SM
     full_tail_pair_active_threads: [64, 128]
-    service_reference_sha256: 9a18948586d58503a4c1284c6c291cf332a259f5d77a9a5f739ec967e08fb25c
-    full_tail_pair_reference_sha256: b74fe31661920efc7559f5af4679038b1577edb7ee753da737975d894d35f590
+    service_reference_sha256: 0e4f93916c5551820bce4195a7d4c78d4f87d28765168746b232d5caba8a7b28
+    full_tail_pair_reference_sha256: c138158a0fe2bc9522258ce74f50845b4acccb7919a6b1da219abdae24754744
     production_function_sass_sha256: b1f9aaf1a8a221567499e1214b053592c62ff594815742bdc881b912e971cf4b
-    reference_sha256: 6308070a7ccb2559d7ef89add4993b83bb91be002264b6f35c9511f67e9dac39
+    reference_sha256: 5e2a4347cf6feb645fdd7224fe51bac388c2b631b3e5bb2dbf1fb50f778be54a
   # BM16 grouped GEMM uses two 6-KiB operand slots.  The conservative
   # 48-register W2 launch limits an SM to 10 resident CTAs (W1 uses 40
   # registers); this is a static launch fact, not achieved occupancy.  The
@@ -2849,7 +3782,7 @@ scheduling:
   sglang_fp8_block_tile_pipelines:
     model: sm90_sglang_fp8_block_grouped_gemm_pipeline_v1
     reference_path: microbench/nvidia_h200/references/sglang_fp8_block_grouped_gemm_tile_pipeline_sm90.json
-    reference_sha256: 7d2a8e77dbebbfb412e1144945b3b166e98f9050f914a65d8aa9a092d3b490b4
+    reference_sha256: 2333fc49e1bda943350bbc3320ef0b504f44079f43e912a5ec06d152df20e836
     production_or_evaluation_duration_consumed: false
   grouped_gemm_fp8_block_tile_pipelines:
     - program: bm16_bn128_bk128_w4_s3
@@ -2880,11 +3813,11 @@ scheduling:
       # profiler_output/microbench/nvidia_h200/fp8_moe_refill_k256/.
       dram_wave_refill_ns: 1341.4955826086953
       dram_wave_k_round_interval_ns: 1752.0232391304344
-      dram_wave_refill_reference_sha256: bed6d1783b36be489913887a4e6be98bb1e764eeacdebaab180ed914bca28c72
+      dram_wave_refill_reference_sha256: c4b85f0fe7db6b978d55158283eec2be97fbe084b50fd7951accd763dc034bcf
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm16_bn128_bk128_w8_s4
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -2909,9 +3842,9 @@ scheduling:
       wave_refill_ns: 2180.0814811594214
       wave_k_round_interval_ns: 986.0637115942027
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm16_bn128_bk128_w4_s4
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -2936,9 +3869,9 @@ scheduling:
       wave_refill_ns: 1958.6784637681176
       wave_k_round_interval_ns: 1042.5275050724636
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm16_bn128_bk128_w4_s5
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -2963,9 +3896,9 @@ scheduling:
       wave_refill_ns: 1942.6320028985524
       wave_k_round_interval_ns: 827.6173463768114
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm32_bn128_bk128_w4_s3
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -2990,9 +3923,9 @@ scheduling:
       wave_refill_ns: 1521.6228724637667
       wave_k_round_interval_ns: 1263.9999434782612
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm64_bn128_bk128_w4_s4
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -3017,9 +3950,9 @@ scheduling:
       wave_refill_ns: 2338.133324637681
       wave_k_round_interval_ns: 679.4434920289856
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
     - program: bm64_bn128_bk128_w4_s3
       model: sm90_fp8_block_grouped_gemm_pipeline_v1
@@ -3047,11 +3980,11 @@ scheduling:
       # K = 256; K256/K1024 fit, K512 held out +6.4/+7.1%).
       dram_wave_refill_ns: 2726.121956521738
       dram_wave_k_round_interval_ns: 1011.2927304347826
-      dram_wave_refill_reference_sha256: bed6d1783b36be489913887a4e6be98bb1e764eeacdebaab180ed914bca28c72
+      dram_wave_refill_reference_sha256: c4b85f0fe7db6b978d55158283eec2be97fbe084b50fd7951accd763dc034bcf
       reference_path: microbench/nvidia_h200/references/fp8_block_grouped_gemm_tile_pipeline_sm90.json
-      reference_sha256: e784b4e31ae0da2c3ff99d5b663676340a62eb7b3df2e27082809319e6859711
-      empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-      wave_refill_reference_sha256: f46bebc8ba84d87076b871cc8d454926398144271b213e66e34ced52a1a5f600
+      reference_sha256: cba2e8487a3d46a4e2eb2f0fe369f14ac75eb6e7fab56afa86504d33dfa28b1f
+      empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+      wave_refill_reference_sha256: 6cceb6921eaa6a140d61ced7920bee2186622a0156069806154e363bad3a9757
       production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
   grouped_gemm_tile_pipeline:
     model: sm80_bf16_grouped_gemm_two_slot_v1
@@ -3085,10 +4018,10 @@ scheduling:
     long_k_anchor_completion_ns: 29216.001
     long_k_round_interval_ns: 753.99996875
     production_source_sha256: 57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207
-    reference_sha256: 5e9189c0c1d6072db39d958b54dddbf9aef3ad48ee7299cde38d7d26606d9f90
-    empty_tail_reference_sha256: 0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab
-    long_k_reference_sha256: 81468c8ba7807bcaecef4c81e3b1531bdc4450f7b900f9744fa788c883dd186e
-    sparse_refill_reference_sha256: 82516fa4b8cd73a36c9be9aed507ba00b350713216563f66caf0ff696f7366cb
+    reference_sha256: 8c3a89390dfe1834919fd5647415f381656ce70a949ccc62e87a27f18476dc03
+    empty_tail_reference_sha256: c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1
+    long_k_reference_sha256: da63758a332ae93e46619babeebef68c992715953d5c28f61f51551cdfb4afcd
+    sparse_refill_reference_sha256: 44d42b87c5f886256eca4fda4f9b4c28fe540e528763ba9b8039800597941ae2
   # This is a finite asynchronous operand-stream capability, not a GEMM
   # source-program identity. The copy-only probe fixes the physical envelope:
   # 64 CTAs, 128 threads/CTA, one resident CTA/SM, three complete 16-KiB
@@ -3111,8 +4044,22 @@ scheduling:
     threads_per_cta: 128
     in_flight_bytes_per_cta: 65536
     reference_path: microbench/nvidia_h200/references/dram_finite_read_stream_ramp_sm90.json
-    reference_sha256: b9eb7e592a38971dc2c4f3f8f4ff530fd65e33ea858399626adee40f7e484f41
+    reference_sha256: a253ae5aa6d6fbb3d7bd54daf79f7ee45586f81ccf0d363552f4c29a802435d1
     production_or_evaluation_duration_consumed: false
+  # Same-transport finite TMA response after a quiescent high-clock prelude.
+  # Private copy-only controls, all legal payload/depth points; no production
+  # duration. This is an isolated-stream start-state approximation, not an
+  # observed state of every Serving launch. The LSU ramp above stays separate.
+  dram_finite_tma_read_stream_ramp:
+    model: dram_finite_read_stream_ramp_v3_tma_quiescent
+    reference_path: microbench/nvidia_h200/references/dram_finite_tma_read_stream_ramp_sm90.json
+    reference_sha256: 7a51a0b4aa719d03f977660d915e5d1a5f9def2b64a17e3c5f4757b3f4035506
+    production_or_evaluation_duration_consumed: false
+    additional_profiles:
+      - model: dram_finite_read_stream_ramp_v3_tma_quiescent
+        reference_path: microbench/nvidia_h200/references/dram_finite_tma_balanced_read_stream_ramp_sm90.json
+        reference_sha256: b8fdbeb264db64b252ecb0135d6b235596719d4e5e667cd3afe6c61da25ba279
+        production_or_evaluation_duration_consumed: false
   # Measured L2 operand-residency curve of a repeated same-operand single-pass
   # stream.  An independent copy-only 2R1W probe re-executes one stream over
   # the same three buffers, keeps the repetition inside the kernel so every
@@ -3132,7 +4079,7 @@ scheduling:
     stream: two_read_one_write_vec4
     threads_per_cta: 128
     reference_path: microbench/nvidia_h200/references/l2_operand_residency_curve_sm90.json
-    reference_sha256: 2267b2e3b93dc43eaaf4c223d82a47441d783f28e08c263c10eede9c9d6901d9
+    reference_sha256: 4554baea59aab341aa163de477233de7daf8504858698009180bff658f029f95
     production_or_evaluation_duration_consumed: false
   finite_async_operand_stream_completion:
     model: finite_async_operand_stream_completion_v1
@@ -3150,7 +4097,7 @@ scheduling:
     l2_resident_ns_per_round: 301.3332916666666
     dram_unique_ns_per_round: 379.8333072916666
     reference_path: microbench/nvidia_h200/references/finite_async_operand_stream_completion_sm90.json
-    reference_sha256: 7aae57549a26b0a905ca5faf81c8dcb5acf79cb7073d3ef961c1c60a6272f56f
+    reference_sha256: 75ca58c5a4e0807664f1a2814204c15702d263c721eff817501da94487182182
     production_or_evaluation_duration_consumed: false
   # Launch-local finite startup of the same staged K64-tile 128-thread
   # operand-stream source class.  The copy-only probe measures the finite
@@ -3164,30 +4111,146 @@ scheduling:
   # additively because the common K-tile pipeline prices steady service but
   # carries no finite fill; kernels inside the grid-64 completion-floor
   # envelope above already carry their own fixed completion and are excluded.
-  finite_mixed_operand_stream_startup:
-    model: finite_mixed_operand_stream_startup_v1
-    timer_domain: cuda_event_gpu_timeline
-    dtype_element_bytes: 2
-    threads_per_cta: 128
-    tile_k: 64
-    minimum_pipeline_depth: 4
-    maximum_pipeline_depth: 6
-    minimum_rounds: 16
-    maximum_rounds: 512
-    one_wave_grid_ctas: 132
-    mixed_tier_startup_ns: 393.999812500002
-    reference_path: microbench/nvidia_h200/references/finite_mixed_operand_stream_startup_sm90.json
-    reference_sha256: becc5341794590f31f4fd251b25404c888cfea9e4e2fd8e2b71f2aec3b58b103
+  # Independent TMA zero/single/dual-descriptor controls add a conservative
+  # launch-local fill after subtracting existing first-request latency.
+  # Provisional aggregate transport scope; no native ABI/raster certification.
+  # Independent shared-operand FP16 WGMMA: all random controls grouped by
+  # FP32 accumulator values per math thread, derived from output tile work.
+  # No production duration; all random fraction seeds price activity.
+  # All-one/exact-power controls validate arithmetic and remain diagnostics.
+  # 256 math threads plus the declared TMA producer form the 384-thread CTA.
+  # Throughput and frequency are measured together; do not frequency-scale
+  # the public TFLOPS-derived per-cycle number a second time.
+  gemm_tensor_activity_clock:
+    reference_path: microbench/nvidia_h200/references/dense_shared_tensor_service_sm90.json
+    reference_sha256: 1c36f3d969c40e1e50df664ddf48a56c7013660b849bc895ea39a5efbc2fd141
     production_or_evaluation_duration_consumed: false
+    additional_concurrency_profiles:
+      - reference_path: microbench/nvidia_h200/references/dense_shared_tensor_partial_service_sm90.json
+        reference_sha256: a16471e0189ccfe15a91d9d8bd39ea8a79b828265b86372da6c9203997dc6172
+        production_or_evaluation_duration_consumed: false
+  # Independent WGMMA cycle capacity; no measured ns or production durations.
+  gemm_tensor_instruction_service:
+    reference_path: microbench/nvidia_h200/references/narrow_wgmma_service_sm90.json
+    reference_sha256: 39cf270e2e22e7c8fba71d417c346433b55256363b0ab00eb03357e306ac853a
+    production_or_evaluation_duration_consumed: false
+  # True no-global-store control; subtract peak bytes and extra STG issue.
+  # One optimistic completion increment per source-bound U16 reducer launch.
+  ordinary_u16_store_completion:
+    reference_path: microbench/nvidia_h200/references/global_store_completion_sm90.json
+    reference_sha256: ebb3b75eaa0b140ffb14e34e545cf7c016cb7d973a6c726a7086ccdaaa9ff707
+    production_or_evaluation_duration_consumed: false
+  finite_mixed_operand_stream_startup:
+    model: finite_operand_stream_startup_profiles_v2
+    profiles:
+    - model: finite_mixed_operand_stream_startup_v1
+      timer_domain: cuda_event_gpu_timeline
+      dtype_element_bytes: 2
+      threads_per_cta: 128
+      tile_k: 64
+      minimum_pipeline_depth: 4
+      maximum_pipeline_depth: 6
+      minimum_rounds: 16
+      maximum_rounds: 512
+      one_wave_grid_ctas: 132
+      mixed_tier_startup_ns: 393.999812500002
+      reference_path: microbench/nvidia_h200/references/finite_mixed_operand_stream_startup_sm90.json
+      reference_sha256: 8118a783889a7e84d3bc3bf08d7c7b8409633e91021d07412294402596537a7a
+      production_or_evaluation_duration_consumed: false
+    - model: finite_mixed_operand_stream_startup_v1
+      timer_domain: cuda_event_gpu_timeline_graph_average
+      dtype_element_bytes: 2
+      threads_per_cta: 384
+      tile_k: 64
+      minimum_pipeline_depth: 4
+      maximum_pipeline_depth: 16
+      minimum_rounds: 8
+      maximum_rounds: 128
+      one_wave_grid_ctas: 132
+      transport: tma
+      minimum_grid_ctas: 32
+      # Disjoint measured phases: 742.713569ns transport fill (t0 removed)
+      # plus a paired no-transfer ring-init/cluster-sync prefix of 352ns.
+      mixed_tier_startup_ns: 1094.7135690053303
+      reference_path: microbench/nvidia_h200/references/tma_operand_ring_startup_sm90.json
+      reference_sha256: d2ed2a7014f1f7bc2e2560d4aec1c0d967c7f60a7c88db3e0634788e21d49719
+      production_or_evaluation_duration_consumed: false
   # wp10 (H200 FA3 MLA): FlashAttention-3 mechanism services measured by
   # three independent clock-gated probes (fa3_wgmma_service, fa3_softmax_step,
   # fa3_paged_kv_stream; microbench/nvidia_h200/operators/flash_attn/), none of
   # which executes FlashAttention (fa3_mla_mechanisms_sm90.json).
+  # Same-CTA clock64/globaltimer ratios from independent Tensor-only pressure.
+  # One-WG and mixed primitive validation extend scoped core-cycle conversion;
+  # public Tensor FLOP/s already has its nominal-clock normalization and is
+  # not scaled again. Fixed SI services retain their old basis.
+  bf16_wgmma_tensor_service_clock:
+    reference_path: microbench/nvidia_h200/references/bf16_wgmma_tensor_service_clock_sm90.json
+    reference_sha256: d2005a95131d446b01c174dba057cee8068172eceac396d286e8a21c31bafbf6
+    production_or_evaluation_duration_consumed: false
+  # Independent SS/RS primitive batch slopes; retirement does not change
+  # public Tensor busy capacity. Mixed cells validate the existing clock.
+  fa3_gqa_wgmma_batches:
+    reference_path: microbench/nvidia_h200/references/fa3_gqa_wgmma_batches_sm90.json
+    reference_sha256: deaa1e9e1de5c924054fb604c15f088847bce1d7772d9b1a1b562c84e7e9b7c7
+    production_or_evaluation_duration_consumed: false
+  # Independent queued SS/EX2 controls: loss per Tensor busy cycle.
+  # Asymmetric capacity approximation; no RS or whole-scalar transfer.
+  ss_ex2_busy_sharing:
+    reference_path: microbench/nvidia_h200/references/ss_ex2_busy_sharing_sm90.json
+    reference_sha256: c3366f9163a333942dabad58ba0d884a60dec0594abca7febcc170786d95e7b6
+    production_or_evaluation_duration_consumed: false
+  # Independent per-warp quotient/scan dependencies;not a scheduler LUT.
+  warp_integer_dependencies:
+    reference_path: microbench/nvidia_h200/references/warp_integer_dependencies_sm90.json
+    reference_sha256: f94915e77feefee9b72a673fdad3607ea902ec46ad8dd834ba74859a3f3c35df
+    production_or_evaluation_duration_consumed: false
+  # Width differences of matched one/two-LOP3 independent register controls
+  # remove loop and feedback service; only packed conversion capacity transfers.
+  packed_bf16_conversion:
+    reference_path: microbench/nvidia_h200/references/packed_bf16_conversion_sm90.json
+    reference_sha256: de078c425730c1b38a583c0c52547269b9257594537b3d033fbe84266d5a9225
+    production_or_evaluation_duration_consumed: false
+  # Independent one-CTA E128 shared-atomic capacity; not a whole-alignment price.
+  moe_align_shared_atomic_e128:
+    reference_path: microbench/nvidia_h200/references/moe_routing_atomic_service_sm90.json
+    reference_sha256: e95780fc1c13ed7b570aa10388e685c47a2163f674800a9122d45969f8327859
+    production_or_evaluation_duration_consumed: false
+  # Conservative one-CTA INT32 fill capacity; not a whole-alignment price.
+  moe_align_fill_bytes_per_s:
+    reference_path: microbench/nvidia_h200/references/single_cta_fill_capacity_sm90.json
+    reference_sha256: 75031eda27b0c8c86f2812738301fbee8e83d9994f2c231cb7e5784933e80b99
+    production_or_evaluation_duration_consumed: false
+  # Exact-geometry two-read/one-write logical stream capacity; not an activation price.
+  moe_activation_mixed_stream:
+    reference_path: microbench/nvidia_h200/references/vec16_mixed_stream_capacity_sm90.json
+    reference_sha256: 8ec4f1efad84eac7b03becf4ed34712503fe19eaa08999ca80f2aeb657bc0222
+    production_or_evaluation_duration_consumed: false
+  # Payload-free shared notification, independent of byte and Tensor rates.
+  cp_async_mbarrier_notification:
+    reference_path: microbench/nvidia_h200/references/cp_async_mbarrier_notification_sm90.json
+    reference_sha256: 6dfb1f94f56b47dee37624113d96272aa9a65b4ae0ccff1d696e03f5fe367305
+    production_or_evaluation_duration_consumed: false
+  # Native wait order is a discrete fact, not a kernel-name price.
+  fa3_gqa_compiled_dependencies:
+    reference_path: microbench/nvidia_h200/references/fa3_gqa_compiled_dependencies_sm90.json
+    reference_sha256: 60f6276b67924eb670fb91d73049b6b16eced6a300bad753ac189fedb010c655
+    production_or_evaluation_duration_consumed: false
+  # Increment above the two-region empty-task control, once per initial
+  # nonempty resident cohort. Static footprint/overlap remain partial.
+  fa3_parameter_reads:
+    reference_path: microbench/nvidia_h200/references/fa3_parameter_read_service_sm90.json
+    reference_sha256: 8bb4491aa833db0b05c5b703f997ce0fe424f4f5e9bfe08ea720077534ef377d
+    production_or_evaluation_duration_consumed: false
+  async_copy_cold_ready:
+    model: isolated_cold_async_copy_ready_v1
+    reference_path: microbench/nvidia_h200/references/cold_async_copy_ready_sm90.json
+    reference_sha256: 15e85304537ac5380bb32de3936050a35bf241ccb1e079663726d2da69637c4c
+    production_or_evaluation_duration_consumed: false
   fa3_mla_mechanisms:
     model: fa3_mla_mechanisms_v1
     timer_domain: clock64_sm_cycles
     reference_path: microbench/nvidia_h200/references/fa3_mla_mechanisms_sm90.json
-    reference_sha256: eb09f3a6cd45d5eb6cd33959ec4276940afb6cc01646696e3ac39267f0511405
+    reference_sha256: 2d7ac0021a3f4fca711ce5e8c46f0a5081b5b845ad3d69d23d7a6f527c2c250a
     production_or_evaluation_duration_consumed: false
   # H200-measured cooperative grid barrier inside a replayed CUDA graph
   # (cooperative_grid_sync_graph_node_sm90.json; 1 CTA/SM, 256 threads,
@@ -3241,7 +4304,7 @@ scheduling:
     threads_per_cta: 128
     nodes_per_batch: 64
     reference_path: microbench/nvidia_h200/references/cuda_graph_small_node_span_sm90.json
-    reference_sha256: 6995611b33b2fec18db80dbd85c1e1a5458c6127394442d360a474b6c5cfc131
+    reference_sha256: 9dcfd5e3db1420f2a0a8d1c3f484b280b204e586ba72ef0bfb4e92c21526637e
     production_or_evaluation_duration_consumed: false
   # H200 FP8 block-scaled dense GEMM (wp12_deepgemm_fp8): MMA-free TMA
   # producer/consumer ring service (per-SM stage floor, chip DRAM stream rate,
@@ -3254,7 +4317,7 @@ scheduling:
     model: block_fp8_gemm_tma_ring_service_v1
     timer_domain: nsys_gpu_kernel
     reference_path: microbench/nvidia_h200/references/fp8_block_gemm_tma_ring_sm90.json
-    reference_sha256: 989d06e58ff90c8744289414126751a9d62ac0a8c307fcf8335e112988db8263
+    reference_sha256: 78910321f823770e28b1ecf33060abe0877a60fb8d2104054955243be30633cc
     production_or_evaluation_duration_consumed: false
   # H200-measured CTA dispatch cost (cta_dispatch_cost_sm90.json).
   cta_dispatch_cost:
@@ -3306,7 +4369,7 @@ scheduling:
     model: small_kernel_span_floor_v1
     timer_domain: nsys_gpu_kernel
     reference_path: microbench/nvidia_h200/references/small_kernel_span_floor_sm90.json
-    reference_sha256: 086e8800d385482285efba0467bc41667f90460b2c352dad0f285188be8be12c
+    reference_sha256: ab38cf994f3849a43a4ff24b3479fa8561407241773c1eb2cacf22f4c224a4aa
     production_or_evaluation_duration_consumed: false
   dispatch_overhead_ns: 0
   launch_latency_model:
@@ -3354,7 +4417,11 @@ scheduling:
     quad_reduction_width: 4
     source_sha256: 73b1818517ed13096433fa275794a714718ec6f1ba1b4ab1fd41892bd2f579a9
     report_sha256: 713289b160fde96f6e5767dca3972743bfe61a01868fb2d765c13aa98a075a0f
-    two_resident_reference_sha256: 4c89570e2ed980c5c896899df0dcc8e65505c8afd8adb53be8f9dd85c6e7c013
+    two_resident_reference_sha256: 617e10fbe7f5a7a5ad681bb8df5873d5e225b2286c603705c07f1705469bde62
+    additional_register_chains:
+      reference_path: microbench/nvidia_h200/references/register_chains_sm90.json
+      reference_sha256: 65751c11042ed6bc4ad6dd65ccb26d88c74c1e1cd8184384471a59d897cc24be
+      production_or_evaluation_duration_consumed: false
     entries:
       - lane_local_rows_per_thread: 2
         score_values_per_lane_local_row: 32
@@ -3946,7 +5013,7 @@ interconnect:
     software_revision: vllm_0.24.0_torch_2.11.0+cu129_driver_575.57.08
     max_payload_bytes: 8388608
     reference_path: microbench/nvidia_h200/references/custom_allreduce_graph_node_sm90.json
-    reference_sha256: 98855f2b98798e333d6f68d367329a2ffaf75e0c93432e1753a2e76459616f72
+    reference_sha256: 02aa45bb138ef3c73b9d23ffa4fc597ec5665478ae65e4ab38e0b280c63914f7
     production_or_evaluation_duration_consumed: false
     service_ns_by_participants:
       2:
@@ -4028,7 +5095,7 @@ interconnect:
     software_revision: sglang_0.5.12_flashinfer_0.6.11.post1_torch_2.11.0+cu130
     max_payload_bytes: 29360129
     reference_path: microbench/nvidia_h200/references/sglang_flashinfer_allreduce_fusion_graph_node_sm90.json
-    reference_sha256: 310fae55f398f24d23228b3a94e89459b40f99b94e5890bb41619d3935d87b89
+    reference_sha256: b12f8079cc954fa2a44431ad13a66f4da3ea8b868f174af2fdb442a00eb6b1ca
     production_or_evaluation_duration_consumed: false
     service_ns_by_participants:
       "8":
@@ -4063,7 +5130,7 @@ interconnect:
     software_revision: sglang_0.5.12_torch_2.11.0+cu130_driver_580.95.05
     max_payload_bytes: 16777216
     reference_path: microbench/nvidia_h200/references/sglang_custom_allreduce_v2_graph_node_sm90.json
-    reference_sha256: 3c4527078a18c9402e9e962e4d647a2d28a102354d3c7378ad7d684ec66a8aa1
+    reference_sha256: 85280aea35b591fbf6848ab5a7b2a7b3a244da2f5a6088bd1b38d9914e7e7006
     production_or_evaluation_duration_consumed: false
     service_ns_by_participants:
       8:

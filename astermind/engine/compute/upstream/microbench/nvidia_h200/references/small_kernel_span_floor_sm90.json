@@ -69,14 +69,14 @@
                 "path": "profiler_output/microbench/nvidia_h200/span_floor_20260925_021635",
                 "profiler": "nsys 2025.6.1",
                 "raw_points_sha256": "312c3490fd067ac0b13060cc08a1f1b079bfde252d2ba1b6edb60291e0a6cc6a",
-                "remote_path": "h200-tmp:/mnt/public/yangxinhao/h200_microbench/span_floor_20260925_021635",
+                "remote_path": "h200-capture-host:/capture-public/h200_microbench/span_floor_20260925_021635",
                 "report": "cuda_gpu_trace",
                 "trials": 3
             }
         ],
         "clock_gate": "nvidia-smi -lms 50 during every capture; a capture is rejected when it has no busy sample or any busy sample is below 1980 MHz (all 160 accepted captures have a busy minimum of exactly 1980 MHz; all 8 rejected ones had no busy sample)",
         "derivation": "microbench/nvidia_h200/compute/small_kernel_span_floor_reference.py",
-        "derivation_sha256": "81384f4c309e76c0b653ecbbc3ef9bac313f4616c2a1ae49eddddf8159d30c2d",
+        "derivation_sha256": "e2d166df203a46051c81dac664964ac6a9a600c4fd14b89d0a1ff01ab076f4e6",
         "git_commit": "dee07904c5cc3f298ad6486a617b54bfaae9fcfc",
         "host_contention": "GPUs 1-3 of the same host were used concurrently by other workers; the minimum selection rule is the A800 one",
         "rejected_captures": 8,

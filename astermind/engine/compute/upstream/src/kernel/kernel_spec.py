@@ -262,7 +262,8 @@ class PhysicalTransferConfig:
     # flashinfer all-reduce fused with the following residual RMSNorm.
     implementation: Optional[str] = None
     # In participants order. Equal IDs identify a shared physical NIC, not
-    # an assumed device-local link. Required for the analytical RoCE path.
+    # an assumed device-local link. Bilateral IB uses one node port identity
+    # at each end, sharing node TX/RX independently across routes/GPUs.
     participant_nic_ids: Tuple[str, ...] = ()
     # Bilateral GPUDirect bandwidth scenario. The receiver limit is derived
     # from its HWSpec (HBM, PCIe and network), never from workload timings.
@@ -391,12 +392,14 @@ class PhysicalTransferConfig:
         if any(not isinstance(value, str) or not value.strip() or value != value.strip()
                for value in nic_ids):
             raise ValueError("transfer NIC IDs must be non-empty strings without surrounding whitespace")
-        if self.link == "roce" or self.link == "pcie" and matrix:
+        node_ib = (self.link == "infiniband" and self.destination_hardware_id is not None
+            and self.operation == "send_recv" and bool(nic_ids))
+        if self.link == "roce" or self.link == "pcie" and matrix or node_ib:
             if (self.backend != "analytical_roofline_v1"
                     or len(nic_ids) != len(participants) or not nic_ids):
                 raise ValueError("analytical switch transport requires an explicit port ID for every participant")
         elif nic_ids:
-            raise ValueError("participant_nic_ids requires analytical RoCE or an explicit PCIe traffic matrix")
+            raise ValueError("participant_nic_ids requires analytical RoCE, bilateral InfiniBand, or a PCIe traffic matrix")
         object.__setattr__(self, "participant_nic_ids", nic_ids)
         for name in ("source_rank", "destination_rank"):
             rank = getattr(self, name)
@@ -466,6 +469,8 @@ def _normalize_compute_shape(kind: KernelKind, variant: str,
     # dtype_bytes is derived from the required dtype contract.  A supplied
     # copy is only a consistency assertion; omission never selects behavior.
     normalized["dtype_bytes"] = expected_dtype_bytes
+    if variant == "projected_attention_path":
+        return normalized
     if kind is KernelKind.KV_CACHE and variant == "paged_kv_cache":
         has_elements = "elements" in normalized
         has_element_count = "element_count" in normalized
@@ -657,6 +662,10 @@ def _normalize_compute_shape(kind: KernelKind, variant: str,
 
 def _require_shape_fields(kind: KernelKind, variant: str,
                           shape: Mapping[str, int]) -> None:
+    if variant == "projected_attention_path":
+        from src.kernel.predictors.projected_attention import validate_shape
+        validate_shape(shape)
+        return
     variants = {
         KernelKind.GEMM: {"gemm", "gemv", "batched_gemm", "moe_router", "kimi_k3_nope_bmm"},
         KernelKind.FLASH_ATTN: {
@@ -1361,6 +1370,9 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
                                   shape: Mapping[str, int],
                                   compute_dtype: str):
     normalized = dict(attributes)
+    if variant == "projected_attention_path":
+        from src.kernel.predictors.projected_attention import normalize_attributes
+        return normalize_attributes(kind, attributes, shape, compute_dtype)
     optional = set()
     sparse_fa3 = (kind is KernelKind.FLASH_ATTN
         and "source_program" in normalized
@@ -1663,12 +1675,79 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
                 if "context_parallel_size" not in normalized:
                     normalized["context_parallel_size"] = None
             else:
-                optional = {"mathematical_program", "context_parallel_size", "skip_topk_buffer_clear"}
-                if "mathematical_program" in normalized and normalized["mathematical_program"] == "dsa_weighted_relu_specdecode_v1":
-                    required |= {"num_speculative_tokens", "decode_threshold"}
-                for name in optional:
+                optional = {"mathematical_program", "context_parallel_size", "skip_topk_buffer_clear",
+                    "clean_logits", "indexer_topk_backend", "model_execution_version",
+                    "source_block_size", "source_block_table_inner_stride", "source_candidate_blocks",
+                    "source_context_lens_layout", "source_cost_model", "source_decode_layout",
+                    "source_deepgemm_snapshot", "source_indexer_input_stage", "source_indices",
+                    "source_input_layout", "source_kv_cache_layout", "source_max_model_len",
+                    "source_num_sms", "source_q_scale", "source_schedule_metadata",
+                    "source_schedule_shape", "source_tie_refinement_policy", "source_component",
+                    "source_parallel_mode", "source_dense_mha_metadata_layer", "source_topk_clear_state",
+                    "source_prefill_chunks", "source_chunk_policy", "source_topk_cluster_size", "source_topk_route", "source_sm_budget"}
+                for name in ("mathematical_program", "context_parallel_size",
+                        "skip_topk_buffer_clear", "source_cost_model"):
                     if name not in normalized:
                         normalized[name] = None
+                if normalized["source_cost_model"] not in (None, "vllm_0_30_bounded_stage_roofline_v1"):
+                    raise ValueError("unknown DSA source_cost_model")
+                if normalized["source_cost_model"] is not None:
+                    required |= {"clean_logits", "indexer_topk_backend", "model_execution_version",
+                        "source_block_size", "source_block_table_inner_stride", "source_candidate_blocks",
+                        "source_context_lens_layout", "source_decode_layout", "source_deepgemm_snapshot",
+                        "source_indexer_input_stage", "source_indices", "source_input_layout",
+                        "source_kv_cache_layout", "source_max_model_len", "source_num_sms", "source_q_scale",
+                        "source_schedule_metadata", "source_schedule_shape", "source_tie_refinement_policy",
+                        "source_parallel_mode", "source_dense_mha_metadata_layer", "source_topk_clear_state",
+                        "source_sm_budget"}
+                    if variant in ("dsa_indexer_prefill", "dsa_indexer_mixed"):
+                        required.add("source_chunk_policy")
+                    if variant in ("dsa_indexer_decode", "dsa_indexer_mixed"):
+                        if "source_topk_route" not in normalized:
+                            raise ValueError(
+                                "DSA decode TopK route requires its complete launch-bound fields")
+                        required.add("source_topk_route")
+                        route = normalized["source_topk_route"]
+                        if not isinstance(route, dict) or set(route) != {
+                                "route", "cluster", "vector_width", "block_threads",
+                                "dynamic_shared_bytes", "algorithm"}:
+                            raise ValueError(
+                                "DSA decode TopK route requires its complete launch-bound fields")
+                        if type(route["route"]) is not str:
+                            raise ValueError("DSA decode TopK route name must be a string")
+                        if route["block_threads"] != 1024:
+                            raise ValueError("DSA decode TopK route block threads must equal its source constant 1024")
+                        if not isinstance(route["algorithm"], str):
+                            raise ValueError("DSA decode TopK route algorithm must be a string")
+                        if route["route"] == "cooperative":
+                            if (type(route["cluster"]) is not int
+                                    or route["cluster"] not in (2, 4, 8)
+                                    or route["vector_width"] is not None
+                                    or route["dynamic_shared_bytes"] is not None
+                                    or route["algorithm"] != (
+                                        "vllm_0_30_sm90_dsa_cooperative_topk_cs"
+                                        f"{route['cluster']}_k{normalized['topk_capacity']}")):
+                                raise ValueError(
+                                    "cooperative TopK route facts are inconsistent with its launch")
+                        elif route["route"] == "filtered_persistent":
+                            if (route["cluster"] is not None
+                                    or type(route["vector_width"]) is not int
+                                    or route["vector_width"] not in (1, 2, 4)
+                                    or type(route["dynamic_shared_bytes"]) is not int
+                                    or route["dynamic_shared_bytes"] != 131072
+                                    or route["algorithm"] != (
+                                        "vllm_0_30_sm90_dsa_filtered_topk_vec"
+                                        f"{route['vector_width']}_k{normalized['topk_capacity']}")):
+                                raise ValueError(
+                                    "filtered persistent TopK route facts are inconsistent with its launch")
+                        else:
+                            raise ValueError("unknown DSA decode TopK route")
+                        if ("source_topk_cluster_size" in normalized
+                                and normalized["source_topk_cluster_size"] != route["cluster"]):
+                            raise ValueError(
+                                "source_topk_cluster_size disagrees with the launch-bound TopK route")
+                if "mathematical_program" in normalized and normalized["mathematical_program"] == "dsa_weighted_relu_specdecode_v1":
+                    required |= {"num_speculative_tokens", "decode_threshold"}
         else:
             raise AssertionError(
                 f"unhandled SPARSE_ATTN_INDEXER variant: {variant!r}")
@@ -1678,6 +1757,26 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
             "kv_lens", "selected_kv_lens", "topk_capacity",
             "topk_index_dtype",
         }
+        if variant in ("dsa_sparse_decode", "dsa_sparse_prefill", "dsa_sparse_mixed"):
+            optional |= {"model_execution_version", "source_attention_backend", "source_block_size",
+                "source_block_stride_rows", "source_component", "source_cost_model",
+                "source_extra_cache", "source_flashmla_snapshot", "source_hisparse",
+                "source_index_inputs_layout", "source_index_remap_state", "source_index_remap_stream",
+                "source_kv_cache_layout", "source_metadata_layout", "source_parallel_mode",
+                "source_q_backing_heads", "source_q_input_layout", "source_attn_sink",
+                "tensor_iterator_source"}
+            if "source_cost_model" not in normalized:
+                normalized["source_cost_model"] = None
+            if normalized["source_cost_model"] not in (None, "vllm_0_30_bounded_stage_roofline_v1"):
+                raise ValueError("unknown DSA sparse source_cost_model")
+            if normalized["source_cost_model"] is not None:
+                required |= {"model_execution_version", "source_attention_backend", "source_block_size",
+                    "source_block_stride_rows", "source_component", "source_extra_cache",
+                    "source_flashmla_snapshot", "source_hisparse", "source_index_inputs_layout",
+                    "source_index_remap_state", "source_index_remap_stream", "source_kv_cache_layout",
+                    "source_metadata_layout", "source_parallel_mode", "source_q_backing_heads",
+                    "source_q_input_layout", "source_attn_sink", "tensor_iterator_source",
+                    "source_tie_refinement_policy"}
         if variant in ("dsa_sparse_prefill", "dsa_sparse_mixed"):
             optional.add("mathematical_program")
             if "mathematical_program" in normalized and (
@@ -2006,11 +2105,21 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
             "mhc_pre_norm", "mhc_pre_norm_broadcast", "mhc_post", "hc_head",
     }:
         required = set()
+        if kind is KernelKind.VECTOR and variant == "moe_align":
+            optional = {"alignment_block_size", "alignment_capacity", "tokens_per_expert"}
     else:
         raise ValueError(
             f"unhandled {kind.value}/{variant} attribute contract")
     if kind is KernelKind.VECTOR and variant == "fa3_prepare_varlen":
-        optional.add("source_program")
+        optional.update({"source_program", "num_splits_static"})
+        # The upper bound is a runtime source argument, distinct from the
+        # prepared per-request split result. Unknown bounds remain unpriced.
+        if "num_splits_static" not in normalized:
+            normalized["num_splits_static"] = None
+        split_bound = normalized["num_splits_static"]
+        if (split_bound is not None
+                and (type(split_bound) is not int or split_bound <= 0)):
+            raise ValueError("FA3 prepare num_splits_static must be positive or None")
         if "source_program" in normalized:
             required |= {"use_dynamic_split", "head_swizzle"}
             if (normalized["source_program"] != "vllm_0_30_fa3_full_aot_prepare"
@@ -2886,13 +2995,14 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
             program = normalized["mathematical_program"]
             cp, skip_clear = normalized["context_parallel_size"], normalized["skip_topk_buffer_clear"]
             spec_decode = program == "dsa_weighted_relu_specdecode_v1"
-            if spec_decode and (type(normalized["num_speculative_tokens"]) is not int or normalized["num_speculative_tokens"] != 2
-                    or type(normalized["decode_threshold"]) is not int or normalized["decode_threshold"] != 3
+            if spec_decode and (type(normalized["num_speculative_tokens"]) is not int or normalized["num_speculative_tokens"] < 1
+                    or type(normalized["decode_threshold"]) is not int
+                    or normalized["decode_threshold"] != normalized["num_speculative_tokens"] + 1
                     or not any(phase == "decode" and q > 1 for phase, q in zip(normalized["request_phases"], normalized["q_lens"]))
                     or len({q for phase, q in zip(normalized["request_phases"], normalized["q_lens"]) if phase == "decode"}) != 1
-                    or any((phase == "decode") != (q <= 3)
+                    or any((phase == "decode") != (q <= normalized["decode_threshold"])
                         for phase, q in zip(normalized["request_phases"], normalized["q_lens"]))):
-                raise ValueError("DSA specdecode indexer requires explicit spec2 threshold3 phase grouping")
+                raise ValueError("DSA specdecode indexer requires its explicit positive depth+1 phase threshold")
             if program is None:
                 if cp is not None or skip_clear is not None:
                     raise ValueError("DSA mathematical source fields require an explicit program")
@@ -2953,10 +3063,12 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
         if variant == "dsa_sparse_decode" and "mathematical_program" in normalized:
             program = normalized["mathematical_program"]
             if program == "bf16_latent_specdecode_v1" and (
-                    type(normalized["num_speculative_tokens"]) is not int or normalized["num_speculative_tokens"] != 2
-                    or type(normalized["decode_threshold"]) is not int or normalized["decode_threshold"] != 3
-                    or len(set(normalized["q_lens"])) != 1 or not 1 < shape["q_len"] <= 3):
-                raise ValueError("DSA specdecode attention requires uniform spec2 threshold3 decode rows")
+                    type(normalized["num_speculative_tokens"]) is not int or normalized["num_speculative_tokens"] < 1
+                    or type(normalized["decode_threshold"]) is not int
+                    or normalized["decode_threshold"] != normalized["num_speculative_tokens"] + 1
+                    or len(set(normalized["q_lens"])) != 1
+                    or not 1 < shape["q_len"] <= normalized["decode_threshold"]):
+                raise ValueError("DSA specdecode attention requires uniform rows within its positive depth+1 threshold")
             if program == "bf16_latent_reused_topk_v1":
                 old = normalized["reused_selection_kv_lens"]
                 if (normalized["indexer_type"] != "shared" or any(q != 1 for q in normalized["q_lens"])
@@ -3595,9 +3707,9 @@ def _normalize_compute_attributes(kind: KernelKind, variant: str,
         if not stateless_tail and (any(not 0 < index < slots for index in indices) or len(set(indices)) != len(indices)):
             raise ValueError("K3 KDA decode requires positive state indices for stateful operations")
         normalized["state_indices"] = tuple(indices)
-        if (shape["head_dim"] != 128 or shape["heads"] not in (3, 6, 12, 24, 48, 96)
+        if (shape["head_dim"] != 128 or shape["heads"] not in (3, 6, 12, 24, 48, 64, 96)
                 or shape["rows"] <= 0 or shape["element_count"] != shape["rows"] * shape["heads"] * 128):
-            raise ValueError("K3 KDA decode requires exact TP1/8 head geometry and complete rows")
+            raise ValueError("KDA source math requires 128-wide TP1/8 or explicit 64-head operator geometry and complete rows")
         if type(normalized["gate_lower_bound"]) not in (int, float) or normalized["gate_lower_bound"] != -5.0:
             raise ValueError("K3 KDA decode requires the exact negative gate bound")
     elif kind is KernelKind.VECTOR and variant == "kimi_k3_situ":
@@ -4231,6 +4343,13 @@ def _validate_compute_dtype_contract(
     shape: Mapping[str, int],
     attributes: Mapping[str, Any],
 ) -> None:
+    if variant == "projected_attention_path":
+        # This source program owns mixed operand dtypes in its stage ledger;
+        # indexer contracts retain INT32 result type, other stages BF16.
+        expected = "int32" if kind is KernelKind.SPARSE_ATTN_INDEXER else "bf16"
+        if dtype != expected:
+            raise ValueError("projected Attention dtype disagrees with its stage kind")
+        return
     if kind is KernelKind.GEMM and variant == "kimi_k3_nope_bmm":
         if dtype != "bf16":
             raise ValueError("K3 NoPE BMM requires BF16 input, weight and output storage")
@@ -4427,6 +4546,55 @@ def _normalize_launch_parameters(
             "split_k_partial_bytes_per_element",
             "split_k_partial_dram_bytes_per_element",
         }
+        if "operand_transport_tma" in parameters:
+            if parameters["operand_transport_tma"] != 1.0:
+                raise ValueError("operand_transport_tma must declare a TMA source")
+            required.add("operand_transport_tma")
+        if "uniform_split_k_tiles" in parameters:
+            if (parameters["uniform_split_k_tiles"] != 1.0
+                    or "operand_transport_tma" not in parameters
+                    or launch.tiling is None or launch.tiling.split_k is None
+                    or launch.tiling.pipeline_depth is None
+                    or launch.tiling.split_k <= 1
+                    or launch.execution_variant not in ("gemm", "batched_gemm", "moe_router")
+                    or shape["k"] % launch.tiling.tile_shape["k"]):
+                raise ValueError("uniform split-K tiles require a split TMA K-tile loop")
+            required.add("uniform_split_k_tiles")
+        instruction_fields = {"tensor_instruction_m", "tensor_instruction_n", "tensor_instruction_k"}
+        if instruction_fields & set(parameters):
+            if not instruction_fields.issubset(parameters):
+                raise ValueError("GEMM Tensor instruction geometry requires all three axes")
+            if "operand_transport_tma" not in parameters or launch.tiling is None:
+                raise ValueError("GEMM Tensor instruction geometry requires TMA tiling")
+            instruction = tuple(parameters[f"tensor_instruction_{axis}"] for axis in ("m", "n", "k"))
+            if any(value <= 0 or not value.is_integer() for value in instruction):
+                raise ValueError("GEMM Tensor instruction axes must be positive integers")
+            required |= instruction_fields
+        cluster_fields = {"cluster_output_m_tiles", "cluster_output_n_tiles"}
+        if cluster_fields & set(parameters):
+            if not cluster_fields.issubset(parameters):
+                raise ValueError("GEMM cluster output geometry requires both axes")
+            if "operand_transport_tma" not in parameters or launch.cluster is None:
+                raise ValueError("cluster operand reuse requires declared TMA transport and cluster")
+            if launch.tiling is None:
+                raise ValueError("cluster operand reuse requires output tiling")
+            cluster_axes = tuple(parameters[name] for name in sorted(cluster_fields))
+            if any(value <= 0 or not value.is_integer() for value in cluster_axes):
+                raise ValueError("GEMM cluster output axes must be positive integers")
+            if math.prod(cluster_axes) != math.prod(launch.cluster):
+                raise ValueError("GEMM cluster output geometry does not conserve cluster CTAs")
+            if any(grid % cluster for grid, cluster in zip(launch.grid, launch.cluster)):
+                raise ValueError("GEMM physical grid must comprise complete clusters")
+            required |= cluster_fields
+        if (isinstance(launch.source_program, GpuCtaRasterProgram)
+                and launch.source_program.is_cluster_grouped):
+            if (not cluster_fields.issubset(parameters)
+                    or "operand_transport_tma" not in parameters
+                    or launch.tiling is None
+                    or launch.tiling.split_k != 1
+                    or launch.source_program.k_slices != 1):
+                raise ValueError(
+                    "cluster output raster requires a non-split TMA cluster launch")
         if (launch.execution_variant == "moe_router"
                 and "split_k_count_observed" in launch.parameters):
             # An observed-grid launch whose split count the record omits.
@@ -4680,6 +4848,15 @@ def _normalize_launch_parameters(
                 allowed_schemas = _PrunedVectorParameterSchemas(parameters)
         else:
             allowed_schemas = [set()]
+        if variant == "fp8_group_quant":
+            if launch.algorithm == "vllm_per_token_group_quant_8bit":
+                allowed_schemas = [set()]
+            elif launch.algorithm.startswith((
+                    "vllm_0_30_sm90_group128_fp8_quant_",
+                    "vllm_0_30_sm90_silu_mul_group128_fp8_quant_")):
+                allowed_schemas = [{"dynamic_shared_bytes"}]
+            else:
+                allowed_schemas = []
         if variant == "vllm_embedding_id_widen":
             allowed_schemas = [{"registers_per_thread", "values_per_thread"}]
         if variant == "vllm_logits_row_select":
@@ -6253,6 +6430,10 @@ class KernelSpec:
                     or not self.variant.strip()):
                 raise ValueError(f"{kind.value} requires variant")
             normalized_variant = self.variant.strip().lower()
+            if (normalized_variant == "projected_attention_path"
+                    and (self.hardware_id != "nvidia_h200" or self.execution_support != "unsupported"
+                         or self.launch is not None or self.transfer is not None)):
+                raise ValueError("projected Attention has only an unbound H200 source contract")
             if (kind is KernelKind.VECTOR and normalized_variant == "elementwise"
                     and "mathematical_program" in self.attributes
                     and self.attributes["mathematical_program"] == "vllm_0_30_fa3_aot_tail_clear"

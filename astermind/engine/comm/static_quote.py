@@ -8,7 +8,6 @@ from astermind.engine.state.route_cache import PathRouteCache
 from astermind.engine.comm.frame_surrogate import NoRouteError
 from astermind.engine.comm.intra_hierarchy import classify_participants
 from astermind.engine.comm.intra_topology import p2p_ns
-from astermind.engine.comm.operator import CommunicationOperator
 from astermind.engine.comm.path_budget import _capacity_contract, path_budget, resource_capacities
 from astermind.engine.comm.planner import plan_communication
 from astermind.engine.comm.policy import resolve_task_policy
@@ -36,32 +35,6 @@ def _mixed_local_ns(routes, route, size, policy, cell_id):
         raise ValueError(f"Fast Mode mixed local path does not match the {fabric} profile for {card}")
     duration, _ = p2p_duration(routes, route, size, scope, (card, card), policy, include_startup=True)
     return duration
-
-
-def mixed_runtime_waves(runtime, operator):
-    """Keep V1's mixed-task waves and submit their P2Ps on the same runtime."""
-    private = getattr(runtime, "private_gpu_paths", False)
-    if runtime.policy.task_timeout_s is not None and not private:
-        return None  # Keep V1's single deadline for the whole operator.
-    routes = runtime._refresh()
-    owners = {routes.frame.node_states[rank].satellite_id for rank in operator.participants}
-    if not 1 < len(owners) < len(operator.participants):
-        return None
-    try:
-        plan = plan_communication(runtime.network, runtime.policy, operator, runtime.loop.now_s, routes)
-    except NoRouteError:
-        if private:
-            raise
-        return None  # The normal runtime owns the original missing-route behavior.
-    if plan.local_runtime or (not private and not any(
-            _mixed_local_ns(routes, route, size, plan.policy, operator.cell_id) is not None
-            for wave in plan.waves for route, size in wave if size)):
-        return None
-    return tuple(tuple(
-        CommunicationOperator("send_recv", None, (route["path"][0], route["path"][-1]),
-                              size, "payload", cell_id=operator.cell_id)
-        for route, size in wave if size and route["path"][0] != route["path"][-1]
-    ) for wave in plan.waves)
 
 
 class BatchCommunication:

@@ -4926,7 +4926,7 @@
       "rejected_cells": []
     },
     "compiler": "CUDA 12.2 nvcc -arch=sm_90 -cudart static (same toolchain as the A800 sm_80 captures)",
-    "device": "NVIDIA H200 SXM (h200-tmp GPU 2)",
+    "device": "NVIDIA H200 SXM (h200-capture-host GPU 2)",
     "files": {
       "memory/lsu/fa2_oaccum_ldg128_load_use.cu": {
         "path": "microbench/nvidia_h200/memory/lsu/fa2_oaccum_ldg128_load_use.cu",
@@ -4938,7 +4938,7 @@
       },
       "memory/lsu/fa2_oaccum_ldg128_load_use_runner.py": {
         "path": "microbench/nvidia_h200/memory/lsu/fa2_oaccum_ldg128_load_use_runner.py",
-        "sha256": "9df4782405c73bb438ca462cf9dccef92be84315e1eb1d3ab4a5445c1f4f8f01"
+        "sha256": "f4dbe7d3030cb4d9582580400ce8864752527c37aa938073e9cb67cbd9e728ed"
       }
     },
     "git_commit_of_probe_sources": "7b6b4c46aaeb8173a44677a8ee48c9105f901f52",
@@ -4948,7 +4948,7 @@
     "ncu_audit_status": "blocked",
     "production_or_evaluation_duration_consumed": false,
     "raw_sha256": "5da2f36d012c62f787a6c3941e345514c7d0421155640bab16ae746e74d3ff2b",
-    "remote_raw_path": "/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_oaccum_ldg128_load_use_20260925_r1/native/raw.csv",
+    "remote_raw_path": "/capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_oaccum_ldg128_load_use_20260925_r1/native/raw.csv",
     "report_sha256": "af3048a76c963fadb6d4ade36f346dbd5f5d26c96cd27669f35b3773db2c9138",
     "run_id": "h200_fa2_oaccum_ldg128_load_use_20260925_r1",
     "vllm_runtime_note": "these probes model the FA2 (sm80 source) program unchanged; the H200 vLLM 0.24 deployment runs FA3 for MLA attention"
@@ -4976,7 +4976,7 @@
   "model": "isolated_ldg128_fp32x4_load_to_operands_ready_v1",
   "ncu_cache_traffic_audit": {
     "alternative": "cache-tier separation is checked from the same clock64 data: the dram_cg first-load readiness must exceed the l2_warm_cg first-load readiness (report gate)",
-    "reason": "Nsight Compute (ncu) is not installed on the H200 host (h200-tmp); the A800 NCU cache-tier traffic audit cannot be re-executed.  It is a validation channel only and never a parameter source.",
+    "reason": "Nsight Compute (ncu) is not installed on the H200 host (h200-capture-host); the A800 NCU cache-tier traffic audit cannot be re-executed.  It is a validation channel only and never a parameter source.",
     "requested_metrics": [
       "smsp__sass_inst_executed_op_global_ld.sum",
       "l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum",

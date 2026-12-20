@@ -1174,15 +1174,21 @@ def fp8_group_quant_source_demands(program):
             or program.scopes or len(program.tile_programs) != 1):
         raise ValueError('FP8 group quantizer requires its unique actual row/group tile source')
     family, = program.tile_programs
-    if (len(family.scope.op_ids) != 2 or family.scope.op_ids[0] != 'fp8_group_quant'
-            or len(family.accesses) != 3):
+    fused = family.scope.op_ids[0] == 'fused_silu_fp8_group_quant'
+    if (len(family.scope.op_ids) != 2 or family.scope.op_ids[0] not in (
+            'fp8_group_quant', 'fused_silu_fp8_group_quant') or len(family.accesses) != 3):
         raise ValueError('FP8 group quantizer requires declared scale layout, one input read and two output writes')
     read,payload,scale = family.accesses
     views = unique_by(program.views,'view_id')
     source,result,scales = (views[access.view_id] for access in family.accesses)
     known_rows=family.scope.op_ids[1]!='unknown_rows'
+    if fused and known_rows:
+        raise NotImplementedError('fused SiLU quantizer currently binds the flat grouped source')
+    expected_result_shape = ((source.shape[0], source.shape[1] // 2)
+        if fused and len(source.shape) == 2 else source.shape)
     if (not all(isinstance(view,TensorView) for view in (source,result))
-            or len(source.shape) != (3 if known_rows else 2) or result.shape != source.shape):
+            or len(source.shape) != (3 if known_rows else 2)
+            or result.shape != expected_result_shape):
         raise ValueError('FP8 group quantizer must expose complete actual group payloads')
     if known_rows:
         rows,groups,width=source.shape;axes=(('row',rows,1),('group',groups,1))
@@ -1198,6 +1204,8 @@ def fp8_group_quant_source_demands(program):
         shape,strides,dtype,element_bytes=layout
         if known_rows and view is not scales:
             shape=(rows,groups,width);strides=(strides[0],width*strides[1],strides[1])
+        if fused and view is result:
+            shape,strides = (groups,width // 2),(width // 2,1)
         if strides is None:
             allocation=unique_by(program.allocations,'allocation_id')[view.allocation_id]
             matches=(isinstance(view,LogicalSelectionView) and (view.shape,view.dtype,view.element_bytes)==(shape,dtype,element_bytes)

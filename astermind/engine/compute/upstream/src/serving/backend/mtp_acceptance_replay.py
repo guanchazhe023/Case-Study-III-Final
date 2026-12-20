@@ -544,7 +544,10 @@ class MTPAcceptanceStepObservation:
         if not set(self.finished_request_ids).issubset(selected):
             raise ValueError(
                 "MTP acceptance replay finished requests must be selected")
-        if selected.intersection(self.preempted_request_ids):
+        folded_resumes = {request.request_id for request in normalized_requests
+            if request.resumed_from_preemption and request.computed_tokens == 0
+            and request.recomputed_tokens > 0}
+        if selected.intersection(self.preempted_request_ids) - folded_resumes:
             raise ValueError(
                 "MTP acceptance replay cannot select and preempt the same "
                 "request in one step")
@@ -709,6 +712,8 @@ def mtp_acceptance_step_from_backend_step(
     if not isinstance(step, BackendStep):
         raise TypeError(
             "MTP acceptance replay normalization requires BackendStep")
+    if any(request.mtp_padding_tokens for request in step.schedule.requests):
+        raise NotImplementedError("MTP replay schema does not represent native padding rows")
     proposer_depths = {
         request.mtp_proposer_tokens for request in step.schedule.requests}
     if proposer_depths == {0}:

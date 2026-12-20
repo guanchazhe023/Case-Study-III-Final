@@ -454,6 +454,10 @@ class VLLMSchedulerProcess:
             raise TypeError("vLLM scheduler process has_work must return boolean")
         return result
 
+    def request_queue_snapshot(self) -> dict:
+        from src.serving.backend.vllm import _validated_request_queue_snapshot
+        return _validated_request_queue_snapshot(self._rpc(("request_queue_snapshot",)))
+
     def retain_pd_kv(self, request_id):
         return self._rpc(("retain_pd_kv", request_id))
 
@@ -463,11 +467,23 @@ class VLLMSchedulerProcess:
     def reserve_pd_destination(self, request):
         return self._rpc(("reserve_pd_destination", request))
 
+    def try_reserve_pd_destination(self, request):
+        return self._rpc(("try_reserve_pd_destination", request))
+
     def close(self) -> None:
         if self._closed:
             return
         try:
             self._rpc(("close",))
+        finally:
+            self._force_close()
+
+    def abort_observation(self) -> None:
+        """Explicitly discard a censored CPU observation, never certify drain."""
+        if self._closed:
+            return
+        try:
+            self._rpc(("abort_observation",))
         finally:
             self._force_close()
 
@@ -593,7 +609,6 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         if export_k3_session_state and not session_storage:
             raise ValueError("K3 session state export requires the Fast storage adapter")
         if (scheduler_config.max_model_len is None
-                or (scheduler_config.pipeline_parallel_size != 1 and role != "colocated")
                 or (scheduler_config.async_scheduling and (role != "colocated"
                     or scheduler_config.tensor_parallel_size not in (1, 2)
                     or scheduler_config.pipeline_parallel_size != 1
@@ -603,7 +618,7 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
                     and scheduler_config.prefix_cache_mode != "trace_no_hit"
                     and scheduler_config.simple_cpu_offload_bytes_per_rank is None)
                 or scheduler_config.dtype not in ("bfloat16", "float16")):
-            raise NotImplementedError("isolated 0.30 path requires explicit length, declared 16-bit dtype, and ordinary TP1/TP2 for async, with only bounded trace_no_hit prefix caching; PP pools must be colocated")
+            raise NotImplementedError("isolated 0.30 path requires explicit length, declared 16-bit dtype, and ordinary TP1/TP2 for async, with only bounded trace_no_hit prefix caching")
         if scheduler_config.mtp_num_speculative_tokens:
             from src.serving.workload.model_config import load_model_config, is_glm_mtp_tensor_model_scope
             mtp_model = load_model_config(scheduler_config.model)
@@ -616,13 +631,14 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
                             expert_parallel=scheduler_config.enable_expert_parallel)):
                     raise NotImplementedError("DSpark CPU Scheduler requires its exact V4 target/draft and legal TP/PP geometry")
             elif (mtp_model.model_type != "glm_moe_dsa" or mtp_model.mtp_architecture != "glm_moe_dsa_mtp"
-                    or mtp_model.num_mtp_layers != 1 or scheduler_config.mtp_num_speculative_tokens != 2
+                    or mtp_model.num_mtp_layers != 1 or scheduler_config.mtp_num_speculative_tokens < 1
                     or not is_glm_mtp_tensor_model_scope(mtp_model, scheduler_config.tensor_parallel_size,
                         expert_parallel=scheduler_config.enable_expert_parallel)
                     or scheduler_config.pipeline_parallel_size > mtp_model.num_hidden_layers
-                    or role != "colocated"
-                    or scheduler_config.mtp_acceptance_policy != "fixed_count"):
-                raise NotImplementedError("isolated 0.30 MTP requires exact colocated GLM depth2 whole-shard TP/nonempty PP EP-off or BF16 stage-local EP fixed-count source")
+                    or role not in ("colocated", "decode")
+                    or (role == "decode" and scheduler_config.pipeline_parallel_size != 1)
+                    or scheduler_config.mtp_acceptance_policy not in ("fixed_count", "maximum_entropy")):
+                raise NotImplementedError("isolated0.30 MTP requires exact GLM sequential whole-shard TP/nonempty PP or PD decode/PP1 and explicit acceptance")
         if not isinstance(pool_name, str) or not pool_name:
             raise ValueError("0.30 process requires a non-empty pool name")
         if role not in ("colocated", "prefill", "decode") and worker_role_operator_group(role) != "attention":
@@ -744,6 +760,16 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
             self._force_close()
             raise
 
+    @property
+    def scheduler_config(self):
+        """Validated declared configuration, retained independently of RPC use.
+
+        The SDK owns its temporary model copy; its parent still exposes the
+        same immutable scheduling/Host contract as the older process owner.
+        Reading this does not consume or reopen an allocator handoff.
+        """
+        return self._startup_request[0]
+
     _fast_steps = False
     _next_snapshot = None
     cell_compute_pid = None
@@ -775,9 +801,6 @@ class VLLM030SchedulerProcess(VLLMSchedulerProcess):
         step, prediction = packet
         self.cell_batches += 1
         return step, prediction
-
-    def cell_phase_detail(self, step_id):
-        return self._rpc(("cell_phase_detail", step_id))
 
     def advance_requests(self, now, limit, arrivals, replies, options):
         result = self._rpc(("advance_requests", now, limit, arrivals, replies, options))
@@ -1655,6 +1678,32 @@ def _scheduler_worker(
         connection.close()
 
 
+def _restore_vllm030_fp8_mla_scheduler_controls(native, requested, model, *, max_batched_tokens: int) -> bool:
+    """Keep declared GPU scheduling controls in the guarded CPU-only bridge.
+
+    CpuPlatform disables MLA chunking for CPU *model execution*. This process
+    constructs only cache metadata and the real CPU Scheduler, like its async
+    override below. Restore only the registered FP8 GLM source domain; later
+    validation still checks the actual Scheduler against the declaration.
+    Neither the model/provider nor normal-capacity acceptance is changed.
+    """
+    from src.serving.workload.model_config import GLM_BLOCK_FP8_CONFIG_SHA256S
+
+    if (model.config_sha256 not in GLM_BLOCK_FP8_CONFIG_SHA256S
+            or model.model_type != "glm_moe_dsa" or model.weight_dtype != "fp8"
+            or not requested.enable_chunked_prefill):
+        return False
+    if type(max_batched_tokens) is not int or max_batched_tokens <= 0:
+        raise ValueError("target Scheduler batch-token budget must be positive")
+    changed = (not native.scheduler_config.enable_chunked_prefill
+        or native.scheduler_config.max_num_batched_tokens != max_batched_tokens)
+    native.scheduler_config.enable_chunked_prefill = True
+    # CpuPlatform also expands the token budget to max_model_len. Restore
+    # the explicitly declared GPU Scheduler budget before constructing it.
+    native.scheduler_config.max_num_batched_tokens = max_batched_tokens
+    return changed
+
+
 _SESSION_STORAGE_COMMANDS = frozenset(("prepare_history", "storage_snapshot", "inspect_prefix", "abort_request"))
 
 
@@ -1768,6 +1817,7 @@ def _vllm030_pipe_worker(fd: int | None, info_path: str = "", *, prepare=None, p
             # need it. This guarded process executes no model; restore the
             # target GPU Scheduler control-plane mode before construction.
             native.scheduler_config.async_scheduling = True
+        _restore_vllm030_fp8_mla_scheduler_controls(native, requested, model, max_batched_tokens=max_batch)
         if requested.chunked_prefill_override is not None:
             # CPU MLA can rewrite these fields for its runner. This process
             # only schedules the simulated GPU model, so retain the Cell policy.
@@ -1955,6 +2005,10 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
                 raise ValueError("add_requests command is invalid")
             control_plane.add_requests(command[1])
             result = None
+        elif name == "request_queue_snapshot":
+            if len(command) != 1:
+                raise ValueError("request_queue_snapshot command has invalid arity")
+            result = control_plane.request_queue_snapshot()
         elif name == "omit_fast_record_history":
             if (len(command) != 1 or pending_steps or control_plane.specs
                     or not control_plane.runtime_info.get("session_storage")):
@@ -1992,15 +2046,12 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
             if (len(command) != 2 or pending_steps or cell_compute is not None
                     or control_plane.scheduler_config.scheduler_version != "0.30.0"):
                 raise ValueError("Cell compute requires a fresh native 0.30 scheduler")
-            from astermind.engine.compute.cell_compute import CellCompute, DetailCompute
+            from astermind.engine.compute.cell_compute import DetailCompute
             mode, config, paths = command[1]
-            cell_compute = {"fast": CellCompute, "detail": DetailCompute}[mode](config, control_plane, paths)
+            if mode != "detail":
+                raise ValueError("Cell workers require a Detail kernel plan")
+            cell_compute = DetailCompute(config, control_plane, paths)
             result = os.getpid()
-        elif name == "cell_phase_detail":
-            if (cell_compute is None or len(command) != 2 or len(pending_steps) != 1
-                    or pending_steps[0].schedule.step_id != command[1]):
-                raise ValueError("expected the current Cell step for runtime communication")
-            result = cell_compute.phase_detail(command[1])
         elif name == "plan_step":
             if len(command) != 2:
                 raise ValueError("plan_step command has invalid arity")
@@ -2052,15 +2103,17 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
                 sample_tokens=command[5],
             )
             pending_steps.popleft()
-        elif name in ("retain_pd_kv", "release_pd_kv", "reserve_pd_destination"):
+        elif name in ("retain_pd_kv", "release_pd_kv", "reserve_pd_destination", "try_reserve_pd_destination"):
             if len(command) != 2:
                 raise ValueError("PD cache command has invalid arity")
             if name == "retain_pd_kv":
                 result = control_plane.retain_pd_kv(command[1])
             elif name == "release_pd_kv":
                 result = control_plane.release_pd_kv(command[1])
-            else:
+            elif name == "reserve_pd_destination":
                 result = control_plane.reserve_pd_destination(command[1])
+            else:
+                result = control_plane.try_reserve_pd_destination(command[1])
         elif name in _SESSION_STORAGE_COMMANDS and control_plane.runtime_info.get("session_storage") is True:
             result = getattr(control_plane, name)(*command[1:])
         elif name == "has_work":
@@ -2112,6 +2165,12 @@ def _serve_scheduler_commands(connection: Connection, control_plane: Any,
                     if hashlib.sha256(Path(entry["path"]).read_bytes()).hexdigest() != entry["sha256"]:
                         raise RuntimeError("Scheduler source changed during the measurement")
                 result = {"samples": result, "source": source}
+        elif name == "abort_observation":
+            if len(command) != 1:
+                raise ValueError("abort_observation command has invalid arity")
+            _verify_no_accelerator_access(baseline_libraries)
+            connection.send(("ok", None))
+            break
         elif name == "close":
             if len(command) != 1:
                 raise ValueError("close command has invalid arity")

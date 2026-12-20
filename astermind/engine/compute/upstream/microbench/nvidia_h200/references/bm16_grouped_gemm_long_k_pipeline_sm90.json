@@ -5,7 +5,7 @@
   "compute_capability": "sm_90",
   "software_revision": "vllm_0.24.0_triton_3.6.0_sm90",
   "environment": {
-    "conda_env": "venv /mnt/public/yangxinhao/envs/vllm024",
+    "conda_env": "venv /capture-public/envs/vllm024",
     "python": "3.12",
     "torch": "2.11.0+cu129",
     "triton": "3.6.0",
@@ -16,12 +16,12 @@
   "runner_sha256": "21362deacfed8b1b41f4d5d612e1153213dead115b6424db1380af9ef1664d3a",
   "isolated_pipeline_source": "microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py",
   "isolated_pipeline_source_sha256": "0645a70be2f9e4b25e78ce37ffa3b381d564fcad3a526e580119506e61f9ed35",
-  "production_source": "/mnt/public/yangxinhao/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
+  "production_source": "/capture-public/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
   "production_source_sha256": "57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207",
   "captures": [
     {
       "path": "profiler_output/microbench/nvidia_h200/wp2_triton_v2/v2/long_k/p1.csv",
-      "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p1.csv",
+      "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p1.csv",
       "device_index": 1,
       "process": 1,
       "status": "accepted",
@@ -33,12 +33,12 @@
         "busy_samples": 8,
         "accepted": true
       },
-      "command": "CUDA_VISIBLE_DEVICES=1 /mnt/public/yangxinhao/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p1.clock.csv",
+      "command": "CUDA_VISIBLE_DEVICES=1 /capture-public/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p1.clock.csv",
       "raw_sha256": "7d9398179ae87fa661c526cd27b74f2f1c26ec5237ae26f0658cdbf583d0e3ab"
     },
     {
       "path": "profiler_output/microbench/nvidia_h200/wp2_triton_v2/v2/long_k/p2.csv",
-      "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p2.csv",
+      "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p2.csv",
       "device_index": 1,
       "process": 2,
       "status": "accepted",
@@ -50,7 +50,7 @@
         "busy_samples": 8,
         "accepted": true
       },
-      "command": "CUDA_VISIBLE_DEVICES=1 /mnt/public/yangxinhao/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p2.clock.csv",
+      "command": "CUDA_VISIBLE_DEVICES=1 /capture-public/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p2.clock.csv",
       "raw_sha256": "97a5fd461a8b61729a0b105e9d1274ce805c38bf2e1b103ce4f96cb3e1aff854"
     }
   ],
@@ -101,15 +101,15 @@
   "h200_capture_provenance": {
     "git_commit": "8e7ae7db16ecc531a87f394a6a229514f2a3f919",
     "report": "microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_grouped_gemm_pipeline_report.py",
-    "report_sha256": "4e42151484feeb12f2d8ab1a66438c7511125619bc8fb4fc1c92d55593b7175d",
+    "report_sha256": "11fdb624d962ddb5e5d05105a66610e6e7be77ac9d0f182f9867d61a56caeafd",
     "clock_gate": "every 50-ms SM-clock sample of the timed section >= 1980 MHz; first two accepted processes are used",
     "selection_substitution": "A800 two idle devices -> first two clock-accepted independent processes on H200 GPU 1",
     "launch_facts": "microbench/nvidia_h200/references/bm16_grouped_gemm_launch_facts_sm90.json",
-    "launch_facts_sha256": "627788d3f5b7f5722626da8f32a4a5a9375093e8d0944e252bb0d0e77f5ef5c2",
+    "launch_facts_sha256": "6821f5137ca79501f4993fc4a99b2f1eb9cf2e85eacaa63cba2512f1eabd97c2",
     "all_processes": [
       {
         "path": "profiler_output/microbench/nvidia_h200/wp2_triton_v2/v2/long_k/p1.csv",
-        "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p1.csv",
+        "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p1.csv",
         "device_index": 1,
         "process": 1,
         "status": "accepted",
@@ -121,12 +121,12 @@
           "busy_samples": 8,
           "accepted": true
         },
-        "command": "CUDA_VISIBLE_DEVICES=1 /mnt/public/yangxinhao/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p1.clock.csv",
+        "command": "CUDA_VISIBLE_DEVICES=1 /capture-public/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p1.clock.csv",
         "raw_sha256": "7d9398179ae87fa661c526cd27b74f2f1c26ec5237ae26f0658cdbf583d0e3ab"
       },
       {
         "path": "profiler_output/microbench/nvidia_h200/wp2_triton_v2/v2/long_k/p2.csv",
-        "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p2.csv",
+        "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p2.csv",
         "device_index": 1,
         "process": 2,
         "status": "accepted",
@@ -138,12 +138,12 @@
           "busy_samples": 8,
           "accepted": true
         },
-        "command": "CUDA_VISIBLE_DEVICES=1 /mnt/public/yangxinhao/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p2.clock.csv",
+        "command": "CUDA_VISIBLE_DEVICES=1 /capture-public/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p2.clock.csv",
         "raw_sha256": "97a5fd461a8b61729a0b105e9d1274ce805c38bf2e1b103ce4f96cb3e1aff854"
       },
       {
         "path": "profiler_output/microbench/nvidia_h200/wp2_triton_v2/v2/long_k/p3.csv",
-        "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p3.csv",
+        "remote_path": "/capture-public/h200_microbench/wp2_moe_cuda/runs/v2/long_k/p3.csv",
         "device_index": 1,
         "process": 3,
         "status": "accepted",
@@ -155,7 +155,7 @@
           "busy_samples": 9,
           "accepted": true
         },
-        "command": "CUDA_VISIBLE_DEVICES=1 /mnt/public/yangxinhao/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p3.clock.csv",
+        "command": "CUDA_VISIBLE_DEVICES=1 /capture-public/envs/vllm024/bin/python microbench/nvidia_h200/compute/tensor_core/sm80_bf16_bm16_long_k_pipeline_runner.py --trials 9 --clock-log p3.clock.csv",
         "raw_sha256": "8d1047fec154cd385f1e4b232291c118489daa241e11b21744f49942659e4e6b"
       }
     ],

@@ -177,15 +177,15 @@
         ]
       }
     },
-    "container": "yxh_midlayer_serving_910b1",
-    "host": "910b-1",
+    "container": "capture-container-2",
+    "host": "capture-host-1",
     "logical_device_id": 0,
     "measurement_baseline_commit": "e83efef7291ed8cb91706594a40598bf2dda6958",
     "owner": "fused_moe_worker",
     "physical_device_id": 2,
     "raw_root": "profiler_output/microbench/ascend_910b/grouped_pair_tail_e83efef7_20260908_r2",
     "run_command": "python grouped_pair_completion_runner.py --binary build_<campaign>/grouped_pair_completion --device-id 2 --owner fused_moe_worker --baseline e83efef7291ed8cb91706594a40598bf2dda6958 --run-id <campaign>-r1-${run_index} --run-index ${run_index} --campaign <campaign>",
-    "snapshot_path": "/gpfs/midlayer_yxh/execution_snapshots/grouped_pair_tail_e83efef7_20260908_r2",
+    "snapshot_path": "/capture-workspace/execution_snapshots/grouped_pair_tail_e83efef7_20260908_r2",
     "source_sha256": {
       "CMakeLists.txt": "8c3c55e14597993b2e0340fe4a736bc3d5b9f72fbeb2b304ce2e14ab971f54ff",
       "README.md": "4e3d5b8ee837a11b24c11be06a5677d9e0d71ec873659651404229417d139952",

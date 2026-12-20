@@ -22,8 +22,8 @@ vllm-ascend nor vllm-metax registers that name, while both register
 ``RotaryEmbedding``.  In-tree CUDA is unaffected because ``forward_cuda`` is
 reached through normal class inheritance, not through a name registry.
 
-Source anchors (snapshots under ``/share_data/yangxinhao/chip_modeling/
-upstream/vllm``, pinned by ``runtime.source_commit`` in the Serving manifests:
+Source anchors (versioned vLLM snapshots, pinned by ``runtime.source_commit``
+in the Serving manifests:
 ``vllm=0.18.0;...;vllm-ascend=5673759a...cdd3fd`` for ``ascend_910b``):
 
 * ``v0.18.0_ascend/model_executor/layers/rotary_embedding/__init__.py`` lines 94-326

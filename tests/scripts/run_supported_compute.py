@@ -111,6 +111,7 @@ def main():
     from astermind.common.bootstrap import activate
     root = activate()
     from astermind.engine.compute.runtime import MidlayerCellConfig, create_midlayer_runtime, prepare_scheduled_step
+    from src.kernel.kernel_spec import KernelKind
     from src.serving.schedule.schedule_step import ScheduleStep, ScheduledRequest
     from tests.scripts.probe_compute_source import canonical
     args.output.mkdir(parents=True, exist_ok=True)
@@ -143,13 +144,27 @@ def main():
                     plan = prepare_scheduled_step(execution, step, (2,))
                     assert plan.calls
                     stage = phase+'-prediction'
-                    predictions = execution.predict_local_plan(plan)
+                    # Prove that every network call survives dispatch exactly
+                    # once, while keeping the historic compute digest comparable.
+                    transfers = {call.call_id: call.kernel_spec.transfer for call in plan.calls
+                                 if call.kernel_spec.kind is KernelKind.COMMUNICATION}
+                    bound = {}
+
+                    def bind(key, spec):
+                        assert key not in bound and spec.transfer is transfers[key]
+                        bound[key] = spec.transfer
+                        return spec.transfer
+
+                    result = execution.predict_plan(plan, communication=bind)
+                    assert bound == transfers and result.keys() == {call.call_id for call in plan.calls}
+                    assert all(result[key] is transfer for key, transfer in transfers.items())
+                    predictions = {key: value for key, value in result.items() if key not in transfers}
                     assert predictions and all(math.isfinite(p.t_total_s) and p.t_total_s >= 0 for p in predictions.values())
                     payload = dict(calls=canonical(tuple(plan.calls)),
                         predictions={k:canonical(v) for k,v in predictions.items()})
                     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
                     observations.append(dict(phase=phase, calls=len(plan.calls), predictions=len(predictions),
-                        logical_calls=plan.logical_call_count, exact_output_sha256=digest,
+                        logical_calls=plan.logical_call_count, communication_calls=len(transfers), exact_output_sha256=digest,
                         total_prediction_s=sum(p.t_total_s for p in predictions.values())))
                 row.update(status='passed', observations=observations)
                 if key in expected:

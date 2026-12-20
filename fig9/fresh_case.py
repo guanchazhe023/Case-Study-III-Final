@@ -209,7 +209,7 @@ with Simulation(cfg,cell_init_workers=3 if ring_cells==16 else min(count_cells,6
     print("network log",log_stats,flush=True)
     report=summary.report()
     assert result["measurement"]["timeline_granularity"]==kind
-    assert not summary._caches
+    assert "estimate_cache" not in summary.report()
     print("result",result["status"],report["counts"],flush=True)
     counts=Counter(v["status"] for v in result["requests"].values())
     workers={k:dict(pid=v["pid"],batches=v["batches"]) for k,v in report["cell_compute"].items()}

@@ -4,9 +4,15 @@ from collections import Counter
 import math
 
 from src.kernel.kernel_base import KernelPredictor
-from src.kernel.kernel_spec import KernelKind, KernelSpec
+from src.kernel.kernel_spec import KernelKind, KernelSpec, KernelPrediction
 from src.kernel.predictors.common import prediction_from_ns
 from src.kernel.predictors.protobridge.adapter import predict_protobridge
+
+
+BILATERAL_BANDWIDTH_ROLES = (
+    "communication_sender_endpoint", "communication_receiver_endpoint", "communication_fabric")
+NODE_BANDWIDTH_ROLES = ("communication_sender_endpoint", "communication_receiver_endpoint",
+    "communication_node_tx", "communication_node_rx")
 
 
 def direct_switch_collective_logical_work(kernel: KernelSpec):
@@ -69,9 +75,23 @@ class CommunicationPredictor(KernelPredictor):
             # receiver PCIe -> HBM write. Stages pipeline; do not add the
             # same payload's bandwidth service six times. Startup is unbound,
             # so this backend deliberately reports a bandwidth lower bound.
-            bandwidth = min(bandwidth, pcie,
-                hardware.resource_by_role("dram").capacity,
-                transfer.destination_bandwidth_bytes_s)
+            sender = min(pcie, hardware.resource_by_role("dram").capacity)
+            # Preserve each resource's byte service, not just the bottleneck
+            # duration. Serving can share the aggregate fabric while every
+            # physical GPU retains its independent endpoint constraint.
+            if transfer.participant_nic_ids:
+                if transfer.destination_hardware_id != hardware.hardware_id:
+                    raise NotImplementedError("node-port transport needs a separate receiver-port bound for heterogeneous hardware")
+                services = dict(zip(NODE_BANDWIDTH_ROLES, (payload / sender,
+                    payload / transfer.destination_bandwidth_bytes_s,
+                    payload / bandwidth, payload / bandwidth), strict=True))
+            else:
+                services = dict(zip(BILATERAL_BANDWIDTH_ROLES, (
+                    payload / sender, payload / transfer.destination_bandwidth_bytes_s,
+                    payload / bandwidth), strict=True))
+            duration = max(services.values())
+            return KernelPrediction(duration, {"communication": duration}, 0.0,
+                "communication", services)
         if transfer.operation == "all_reduce":
             network_bytes = (
                 2.0 * (ranks - 1) / ranks * payload)

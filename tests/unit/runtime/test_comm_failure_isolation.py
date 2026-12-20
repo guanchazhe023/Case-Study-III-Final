@@ -37,10 +37,13 @@ def executor_fixture(loop, comm, cell='A'):
                        for i in range(4))
     executor = RuntimeBatchExecutor(cell, loop, comm, placements)
     pool = NS(hardware_id='nvidia_h200',
-        parallel_plan=NS(config=NS(data_parallel_size=1)),
+        parallel_plan=NS(config=NS(data_parallel_size=1, enable_expert_parallel=False)),
         physical_ranks_for_pipeline_stage=lambda stage: (0,))
+    def predict_plan(plan, communication, external_ids):
+        return {call.call_id: communication(call.call_id, call.kernel_spec) for call in plan.calls}
+
     execution = NS(host_runtime_prepare_profiles=None, host_launch_profiles=None,
-        deployment=NS(worker_pools={'main': pool}), predict_local_plan=lambda plan: {})
+        deployment=NS(worker_pools={'main': pool}), predict_plan=predict_plan)
     return executor, execution
 
 
@@ -59,7 +62,10 @@ class FailureIsolationTests(unittest.TestCase):
             'main',0,'compute',('source',),('first',))
         plan = KernelPlan((communication('first', 0, 1), communication('sibling', 2, 3),
                            communication('after', 0, 1, ('first',)),compute))
-        execution.predict_local_plan=lambda plan:dict(compute_after=NS(t_total_s=1e-6))
+        execution.predict_plan = lambda plan, communication, external_ids: {
+            call.call_id: (communication(call.call_id, call.kernel_spec)
+                           if call.kernel_spec.kind is KernelKind.COMMUNICATION else NS(t_total_s=1e-6))
+            for call in plan.calls}
         failures, complete, other = [], [], []
         executor.start_batch('A', 's0', plan, execution, complete.append,
             token_count=1, on_failure=failures.append)
@@ -104,7 +110,7 @@ class FailureIsolationTests(unittest.TestCase):
     def test_runtime_error_without_failure_consumer_is_not_silenced(self):
         loop=GlobalTimeline()
         executor,execution=executor_fixture(loop,NS(network=None))
-        execution.predict_local_plan=lambda plan: (_ for _ in ()).throw(ValueError('predictor failed'))
+        execution.predict_plan=lambda plan, communication, external_ids: (_ for _ in ()).throw(ValueError('predictor failed'))
         with self.assertRaisesRegex(RuntimeError,'predictor failed'):
             executor.start_batch('A','s',KernelPlan((communication('send',0,1),)),execution,
                                  lambda at:None,token_count=1)

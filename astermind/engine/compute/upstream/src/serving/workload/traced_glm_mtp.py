@@ -12,7 +12,7 @@ from src.serving.schedule.schedule_step import schedule_step_sha256
 
 from .runtime_inputs import ExpertRoutingInput, V32PaddedMTPInputs, vllm_0_30_source_model_inputs
 from .traced_forward import ForwardCollectiveGroup, ForwardPipelineGroup, ForwardTrace, ForwardWorkspace
-from .traced_models import (DeepseekV32Model, DeepseekV32MTPPredictorLayer, _glm_source_weight_dtype,
+from .traced_models import (DeepseekV32Model, DeepseekV32MTPPredictorLayer, _GLMDecodeSourceProgram, _glm_source_weight_dtype,
     _source_expert_resolutions, _run_vllm030_pipeline_stages)
 from .traced_operators import SymbolicGreedy, SymbolicLinear, SymbolicTPLogitsProcessor
 from .traced_sampling import MTPSourceOps, _mtp_retained_last_rows, prepare_padded_drafter, sample_padded_raw_logits
@@ -94,6 +94,8 @@ def _trace_glm_mtp_data_parallel_forward(model, step, pool, expert_routing, *, i
     if (not isinstance(source_inputs, V32PaddedMTPInputs) or source_inputs.request_ids != tuple(r.request_id for r in step.requests)
             or not isinstance(expert_routing, ExpertRoutingInput) or step.pool_name != pool.name):
         raise ValueError("MTP DP requires the complete original schedule and independent typed draft inputs")
+    if any(source_inputs.discarded_rows):
+        raise NotImplementedError("MTP DP discarded replay/backup rows are outside its source support")
     if (not isinstance(workspace_initial_capacity_bytes, tuple) or len(workspace_initial_capacity_bytes) != len(pool.ranks)
             or any(type(value) is not int or value < 0 for value in workspace_initial_capacity_bytes)):
         raise ValueError("MTP DP requires actual per-rank workspace entry history")
@@ -517,8 +519,8 @@ def trace_glm_startup_profile(model, pool, expert_routing, *, tokens, max_reques
                 config.context_parallel_size, config.data_parallel_size))):
         raise NotImplementedError("GLM startup requires accurate BF16-compute H200 TP1/8 PP/SP/CP/DP1 EP-off source")
     if (type(include_mtp) is not bool or type(num_speculative_tokens) is not int
-            or (include_mtp and num_speculative_tokens != 2) or (not include_mtp and num_speculative_tokens != 0)):
-        raise NotImplementedError("GLM startup declares target-off or two sequential eager MTP passes explicitly")
+            or (include_mtp and num_speculative_tokens < 1) or (not include_mtp and num_speculative_tokens != 0)):
+        raise NotImplementedError("GLM startup requires target-only depth0 or a positive sequential eager MTP depth")
     factory = GLMStartupAttentionFactory(tokens=tokens, source_max_model_len=source_max_model_len,
         indexer_max_logits_mb=indexer_max_logits_mb)
     if (type(max_requests) is not int or max_requests <= 0 or source_max_model_len > model.max_position_embeddings
@@ -603,11 +605,250 @@ def trace_glm_startup_profile(model, pool, expert_routing, *, tokens, max_reques
     return traces[0] if group is None else group
 
 
+class _GLMMTP5SourceProgram(_GLMDecodeSourceProgram):
+    """Private fixed-branch issuer, built from one complete source recording.
+
+    Ordinary GLM's storage/graph binding stays the owner. A current source
+    prefix executes four target layers plus all five proposer passes and
+    rejection. It is metadata evidence only, never a predicted partial model.
+    Every target layer's actual routing is resolved independently.
+    """
+
+    def source_unchanged(self):
+        return self.guard.unchanged()
+
+    @staticmethod
+    def create(source, prefix, model, pool):
+        from .traced_models import _DenseMetadataSourceGuard
+        from . import traced_sampling
+        program = _GLMMTP5SourceProgram(source, model, pool)
+        program.guard = _DenseMetadataSourceGuard((__name__, traced_sampling.__name__))
+        program.mtp_prefix = prefix
+        def layout(view):
+            return (view.allocation_id,view.offset_bytes,view.shape,view.strides_bytes,view.dtype,view.element_bytes)
+        bindings=[]
+        for full,current in zip(source.traces,prefix.traces,strict=True):
+            by_layout={}
+            for name,view in full._views.items():
+                key=layout(view)
+                if key not in by_layout:
+                    by_layout[key]=[]
+                by_layout[key].append(name)
+            origins={}
+            for name,view in current._views.items():
+                key=layout(view)
+                if key in by_layout:
+                    if key not in origins:
+                        origins[key]=[]
+                    origins[key].append(name)
+            # Record alias groups rather than their Cartesian product. All
+            # current aliases must still agree before any target is rebound.
+            bindings.append(tuple((key,tuple(names),tuple(by_layout[key]))
+                for key,names in origins.items()))
+        program.mtp_view_bindings=tuple(bindings)
+        parameters=[]
+        for trace in prefix.traces:
+            nodes=[]
+            for name,node in trace._nodes.items():
+                attrs=node.attributes
+                if 'embedding_token_ids' in attrs:
+                    role=name[len(trace.namespace)+1:]
+                    if role=='embedding':
+                        nodes.append((name,'embedding',-1))
+                    elif role in tuple(f'mtp-pass-{i}:embedding' for i in range(5)):
+                        nodes.append((name,'embedding',int(role.split(':')[0][-1])))
+                    else:
+                        return program
+                if 'kv_lens' in attrs:
+                    role=name[len(trace.namespace)+1:]
+                    if (node.kind is not WorkloadKind.EAGER_ATTN
+                            or not role.endswith((':attention:indexer',':attention:sparse'))
+                            or not role.startswith(('layer-','mtp-pass-'))):
+                        return program
+                    nodes.append((name,'attention',int(role.split(':')[0][-1]) if role.startswith('mtp-pass-') else 0))
+                if 'operation' in attrs:
+                    operation=attrs['operation']
+                    if operation in ('rejection','prepare_next_padded'):
+                        nodes.append((name,operation,0))
+                    if operation in ('gather','scatter'):
+                        index=trace._views[attrs['symbolic_tensor_inputs'][1]]
+                        if index.allocation_id.endswith(':token_indices_to_sample'):
+                            nodes.append((name,'retained',0))
+            caches=tuple(name for name in trace._allocations
+                if name.endswith((':cache',':index-cache',':mtp.kv-cache',':mtp.index-cache')))
+            if (sum(role=='embedding' for _,role,_ in nodes)!=6
+                    or len(caches)!=model.num_hidden_layers+model.indexer_types.count('full')+2
+                    or any(trace._views[name].allocation_id!=name or trace._views[name].offset_bytes
+                        or trace._views[name].strides_bytes!=(trace._views[name].shape[1]*trace._views[name].element_bytes,
+                            trace._views[name].element_bytes) for name in caches)):
+                return program
+            parameters.append((tuple(nodes),caches))
+        program.mtp_parameters=tuple(parameters)
+        return program
+
+    def parameter_prefix(self, *, input_ids, drafts, ordering, kv_lens, positions,
+                         retained, arena_size, verified, accepted):
+        """Rebind the recorded prefix from the guarded q6 source semantics.
+
+        This is metadata, not a partial predicted model. The full recorded
+        target and five drafts still bind and lower below, including fresh
+        routing for every MoE invocation. Workspace capacity is in the key.
+        """
+        from copy import copy
+        if 'mtp_parameters' not in self.__dict__:
+            return None
+        result=copy(self.mtp_prefix)
+        traces=[]
+        selected=tuple(positions[index]+1 for index in retained)
+        for prior,(nodes,caches) in zip(self.mtp_prefix.traces,self.mtp_parameters,strict=True):
+            trace=copy(prior)
+            trace._nodes,trace._allocations,trace._views=dict(prior._nodes),dict(prior._allocations),dict(prior._views)
+            for name,role,stage in nodes:
+                node=prior._nodes[name]
+                if role=='embedding':
+                    attrs={'embedding_token_ids':input_ids if stage==-1 else drafts[stage]}
+                    if 'symbolic_model_input_order' in node.attributes:
+                        attrs['symbolic_model_input_order']=ordering
+                    shape={}
+                elif role=='attention':
+                    lengths=kv_lens if stage==0 else tuple(length+stage for length in selected)
+                    shape={'kv_len':max(lengths)}
+                    attrs={'kv_lens':lengths}
+                    if 'selected_kv_lens' in node.attributes:
+                        chosen=tuple(min(self.model.index_topk,length) for length in (
+                            selected if 'reused_selection_kv_lens' in node.attributes else lengths))
+                        shape['topk']=max(chosen)
+                        attrs['selected_kv_lens']=chosen
+                    if 'reused_selection_kv_lens' in node.attributes:
+                        attrs['reused_selection_kv_lens']=selected
+                elif role=='rejection':
+                    shape,attrs={},dict(verified_tokens=verified,accepted_tokens=accepted)
+                elif role=='prepare_next_padded':
+                    shape,attrs={},dict(valid_sampled_counts=tuple(count+1 for count in accepted))
+                elif role=='retained':
+                    shape,attrs={},dict(selected_indices=retained)
+                else:
+                    raise RuntimeError('unknown compiled MTP parameter role')
+                trace._nodes[name]=node.with_updates(shape,attrs)
+            for name in caches:
+                view=prior._views[name]
+                shape=(arena_size,view.shape[1])
+                trace._allocations[name]=replace(prior._allocations[name],size_bytes=arena_size*shape[1]*view.element_bytes)
+                trace._views[name]=ForwardTrace._dense_view(name,shape,view.dtype)
+            trace._recorded_graph=None
+            traces.append(trace)
+        result.traces=tuple(traces)
+        result._recorded_graph=None
+        return result
+
+    @staticmethod
+    def bind_views(current, prior, view_bindings):
+        from src.kernel.memory_access import TensorView
+        updates={}
+        for old_layout,origins,targets in view_bindings:
+            view=current._views[origins[0]]
+            layout=(view.allocation_id,view.offset_bytes,view.shape,
+                view.strides_bytes,view.dtype,view.element_bytes)
+            for origin in origins:
+                alias=current._views[origin]
+                if (type(alias) is not TensorView or "_region" not in alias.__dict__
+                        or alias.allocation_id != prior._views[origin].allocation_id
+                        or (alias.allocation_id,alias.offset_bytes,alias.shape,
+                            alias.strides_bytes,alias.dtype,alias.element_bytes) != layout):
+                    return None
+            if layout != old_layout:
+                for target in targets:
+                    updates[target]=view.with_identity(target,view.allocation_id)
+        return updates
+
+    @staticmethod
+    def bind(program, prefix, resolutions, invocations, draft_resolutions, step):
+        from copy import copy
+        from types import MappingProxyType
+        import weakref
+        from .traced_models import _GLMDecodeSourceBinding
+        from .traced_operators import SymbolicRoutedExperts
+        if not program.source_unchanged():
+            return None
+        rows, batch = step.token_count, len(step.requests)
+        routes = {}
+        for base, layer, resolution, invocation, count in (
+                *((f'layer-{i}:mlp:routed', i, resolutions[i], invocations[i], rows)
+                    for i in range(program.model.num_hidden_layers) if program.model.layer_uses_moe(i)),
+                *((f'mtp-pass-{i}:decoder:mlp:routed', program.model.num_hidden_layers,
+                    draft_resolutions[i], f'{step.step_id}:mtp-pass-{i}:moe', rows if i == 0 else batch)
+                    for i in range(5))):
+            operator = SymbolicRoutedExperts(prefix.traces[0], 'binding', program.pool.name,
+                program.model,tp_size=8,layer_index=layer,resolution=resolution,
+                invocation_id=invocation,routing_source_stage='dsv32_moe_route')
+            metadata = operator.routing_metadata(count)
+            routes[base] = {**metadata,'routing_provenance':MappingProxyType(metadata['routing_provenance'])}
+        result, traces, changed = copy(program.source), [], {}
+        # Tensor ports/graph edges are the recorded full program. The short
+        # metadata prefix has a different final target producer; never copy it.
+        ports = {'symbolic_tensor_inputs','symbolic_tensor_outputs','symbolic_parameter_inputs'}
+        for template, current, prior, graph, view_bindings in zip(program.source.traces,prefix.traces,
+                program.mtp_prefix.traces,program.local_graphs,program.mtp_view_bindings,strict=True):
+            if (set(current._nodes) != set(prior._nodes) or set(current._allocations) != set(prior._allocations)
+                    or set(current._views) != set(prior._views)):
+                return None
+            trace = copy(template)
+            trace._nodes,trace._allocations,trace._views = dict(template._nodes),dict(template._allocations),dict(template._views)
+            for name,node in current._nodes.items():
+                old = prior._nodes[name]
+                if ((node.kind,node.pool_name,node.rank,node.dtype,node.variant,set(node.shape),set(node.attributes))
+                        != (old.kind,old.pool_name,old.rank,old.dtype,old.variant,set(old.shape),set(old.attributes))
+                        or any(node.attributes[k] != old.attributes[k] for k in ports if k in node.attributes)):
+                    return None
+                shape = {k:v for k,v in node.shape.items() if v != old.shape[k]}
+                attrs = {k:v for k,v in node.attributes.items() if k not in ports and v != old.attributes[k]}
+                if node.kind is WorkloadKind.FUSED_MOE:
+                    attrs = {}
+                if shape or attrs:
+                    trace._nodes[name] = template._nodes[name].with_updates(shape,attrs)
+                    changed[name] = trace._nodes[name]
+            for layer in range(program.model.num_hidden_layers):
+                base = trace.qualify(f'layer-{layer}')
+                for role in (('attention:sparse','attention:indexer') if program.model.indexer_types[layer]=='full' else ('attention:sparse',)):
+                    origin = current._nodes[current.qualify('layer-0:'+role)]
+                    prior_node = prior._nodes[prior.qualify('layer-0:'+role)]
+                    shape = {k:v for k,v in origin.shape.items() if v != prior_node.shape[k]}
+                    attrs = {k:v for k,v in origin.attributes.items() if k not in ports and v != prior_node.attributes[k]}
+                    name = base+':'+role
+                    if shape or attrs:
+                        trace._nodes[name] = template._nodes[name].with_updates(shape,attrs)
+                        changed[name] = trace._nodes[name]
+            for base,metadata in routes.items():
+                name = trace.qualify(base)
+                if name not in trace._nodes:
+                    return None
+                trace._nodes[name] = trace._nodes[name].with_updates({},metadata)
+                changed[name] = trace._nodes[name]
+            for name,current_allocation in current._allocations.items():
+                if name not in template._allocations:
+                    return None
+                old = template._allocations[name]
+                trace._allocations[name] = current_allocation.with_lifetime(name,old.allocated_event,old.freed_event)
+            view_updates=program.bind_views(current,prior,view_bindings)
+            if view_updates is None:
+                return None
+            trace._views.update(view_updates)
+            trace._recorded_graph = (trace._nodes,graph.with_nodes(trace._nodes.values()))
+            traces.append(trace)
+        result.traces = tuple(traces)
+        result._recorded_graph = program.graph.with_nodes(changed[n.node_id] if n.node_id in changed else n for n in program.graph.nodes)
+        graph = result._recorded_graph
+        object.__setattr__(graph,'_glm_decode_binding',_GLMDecodeSourceBinding(
+            weakref.ref(program),weakref.ref(graph),graph.nodes,tuple(changed.values())))
+        return result
+
+
 def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, source_profile,
                             source_max_model_len, max_batched_tokens, max_requests,
                             workspace_initial_capacity_bytes, selection_source,
                             prefill_attention_source, source_inputs, _replica_context=None,
-                            indexer_max_logits_mb=512, legacy_skip_topk_by_data_rank=None, source_program_cache=None):
+                            indexer_max_logits_mb=512, legacy_skip_topk_by_data_rank=None, source_program_cache=None,
+                            _reuse_prefix=False):
     """Full target → greedy rejection → declared sequential padded drafts.
 
     Both target and drafter retain speculative_config and its decode threshold.
@@ -659,7 +900,11 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
         raise ValueError("V32 padded source requires explicit per-rank workspace entry history")
     drafts = source_inputs.draft_input_token_ids
     num_drafts = len(drafts)
-    consumers = tuple(request for request in step.requests if request.mtp_proposer_tokens)
+    consumers = tuple(request for request in step.requests if request.mtp_proposer_mode == "padded")
+    proposer_depths = {request.mtp_proposer_tokens for request in consumers}
+    if proposer_depths not in ({num_drafts}, {0}):
+        raise NotImplementedError("V32 source requires declared passes matching its step-global drafter execution decision")
+    drafter_executes = proposer_depths != {0}
     disabled = tuple(request for request in step.requests if request.mtp_proposer_mode == "disabled")
     # gpu_model_runner.propose_draft_token_ids keeps the complete input
     # batch in prepare_inputs_padded; llm_base_proposer.set_inputs_first_pass
@@ -679,14 +924,35 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
                 request.mtp_proposer_tokens, request.mtp_next_proposed_tokens))
             for request in disabled):
         raise NotImplementedError("V32 mixed disabled requests require fresh or explicit full preemption-replay rows")
-    if (not isinstance(input_ids, tuple) or any(type(token) is not int or not 0 <= token < model.vocab_size for token in input_ids)
-            or not consumers
-            or any(request.mtp_proposer_mode != "padded" or request.mtp_proposer_tokens != num_drafts
-                or request.raw_model_output_tokens != request.mtp_accepted_tokens + 1
-                for request in consumers)
-            or len(consumers) + len(disabled) != len(step.requests)
-            or any(request.scheduled_tokens < request.mtp_verified_tokens + 1 for request in step.requests)):
-        raise NotImplementedError("V32 source requires complete padded draft rows matching its declared passes, valid anchors and target IDs")
+    guard = "V32 source requires complete padded draft rows matching its declared passes, valid anchors and target IDs"
+    if not isinstance(input_ids, tuple) or any(type(token) is not int or not 0 <= token < model.vocab_size for token in input_ids):
+        raise NotImplementedError(guard + ": target IDs must be an in-vocabulary integer tuple")
+    if (not consumers or len(consumers) + len(disabled) != len(step.requests)
+            or any(request.mtp_proposer_tokens not in (0, num_drafts) for request in consumers)):
+        raise NotImplementedError(guard + ": incomplete padded/disabled request partition or proposer depth")
+    discarded_by_id = dict(zip(source_inputs.request_ids, source_inputs.discarded_rows, strict=True))
+    # GPUModelRunner discards a sample while optimistic seq_len is still
+    # behind Request.num_tokens. A full preemption replay chunk has no
+    # consumed target sample, but the step-global padded drafter still runs.
+    # llm_base_proposer.prepare_next_token_ids_padded takes its explicit
+    # backup ID and publishes valid_count=0; no acceptance draw is added.
+    for request in step.requests:
+        if discarded_by_id[request.request_id]:
+            if request.raw_model_output_tokens or any((request.mtp_verified_tokens,
+                    request.mtp_padding_tokens, request.mtp_accepted_tokens)):
+                raise ValueError("discarded GLM replay requires zero consumed sample and no verified/padding suffix")
+            if (request.recomputed_tokens != request.scheduled_tokens
+                    or request.mtp_proposer_mode != "padded" or request.mtp_proposer_tokens != num_drafts):
+                raise NotImplementedError("discarded GLM source supports complete physical replay chunks with the full padded drafter")
+    invalid_raw = tuple(request.request_id for request in consumers
+        if not discarded_by_id[request.request_id]
+        and request.raw_model_output_tokens != request.mtp_accepted_tokens + 1)
+    if invalid_raw:
+        raise NotImplementedError(guard + f": raw output differs from accepted draft prefix plus target for {invalid_raw!r}")
+    invalid_anchors = tuple(request.request_id for request in step.requests
+        if request.scheduled_tokens < request.mtp_verified_tokens + 1)
+    if invalid_anchors:
+        raise NotImplementedError(guard + f": scheduled rows lack a target anchor after verified drafts for {invalid_anchors!r}")
     # This synchronous source has one pending sampled token before the
     # scheduled draft suffix (scheduler.py:656-660,813-823). Extra target
     # rows need an explicit recomputation domain; they are not additional
@@ -702,6 +968,7 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
     step, input_ids, ordering = vllm_0_30_source_model_inputs(step, embedding_token_ids=input_ids,
         prompt_lengths=None, num_speculative_tokens=num_drafts)
     requests = step.requests
+    discarded_rows = tuple(discarded_by_id[request.request_id] for request in requests)
     q_lens = tuple(request.scheduled_tokens for request in requests)
     kv_lens = tuple(request.computed_tokens + request.scheduled_tokens for request in requests)
     phases = tuple(ordering["model_attention_phases"])
@@ -712,12 +979,12 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
     positions = tuple(position for request in requests for position in range(request.computed_tokens,
         request.computed_tokens + request.scheduled_tokens))
     last_positions = tuple(positions[index] + num_drafts - 1 for index in retained)
-    if max((*kv_lens, *(position + 1 for position in last_positions))) > source_max_model_len:
+    if max((*kv_lens, *(position + 1 for position in last_positions if drafter_executes))) > source_max_model_len:
         raise NotImplementedError("V32 cap-exceeded padded positions are outside the complete source domain")
     if (tuple(len(ids) for ids in drafts) != (rows, *((batch,) * (num_drafts - 1)))
             or any(token >= model.vocab_size for ids in drafts for token in ids)):
         raise ValueError("V32 scenario must supply independent in-vocabulary IDs for every row of every draft pass")
-    if any(drafts[0][index] != input_ids[index + 1] for index in range(rows - 1) if index not in retained):
+    if drafter_executes and any(drafts[0][index] != input_ids[index + 1] for index in range(rows - 1) if index not in retained):
         raise ValueError("V32 first-pass draft IDs disagree with the source global shift at non-sampled rows")
     # Disjoint logical per-request page arenas; no native block IDs or
     # KVAllocation are invented. A final recurrent write may extend a page.
@@ -734,13 +1001,37 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
             or set(assignments) != set(range(pp))):
         raise ValueError("V32 padded pipeline requires complete ordered nonempty target layer stages")
     ranges = tuple((assignments.index(stage), assignments.index(stage) + assignments.count(stage)) for stage in range(pp))
+    from .traced_models import _DENSE_METADATA_SOURCE_CONTRACT
+    reusable = (not _reuse_prefix and source_program_cache is not None
+        and source_program_cache.glm_mtp_structural_reuse and _replica_context is None
+        and pool.role == 'decode' and config.tensor_parallel_size == 8 and pp == 1 and config.expert_parallel_size == 1
+        and model.model_id == 'zai-org/GLM-5.3' and model.weight_dtype == 'fp8' and num_drafts == 5
+        and all(r.phase == 'decode' and r.scheduled_tokens == 6 and r.mtp_verified_tokens == 5
+            and r.mtp_proposer_tokens == 5 and r.mtp_next_proposed_tokens == 5 and not r.mtp_padding_tokens
+            # Rejected drafts leave overlap with the native high watermark;
+            # an ordinary q6 round still executes the same source branch.
+            # Preemption and full-row replay retain the complete-source path.
+            and not r.resumed_from_preemption and r.recomputed_tokens <= r.mtp_verified_tokens
+            and not r.prefix_replay_tokens for r in requests)
+        and min(kv_lens) > model.index_topk + 5 and _DENSE_METADATA_SOURCE_CONTRACT.unchanged())
+    key = ('glm-mtp5-fixed-source-v1',model,id(pool),q_lens,source_profile,source_max_model_len,
+        max_batched_tokens,max_requests,workspace_initial_capacity_bytes,selection_source,
+        prefill_attention_source,indexer_max_logits_mb,source_inputs.parallel_drafting,
+        source_inputs.use_local_argmax_reduction,source_inputs.probabilistic,
+        source_inputs.block_size_tokens,source_inputs.discarded_rows) if reusable else None
+    program = source_program_cache.lookup(key) if reusable else None
+    if program is not None and not program.source_unchanged():
+        program = None
+        reusable = False
+    namespace = step.step_id if program is None else program.source.namespace
+    prefix_only = _reuse_prefix or program is not None
     tp = config.tensor_parallel_size
     stages = (tuple(_replica_context.traces[stage * tp:(stage + 1) * tp] for stage in range(pp)) if _replica_context is not None else
-        tuple(tuple(ForwardTrace(rank=rank, namespace=f"{step.step_id}:rank-{rank}")
+        tuple(tuple(ForwardTrace(rank=rank, namespace=f"{namespace}:rank-{rank}")
             for rank in pool.physical_ranks_for_pipeline_stage(stage)) for stage in range(pp)))
     groups = (tuple(_replica_context.target_contexts[stage * tp].tensor_group for stage in range(pp))
         if _replica_context is not None else tuple(None if len(traces) == 1 else ForwardCollectiveGroup(traces,
-            namespace=step.step_id if pp == 1 else f"{step.step_id}:stage-{stage}")
+            namespace=namespace if pp == 1 else f"{namespace}:stage-{stage}")
             for stage, traces in enumerate(stages)))
     collective = None if config.tensor_parallel_size == 1 else pool.collective_for("all_reduce")
     gather = None if config.tensor_parallel_size == 1 else pool.collective_for("all_gather")
@@ -758,7 +1049,16 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
         assumption_model_semantics_sha256=(model.expert_routing_assumption_semantics_sha256
             if expert_routing.source_kind == "explicit_assumption" else None))
         for index, count in enumerate((rows, *((batch,) * (num_drafts - 1)))))
-        if _replica_context is None else _replica_context.draft_resolutions)
+        if _replica_context is None else _replica_context.draft_resolutions) if drafter_executes else ()
+
+    if program is not None:
+        prefix=program.parameter_prefix(input_ids=input_ids,drafts=drafts,ordering=ordering,
+            kv_lens=kv_lens,positions=positions,retained=retained,arena_size=arena_size,
+            verified=verified,accepted=accepted)
+        if prefix is not None:
+            bound=_GLMMTP5SourceProgram.bind(program,prefix,resolutions,invocations,draft_resolutions,step)
+            if bound is not None:
+                return bound
 
     def target_network(trace, capacity, stage):
         return DeepseekV32Model(trace, model, pool.name, groups[stage], collective, token_ids=input_ids,
@@ -801,7 +1101,13 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
             shifted = ops.unary(target_indices, expression="add", scalar=1)
             previous_draft = ops.gather(selected_ids, shifted,
                 selected_indices=tuple(index + 1 for index in target_values))
+        if any(request.mtp_padding_tokens for request in requests):
+            # _calc_spec_decode_metadata has already copied raw -1 drafts;
+            # _preprocess clamps the shared target input buffer before lookup.
+            ops.unary(ids, inplace=True, expression="clamp_min", scalar=0)
         network = target_network(trace, capacity, stage)
+        if prefix_only:
+            network.layers = network.layers[:4]
         hidden = network(ids if network.first_stage else None, pos, intermediate_tensors=incoming)
         selected_hidden = ops.gather(hidden, indices, selected_indices=tuple(selected_rows))
         head = (SymbolicLinear(trace, "lm-head", pool.name, model.hidden_size, model.vocab_size,
@@ -814,12 +1120,17 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
             sampled = sample_padded_raw_logits(ops, logits, prefix=prefix, previous_draft=previous_draft,
                 target_indices=target_indices, bonus_indices=bonus_indices, verified=verified, accepted=accepted,
                 target_values=tuple(target_values), bonus_values=tuple(bonus_values))
+        if not drafter_executes:
+            # GPUModelRunner checks max scheduled sequence + K before
+            # propose_draft_token_ids; target/rejection still ran in full.
+            return
         backup = ops.h2d(trace.tensor("mtp.backup-next-token", (max_requests,), "int32", persistent=True).narrow(0, 0, batch))
         discard = trace.tensor("parent.discard-mask", (max_requests,), "bool", persistent=True).narrow(0, 0, batch)
         query_start = trace.tensor("parent.query-start", (max_requests + 1,), "int32", persistent=True).narrow(0, 0, batch + 1)
         next_ids, sample_indices, rejected = prepare_padded_drafter(ops, sampled, discard, backup, query_start,
-            vocab_size=model.vocab_size, valid_sampled_counts=tuple(count + 1 for count in accepted),
-            discarded_rows=(False,) * batch, prefix=prefix)
+            vocab_size=model.vocab_size, valid_sampled_counts=tuple(0 if discarded else count + 1
+                for count, discarded in zip(accepted, discarded_rows, strict=True)),
+            discarded_rows=discarded_rows, prefix=prefix)
         draft_ids = trace.tensor("mtp.input-ids", (max_batched_tokens,), "int32", persistent=True)
         draft_pos = trace.tensor("mtp.positions", (max_batched_tokens,), "int64", persistent=True)
         draft_hidden = trace.tensor("mtp.hidden-states", (max_batched_tokens, model.hidden_size), "bf16", persistent=True)
@@ -930,4 +1241,19 @@ def trace_glm_dsa_mtp_forward(model, step, pool, expert_routing, *, input_ids, s
             "model_source_profile": source_profile, "source_glm_rank_local_fp8_mtp_ep": True,
             "pipeline_layer_partition": tuple(end - first for first, end in ranges),
             "normal_capacity_accepted": False, "actual_provider_bound": False}
+    arguments = dict(input_ids=input_ids,source_profile=source_profile,source_max_model_len=source_max_model_len,
+        max_batched_tokens=max_batched_tokens,max_requests=max_requests,
+        workspace_initial_capacity_bytes=workspace_initial_capacity_bytes,selection_source=selection_source,
+        prefill_attention_source=prefill_attention_source,source_inputs=source_inputs,
+        indexer_max_logits_mb=indexer_max_logits_mb,legacy_skip_topk_by_data_rank=legacy_skip_topk_by_data_rank)
+    if program is not None:
+        bound = _GLMMTP5SourceProgram.bind(program,source,resolutions,invocations,draft_resolutions,step)
+        if bound is not None:
+            return bound
+        return trace_glm_dsa_mtp_forward(model,step,pool,expert_routing,**arguments)
+    if reusable:
+        prefix = trace_glm_dsa_mtp_forward(model,step,pool,expert_routing,_reuse_prefix=True,**arguments)
+        program = _GLMMTP5SourceProgram.create(source,prefix,model,pool)
+        source_program_cache.store(key,program)
+        return program.snapshot()
     return source

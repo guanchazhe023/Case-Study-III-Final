@@ -32,7 +32,7 @@ for anchor,label in [
     ("                scheduler = Scheduler(native, scheduler_cache, StructuredOutputManager(native),\n                                      block_size=scheduler_block_size)", "scheduler_session"),
     ("                control = StorageControlPlane.from_native_030(", "storage"),
     ("\n        connection.send((\"ready\", effective, control.runtime_info))\n        _serve_scheduler_commands(connection, control, baseline)", "ready"),
-    ("            cell_compute = {\"fast\": CellCompute, \"detail\": DetailCompute}[mode](config, control_plane, paths)", "bind"),
+    ("            cell_compute = DetailCompute(config, control_plane, paths)", "bind"),
     ("                request_runner = RequestWorker(control_plane, cell_compute, command[5], audit_device)", "request_runner"),
     ("            result = request_runner.advance(*command[1:5])", "advance"),
 ]:
@@ -49,13 +49,21 @@ before("                request_runner = RequestWorker(control_plane, cell_compu
 _digest = _hash.sha256()
 _batch_widths = {}
 _predict = cell_compute.predict
+_predict_plan = cell_compute.execution.predict_plan
+_pending = []
+def _checked_plan(plan, **kwargs):
+    result = _predict_plan(plan, **kwargs)
+    step_id, rows = _pending.pop()
+    durations = [(c.call_id, getattr(result[c.call_id], "t_total_s", None)) for c in plan.calls]
+    _digest.update(json.dumps((step_id, rows, durations), allow_nan=False).encode() + b"\\n")
+    return result
+cell_compute.execution.predict_plan = _checked_plan
 def _checked_predict(step):
     estimate = _predict(step)
     rows = [(r.request_id, r.phase, r.scheduled_tokens, r.computed_tokens)
             for r in step.schedule.requests]
     _batch_widths[len(rows)] = _batch_widths.get(len(rows), 0) + 1
-    _digest.update(json.dumps((step.schedule.step_id, rows, estimate.stage_compute_s,
-                               estimate.communication_s), allow_nan=False).encode() + b"\\n")
+    _pending.append((step.schedule.step_id, rows))
     return estimate
 cell_compute.predict = _checked_predict""")
 anchor = '        elif name == "close":\n'
@@ -77,24 +85,11 @@ src=src.replace(anchor,anchor+'''            _stamp("close")
 ''')
 import os
 if os.getenv("FIG9_TIME_SELECTION")=="1":
-    before("                def _checked_predict(step):", """_examples = {}
-_estimate = cell_compute.predictor.estimate
-def _observed(rows, **kwargs):
-    result = _estimate(rows, **kwargs)
-    if not kwargs.get("runtime_detail"):
-        batch = result[0] if kwargs.get("with_detail") else result
-        _observed.last = batch
-    return result
-cell_compute.predictor.estimate = _observed""")
+    before("                def _checked_predict(step):", "_examples = {}")
     before("                    return estimate\n                cell_compute.predict = _checked_predict", """key = ",".join(r[1] for r in rows)
 if key not in _examples:
-    batch = _observed.last
-    hw = cell_compute.predictor.hardware
-    _examples[key] = dict(step=step.schedule.step_id,rows=rows,replica_tokens=batch.replica_tokens,
-        logits=batch.replica_logits,components=batch.stage_components,compute_s=estimate.stage_compute_s,
-        communication_s=estimate.communication_s,live=estimate.runtime is not None,
-        hardware=__import__("dataclasses").asdict(hw),layers=len(cell_compute.predictor.layers),
-        unique_kinds=cell_compute.predictor.unique_kinds)""")
+    _examples[key] = dict(step=step.schedule.step_id, rows=rows, kernels=estimate.logical_call_count,
+                          method=cell_compute.execution.prediction_method)""")
     before("                batch_widths=_batch_widths if request_runner else None,", "examples=_examples if request_runner else None,")
 compile(src,str(path),"exec")
 path.write_text(src)

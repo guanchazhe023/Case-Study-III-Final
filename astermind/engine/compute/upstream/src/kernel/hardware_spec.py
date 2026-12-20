@@ -3,6 +3,9 @@
 Every hardware component is a Resource with a throughput capacity.
 Resources that share hardware are grouped (demands add within a group).
 Formula: t = max over groups (sum of demand/capacity within group) + C_launch.
+
+Pinned reference digests own historical capture locations and process identities;
+source validation checks their structure without repeating machine-specific values.
 """
 
 import hashlib
@@ -295,57 +298,57 @@ _METAX_GEMM_BF16_MMA_ACCUMULATOR_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "gemm_bf16_mma_accumulator_sweep_maca_3_7_2.json")
 _METAX_GEMM_BF16_MMA_ACCUMULATOR_REFERENCE_SHA256 = (
-    "be8f8532b2f0aec13326f827741dc4e508a2dc937dd0bd5168a7c6b065c031ac")
+    "bd6a4f51e2bf6bfa07a29fb8d6b4295b3cdc706158be7bee541dd1df6b142cb6")
 _METAX_FUSED_MOE_BM32_BF16_MMA_OCCUPANCY_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm32_bf16_mma_occupancy_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM32_BF16_MMA_OCCUPANCY_REFERENCE_SHA256 = (
-    "5bcb1c52cebdd5de2953784f1bca056173b0f121f896c7e0b0e1e9719ca4c108")
+    "0a36e74aba1900d6c640752ea22c40d518fef639a44d7a96cdba0832025cd144")
 _METAX_FUSED_MOE_BM32_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm32_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM32_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "a4ce9e4da096c8cf9133303155e8554cd18a454a7de6a9f2c2de5e40cced249b")
+    "1a7686c1cd901edc8d88118630791e4751ce9a194186bd6671d2c794a81433d7")
 _METAX_FUSED_MOE_BM16_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm16_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM16_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "45aa090a956919d9733ffc92836b10a0108bee14aed845130df84ac295b36a3a")
+    "b49864a7030c30da027b3f147cbb20f9fd917e780345f624363cc596976e99c5")
 _METAX_FUSED_MOE_BM128_BN128_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm128_bn128_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM128_BN128_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "947d13b810662f058b7bd6a2b669c5807aa3039ff68d3a25e7905ab6f1708e47")
+    "6ca337cacd987e29c9c6736fb17cc885b5b1653c92ee3dd30921e478a914a0e1")
 _METAX_FUSED_MOE_BM64_BN128_WARPS8_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm64_bn128_warps8_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM64_BN128_WARPS8_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "2a0e3e38c1622e4edceafb2afd88401db16343fbfcb466aa45296a07570163c2")
+    "b169b3d561cfdbd966cc4943210ce9f87a0d79ab165db0f09b33eae2214c9fd5")
 _METAX_FUSED_MOE_BM64_BN128_WARPS4_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm64_bn128_warps4_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM64_BN128_WARPS4_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "db90c7da0cfb517703c2e105f70693d14311991c47721f40445d6e99443437a6")
+    "27fc374e9b6589cd4105bc3278283153cb0d075aaf39694b5586bd7eede49cc8")
 _METAX_FUSED_MOE_BM32_BN128_OPERAND_PIPELINE_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fused_moe_bm32_bn128_grouped_operand_pipeline_maca_3_7_2.json")
 _METAX_FUSED_MOE_BM32_BN128_OPERAND_PIPELINE_REFERENCE_SHA256 = (
-    "2081e3b0dcbd1e1c496dd912d742e2c91739177f7c72c74e67a18a2944611af8")
+    "189ed490fb8b5970e0e7658299034e79cee2692156900f4e18c255c678c4a6a8")
 _METAX_FA_TILE16_OPERAND_COMPLETION_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fa_tile16_operand_completion_maca_3_7_2.json")
 _METAX_FA_TILE16_OPERAND_COMPLETION_REFERENCE_SHA256 = (
-    "2ca960fbdd3b9177527cdcf9b6b0bb235d67e0d757b4327efb8bf29d01268718")
+    "de00b47a94504a7b92f3a5b68670e27fe40e5a66e2709c3106b3d2df3bac86d2")
 _METAX_FA_TILE16_OPERAND_COMPLETION_D64_G16_P64_REFERENCE = Path(
     "microbench/metax_c500/references/"
     "fa_tile16_operand_completion_d64_g16_p64_maca_3_7_2.json")
 _METAX_FA_TILE16_OPERAND_COMPLETION_D64_G16_P64_REFERENCE_SHA256 = (
-    "894861f14fb5cca95978f7649828dacf4b0311a5b749b7f65930dfde150167f4")
+    "841375bd89a38ada48bbcbcc73baaa120f8baa0b11519670ac031ee03cb091a7")
 _AIV_GATHER_V3_TILING_MATERIALIZATION_REFERENCE = Path(
     "microbench/ascend_910b/references/"
     "gather_v3_tiling_materialization_cann_8_5_1.json")
 _AIV_GATHER_V3_TILING_MATERIALIZATION_REFERENCE_SHA256 = (
-    "753313309cc6f9d800b215558ff8eee7ef0e06bb5d34ba53dac399c650a5ce31")
+    "c588302c19b40923e1c9b4cbe6ee0cf5046442158be5d084d9a66f409a611cb7")
 _TOP_LEVEL_FIELDS = {
     "hardware_id", "clock_domains", "components", "resource_groups",
     "memory_subsystem", "scheduling", "interconnect", "features",
@@ -358,6 +361,7 @@ _SCHEDULING_REQUIRED_FIELDS = {
     "model_clock_domain", "dram_clock_domain",
 }
 _SCHEDULING_OPTIONAL_FIELDS = {
+    "prepared_moe_operand_resources",
     "register_allocation_unit_per_warp",
     "empty_kernel_duration_ns", "empty_kernel_duration_lut",
     "launch_latency_model", "cta_dispatch_cost",
@@ -394,6 +398,7 @@ _SCHEDULING_OPTIONAL_FIELDS = {
     "finite_mixed_operand_stream_startup",
     "l2_operand_residency_curve",
     "dram_finite_read_stream_ramp",
+    "dram_finite_tma_read_stream_ramp",
     "small_kernel_span_floor",
     "cuda_graph_small_node_span",
     "cooperative_grid_sync_service",
@@ -402,8 +407,23 @@ _SCHEDULING_OPTIONAL_FIELDS = {
     "cuda_graph_side_stream_fork_node_boundary",
     # wp10 (H200 FA3 MLA): measured FlashAttention-3 mechanism services.
     "fa3_mla_mechanisms",
+    "bf16_wgmma_tensor_service_clock",
+    "fa3_gqa_wgmma_batches",
+    "ss_ex2_busy_sharing",
+    "warp_integer_dependencies",
+    "packed_bf16_conversion",
+    "moe_align_shared_atomic_e128",
+    "moe_align_fill_bytes_per_s",
+    "moe_activation_mixed_stream",
+    "cp_async_mbarrier_notification",
+    "fa3_parameter_reads",
+    "fa3_gqa_compiled_dependencies",
+    "async_copy_cold_ready",
     "early_exit_cta_retire",
     "gemm_bf16_mma_saturation",
+    "gemm_tensor_activity_clock",
+    "gemm_tensor_instruction_service",
+    "ordinary_u16_store_completion",
     "metax_fused_moe_bm32_bf16_mma_occupancy",
     "h200_fused_moe_w2_active_sm_clock",
     "fa_tile16_operand_completion",
@@ -555,6 +575,103 @@ def _read_owned_reference(value, owner, hardware_id, repository_root) -> bytes:
     if hashlib.sha256(payload).hexdigest() != value["reference_sha256"]:
         raise ValueError(f"{owner} reference SHA256 mismatch")
     return payload
+
+
+def _normalize_async_copy_cold_ready(value, repository_root, hardware_id):
+    """Independent fixed-latency / finite-bandwidth copy-only services."""
+    owner = "scheduling.async_copy_cold_ready"
+    _require_exact_fields(owner, value, {
+        "model", "reference_path", "reference_sha256",
+        "production_or_evaluation_duration_consumed"})
+    if value["model"] != "isolated_cold_async_copy_ready_v1":
+        raise ValueError(f"{owner} model is unsupported")
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    if (ref["hardware_id"] != hardware_id or ref["mechanism"] != "cold_async_copy_ready"
+            or ref["production_or_evaluation_duration_consumed"] is not False
+            or type(ref["producer_threads"]) is not int or ref["producer_threads"] != 128
+            or type(ref["resident_ctas_per_sm"]) is not int or ref["resident_ctas_per_sm"] != 1):
+        raise ValueError(f"{owner} reference domain differs")
+    for name in ("minimum_payload_bytes", "maximum_payload_bytes"):
+        if type(ref[name]) is not int or ref[name] <= 0:
+            raise ValueError(f"{owner} payload domain is invalid")
+    if ref["minimum_payload_bytes"] > ref["maximum_payload_bytes"]:
+        raise ValueError(f"{owner} payload interval is reversed")
+    _require_exact_fields(owner + ".profiles", ref["profiles"], {"cp_async", "tma"})
+    profiles = {}
+    for path, rows in ref["profiles"].items():
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f"{owner} requires nonempty path services")
+        previous = 0
+        previous_bandwidth = 0.0
+        normalized = []
+        for row in rows:
+            _require_exact_fields(owner + ".profile", row, {
+                "producers", "latency_ns", "aggregate_bandwidth_bytes_s"})
+            producers = row["producers"]
+            if type(producers) is not int or producers <= previous:
+                raise ValueError(f"{owner} producer counts must increase")
+            previous = producers
+            for name in ("latency_ns", "aggregate_bandwidth_bytes_s"):
+                number = row[name]
+                if (isinstance(number, bool) or not isinstance(number, (int, float))
+                        or not math.isfinite(number) or number <= 0):
+                    raise ValueError(f"{owner} service must be finite and positive")
+            if row["aggregate_bandwidth_bytes_s"] < previous_bandwidth:
+                raise ValueError(f"{owner} aggregate capacity must not decrease")
+            previous_bandwidth = row["aggregate_bandwidth_bytes_s"]
+            normalized.append(dict(row))
+        profiles[path] = tuple(normalized)
+    return {"minimum_payload_bytes": ref["minimum_payload_bytes"],
+            "maximum_payload_bytes": ref["maximum_payload_bytes"],
+            "profiles": profiles}
+def _normalize_prepared_moe_operand_resources(value, repository_root, hardware_id):
+    owner = "scheduling.prepared_moe_operand_resources"
+    _require_exact_fields(owner, value, {"model", "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    if value["model"] != "prepared_bf16_ep_operand_resources_v1" or hardware_id != "nvidia_h200":
+        raise ValueError("prepared operand resource model requires H200")
+    reference = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    if (set(reference) != {"hardware_id", "production_or_evaluation_duration_consumed", "domain", "resources", "evidence", "transfer_limitations"}
+            or reference["hardware_id"] != "nvidia_h200"
+            or reference["production_or_evaluation_duration_consumed"] is not False
+            or set(reference["resources"]) != {"w1", "w2"}):
+        raise ValueError("prepared operand resource reference has an invalid domain")
+    expected_domain = {"minimum_tokens", "maximum_tokens", "experts", "local_experts", "topk", "hidden", "intermediate",
+        "tile_m", "tile_n", "tile_k", "group_size_m", "threads_per_cta", "dtype", "expert_parallel_size"}
+    domain = reference["domain"]
+    if set(domain) != expected_domain or domain["dtype"] != "bf16":
+        raise ValueError("prepared operand resource domain fields differ")
+    if any(type(value) is not int or value <= 0 for name, value in domain.items() if name != "dtype"):
+        raise ValueError("prepared operand resource extents must be positive integers")
+    if domain["minimum_tokens"] > domain["maximum_tokens"]:
+        raise ValueError("prepared operand resource token interval is reversed")
+    evidence = reference["evidence"]
+    if set(evidence) != {"summary_path", "summary_sha256", "captured_tokens", "source_ring_reference"}:
+        raise ValueError("prepared operand resource evidence fields differ")
+    summary_path = Path(evidence["summary_path"])
+    if (summary_path.is_absolute() or ".." in summary_path.parts
+            or summary_path.parts[:3] != ("profiler_output", "kernel_dataset", hardware_id)
+            or not isinstance(evidence["summary_sha256"], str) or len(evidence["summary_sha256"]) != 64
+            or any(char not in "0123456789abcdef" for char in evidence["summary_sha256"])):
+        raise ValueError("prepared operand resource evidence is outside its owner or lacks a SHA256")
+    samples = evidence["captured_tokens"]
+    if (not isinstance(samples, list) or not samples
+            or any(type(value) is not int or not domain["minimum_tokens"] <= value <= domain["maximum_tokens"] for value in samples)
+            or len(set(samples)) != len(samples)):
+        raise ValueError("prepared operand resource samples differ from its domain")
+    ring_path = Path(evidence["source_ring_reference"])
+    if ring_path.name != evidence["source_ring_reference"] or ring_path.suffix != ".json":
+        raise ValueError("prepared operand ring evidence must name its reference owner")
+    if (not isinstance(reference["transfer_limitations"], list) or not reference["transfer_limitations"]
+            or any(not isinstance(value, str) or not value.strip() for value in reference["transfer_limitations"])):
+        raise ValueError("prepared operand resource transfer limitations are required")
+    for resource in reference["resources"].values():
+        if (set(resource) != {"registers_per_thread", "static_shared_bytes", "dynamic_shared_bytes", "operand_ring_slots"}
+                or any(type(value) is not int or value < 0 for value in resource.values())
+                or resource["registers_per_thread"] <= 0 or resource["operand_ring_slots"] <= 0
+                or resource["dynamic_shared_bytes"] != resource["operand_ring_slots"]
+                    * (domain["tile_m"] + domain["tile_n"]) * domain["tile_k"] * 2):
+            raise ValueError("prepared operand resource footprint is inconsistent")
+    return reference
 
 
 def _require_owned_reference_path(reference_path, owner, hardware_id) -> None:
@@ -2175,7 +2292,7 @@ def _normalize_small_kernel_span_floor(
     # The floor is a bound on the duration the evaluation scores against, so
     # each hardware must declare its own kernel-duration timer domain and no
     # other: nsys for A800, and for C500 the mcTracer uninstrumented duration
-    # that docs/metax_c500/profiling.md makes the only admissible source.
+    # as the required source for C500 kernel-duration observations.
     if hardware_id not in _SMALL_KERNEL_SPAN_FLOOR_TIMER_DOMAIN:
         raise ValueError(
             f"{owner} has no declared timer domain for {hardware_id}")
@@ -2293,6 +2410,245 @@ def _normalize_early_exit_cta_retire(value, repository_root, hardware_id):
         "dynamic_shared_bytes": value["dynamic_shared_bytes"],
         "launch_wide_ns_per_early_exit_cta": float(rate),
     }
+
+
+def _derive_tma_quiescent_read_ramp(measurements, capacity, *,
+        request_b_sizes=(4096, 8192, 16384)):
+    """Optimistic monotone byte-service envelope of independent TMA controls."""
+    if request_b_sizes not in ((4096, 8192, 16384), (4096, 8192, 16384, 32768)):
+        raise ValueError("unsupported independent TMA request protocol")
+    expected = {(grid, b, depth, rounds)
+        for grid in (32, 64, 96, 132) for b in request_b_sizes
+        for depth in (4, 6, 8, 12, 16) if depth * (1024 + b) <= 212992
+        for rounds in (16, 32, 64, 128, 512)}
+    seen = set()
+    points = []
+    if isinstance(capacity, bool) or not math.isfinite(capacity) or capacity <= 0:
+        raise ValueError("TMA ramp capacity must be positive")
+    for row in measurements:
+        _require_exact_fields("TMA ramp measurement", row, {
+            "grid_ctas", "a_bytes", "b_bytes", "depth", "rounds", "span_ns"})
+        grid, a, b, depth, rounds = (row[key] for key in (
+            "grid_ctas", "a_bytes", "b_bytes", "depth", "rounds"))
+        if any(isinstance(v, bool) or not isinstance(v, int)
+               for v in (grid, a, b, depth, rounds)):
+            raise ValueError("TMA ramp geometry must contain integers")
+        key = (grid, b, depth, rounds)
+        if a != 1024 or key not in expected or key in seen:
+            raise ValueError("TMA ramp controls are invalid or duplicated")
+        seen.add(key)
+        span = row["span_ns"]
+        if (isinstance(span, bool) or not isinstance(span, (int, float))
+                or not math.isfinite(span) or span <= 0):
+            raise ValueError("TMA ramp span must be positive")
+        length = (a + b) * rounds
+        points.append((grid, length, min(1.0, grid * length * 1e9 / span / capacity)))
+    if seen != expected:
+        raise ValueError("TMA ramp requires every independent control")
+    grids = tuple(sorted({grid for grid, _, _ in points}))
+    lengths = tuple(sorted({length for _, length, _ in points}))
+    ramp = {}
+    for grid in grids:
+        for length in lengths:
+            ramp[grid, length] = max(fraction for g, n, fraction in points
+                if g <= grid and n <= length)
+    return grids, lengths, ramp
+
+
+def _validate_tma_capture_binding(binding, owner, hardware_id):
+    """Check archived provenance; raw captures are not runtime inputs."""
+    _require_exact_fields(owner, binding, {"path", "sha256"})
+    if not isinstance(binding["path"], str) or not binding["path"]:
+        raise ValueError(f"{owner} capture path must be a non-empty string")
+    path = Path(binding["path"])
+    if (path.is_absolute() or ".." in path.parts
+            or path.parts[:3] != ("profiler_output", "microbench", hardware_id)):
+        raise ValueError(f"{owner} capture outside owner")
+    if (not isinstance(binding["sha256"], str)
+            or re.fullmatch("[0-9a-f]{64}", binding["sha256"]) is None):
+        raise ValueError(f"{owner} capture SHA256 is invalid")
+
+
+def _normalize_dram_finite_tma_read_stream_ramp(value, repository_root, hardware):
+    owner = "scheduling.dram_finite_tma_read_stream_ramp"
+    hardware_id = hardware.hardware_id
+    _require_fields_with_optional(owner, value, {"model", "reference_path", "reference_sha256",
+        "production_or_evaluation_duration_consumed"}, {"additional_profiles"})
+    if value["model"] != "dram_finite_read_stream_ramp_v3_tma_quiescent":
+        raise ValueError(f"{owner}.model is unsupported")
+    reference = json.loads(_read_owned_reference(
+        value, owner, _mechanism_reference_hardware_id(hardware_id), repository_root))
+    _require_exact_fields(owner + ".reference", reference, {
+        "schema", "hardware_id", "mechanism",
+        "production_or_evaluation_duration_consumed", "selection_rule",
+        "capture", "scope", "source_state_basis", "measurements",
+        "derived_model", "allowed_use", "limits",
+    })
+    if (reference["schema"] != "dram_finite_read_stream_ramp_reference_v3_tma_quiescent"
+            or reference["hardware_id"] != _mechanism_reference_hardware_id(hardware_id)
+            or reference["mechanism"] != "dram_finite_read_stream_ramp"
+            or reference["production_or_evaluation_duration_consumed"] is not False
+            or reference["selection_rule"] != "quiescent_advancing_cumulative_grid_length_capacity_upper_envelope"):
+        raise ValueError(f"{owner} independent reference contract drifted")
+    scope = reference["scope"]
+    maximum_request_bytes = scope["request_total_bytes_max"]
+    if maximum_request_bytes not in (17408, 33792):
+        raise ValueError(f"{owner} unmeasured request domain")
+    if scope != {"transport": "tma", "threads_per_cta": 384, "tile_k": 64,
+            "operand_element_bytes": 2, "memory_start_state": "quiescent_after_3ms_ALU",
+            "request_total_bytes_min": 5120, "request_total_bytes_max": maximum_request_bytes}:
+        raise ValueError(f"{owner} scope drifted")
+    _validate_tma_capture_binding(
+        reference["capture"], owner, _mechanism_reference_hardware_id(hardware_id))
+    # Publication audits the raw paired controls. Runtime re-derives the
+    # envelope from the complete measurements in the hash-bound reference.
+    captured = reference["measurements"]
+    derived = reference["derived_model"]
+    capacity = derived["dram_read_capacity_bytes_per_s"]
+    physical_capacity = hardware.dram_capacity_for_access(
+        "read", active_units=hardware.num_compute_units,
+        sm_freq_hz=hardware.nominal_sm_freq_hz,
+        dram_freq_hz=hardware.nominal_dram_freq_hz)
+    if not math.isclose(capacity, physical_capacity, rel_tol=1e-12):
+        raise ValueError(f"{owner} capacity differs from independent hardware ceiling")
+    request_b_sizes = ((4096, 8192, 16384) if maximum_request_bytes == 17408
+        else (4096, 8192, 16384, 32768))
+    grids, lengths, ramp = _derive_tma_quiescent_read_ramp(captured, capacity,
+        request_b_sizes=request_b_sizes)
+    expected_ramp = [{"grid_ctas": grid, "bytes_per_cta": length,
+        "achieved_fraction_of_dram_read_capacity": ramp[grid, length]}
+        for grid in grids for length in lengths]
+    if (derived["grids"] != list(grids) or derived["lengths_bytes_per_cta"] != list(lengths)
+            or derived["ramp"] != expected_ramp):
+        raise ValueError(f"{owner} derived capacity envelope drifted")
+    return {**scope, "model": value["model"], "grids": grids,
+        "lengths_bytes_per_cta": lengths, "ramp": ramp,
+        "dram_read_capacity_bytes_per_s": capacity,
+        "reference_path": value["reference_path"], "reference_sha256": value["reference_sha256"]}
+
+
+def _derive_tma_balanced_read_ramp(measurements, capacity):
+    """Frozen independent optimistic bound; all non-calibration cells validate it."""
+    packets = (16384, 24576, 32768, 40960, 45056)
+    expected = {(t, a, d, g, resident, r)
+        for t in (256, 384) for a in packets for d in (1, 2, 3, 4, 6)
+        for g in (32, 64, 96, 132) for resident in (0, 1)
+        for r in (1, 2, 4, 8, 16, 32, 64, 128, 256)
+        if 2 * a * d <= 212992 and r >= d}
+    if isinstance(capacity, bool) or not math.isfinite(capacity) or capacity <= 0:
+        raise ValueError("balanced TMA requires positive DRAM capacity")
+    cells, points, calibration = {}, [], set()
+    for row in measurements:
+        _require_exact_fields("balanced TMA measurement", row, {
+            "threads", "a_bytes", "b_bytes", "depth", "grid", "resident", "rounds",
+            "spans_ns", "span_ns_p50", "prelude_clock_mhz_p50"})
+        key = tuple(row[k] for k in ("threads", "a_bytes", "depth", "grid", "resident", "rounds"))
+        if (any(type(v) is not int for v in key) or key not in expected or key in cells
+                or type(row["b_bytes"]) is not int or row["b_bytes"] != row["a_bytes"]):
+            raise ValueError("balanced TMA geometry invalid or duplicated")
+        spans = row["spans_ns"]
+        if (not isinstance(spans, list) or len(spans) != 7
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in spans)
+                or row["span_ns_p50"] != statistics.median(spans)):
+            raise ValueError("balanced TMA requires all seven retained trials and exact median")
+        clock = row["prelude_clock_mhz_p50"]
+        if (type(clock) not in (int, float) or not math.isfinite(clock)
+                or abs(clock * 1e6 / 1.98e9 - 1) > .05):
+            raise ValueError("balanced TMA prelude clock outside frozen domain")
+        cells[key] = spans
+        t, a, d, g, resident, r = key
+        if t == 256 and g in (32, 132) and a in (16384, 32768, 45056) and r in (1, 8, 64, 256) and resident == 0:
+            calibration.add(key)
+            length = 2 * a * r
+            points.extend((g, length, min(1., g * length * 1e9 / span / capacity)) for span in spans)
+    if set(cells) != expected:
+        raise ValueError("balanced TMA requires every independent control")
+    grids = tuple(sorted({g for g, _, _ in points}))
+    lengths = tuple(sorted({n for _, n, _ in points}))
+    ramp = {(g, n): max(f for grid, length, f in points if grid <= g and length <= n)
+            for g in grids for n in lengths}
+    for key, spans in cells.items():
+        t, a, d, g, resident, r = key
+        if resident != 0 or key in calibration:
+            continue
+        length = 2 * a * r
+        g_key = next(v for v in grids if v >= g)
+        n_key = next(v for v in lengths if v >= length)
+        completion_ns = g * length * 1e9 / (capacity * ramp[g_key, n_key])
+        if any(completion_ns > observed * 1.05 + 64 for observed in spans):
+            raise ValueError("balanced TMA heldout completion lower bound failed")
+    return grids, lengths, ramp
+
+
+def _normalize_tma_balanced_read_profile(value, repository_root, hardware):
+    owner = "scheduling.dram_finite_tma_read_stream_ramp.additional_profiles"
+    _require_exact_fields(owner, value, {"model", "reference_path", "reference_sha256",
+        "production_or_evaluation_duration_consumed"})
+    if value["model"] != "dram_finite_read_stream_ramp_v3_tma_quiescent":
+        raise ValueError(f"{owner} model unsupported")
+    ref = json.loads(_read_owned_reference(value, owner, hardware.hardware_id, repository_root))
+    _require_exact_fields(owner + ".reference", ref, {"schema", "hardware_id", "mechanism",
+        "production_or_evaluation_duration_consumed", "selection_rule", "scope", "evidence", "derived_model", "limits"})
+    if (hardware.hardware_id != "nvidia_h200" or ref["hardware_id"] != hardware.hardware_id
+            or ref["schema"] != "dram_finite_read_stream_ramp_reference_v3_tma_quiescent"
+            or ref["mechanism"] != "dram_finite_read_stream_ramp"
+            or ref["production_or_evaluation_duration_consumed"] is not False
+            or ref["selection_rule"] != "balanced_quiescent_all_trial_calibration_capacity_upper_envelope"):
+        raise ValueError(f"{owner} independent reference contract drifted")
+    scope = {"transport": "tma", "threads_per_cta": [256, 384],
+        "balanced_operand_bytes": [16384, 24576, 32768, 40960, 45056],
+        "native_slots_per_operand": 2, "maximum_shared_bytes": 212992,
+        "memory_start_state": "quiescent_after_3ms_ALU", "minimum_producers": 32,
+        "maximum_producers": 132}
+    if ref["scope"] != scope:
+        raise ValueError(f"{owner} scope drifted")
+    _require_exact_fields(owner + ".evidence", ref["evidence"], {"capture", "source", "runner", "plan"})
+    for name, binding in ref["evidence"].items():
+        _validate_tma_capture_binding(
+            binding, owner + ".evidence." + name, hardware.hardware_id)
+    capacity = hardware.dram_capacity_for_access("read", active_units=hardware.num_compute_units,
+        sm_freq_hz=hardware.nominal_sm_freq_hz, dram_freq_hz=hardware.nominal_dram_freq_hz)
+    # The published, hash-bound reference already contains the audited
+    # envelope. Replay of raw trials belongs to publication, not prediction.
+    derived = ref["derived_model"]
+    _require_exact_fields(owner + ".derived_model", derived, {
+        "dram_read_capacity_bytes_per_s", "grids", "lengths_bytes_per_cta", "ramp"})
+    declared_capacity = derived["dram_read_capacity_bytes_per_s"]
+    if (type(declared_capacity) not in (int, float)
+            or not math.isfinite(declared_capacity)
+            or declared_capacity <= 0 or declared_capacity != capacity):
+        raise ValueError(f"{owner} capacity differs from independent hardware ceiling")
+    grids = (32, 132)
+    lengths = tuple(sorted({2 * a * rounds for a in (16384, 32768, 45056)
+                            for rounds in (1, 8, 64, 256)}))
+    for field, expected in (("grids", grids), ("lengths_bytes_per_cta", lengths)):
+        values = derived[field]
+        if (not isinstance(values, list) or tuple(values) != expected
+                or any(type(value) is not int for value in values)):
+            raise ValueError(f"{owner} published {field} domain drifted")
+    rows = derived["ramp"]
+    keys = [(g, n) for g in grids for n in lengths]
+    if not isinstance(rows, list) or len(rows) != len(keys):
+        raise ValueError(f"{owner} published envelope is incomplete")
+    ramp = {}
+    for row, key in zip(rows, keys):
+        _require_exact_fields(owner + ".ramp", row, {
+            "grid_ctas", "bytes_per_cta", "achieved_fraction_of_dram_read_capacity"})
+        if (type(row["grid_ctas"]) is not int or type(row["bytes_per_cta"]) is not int
+                or (row["grid_ctas"], row["bytes_per_cta"]) != key):
+            raise ValueError(f"{owner} published envelope geometry drifted")
+        fraction = row["achieved_fraction_of_dram_read_capacity"]
+        if (type(fraction) not in (int, float) or not math.isfinite(fraction)
+                or not 0 < fraction <= 1):
+            raise ValueError(f"{owner} published capacity fraction is invalid")
+        ramp[key] = fraction
+    for i, grid in enumerate(grids):
+        for j, length in enumerate(lengths):
+            if ((i > 0 and ramp[grid, length] < ramp[grids[i - 1], length])
+                    or (j > 0 and ramp[grid, length] < ramp[grid, lengths[j - 1]])):
+                raise ValueError(f"{owner} published envelope must be monotone")
+    return {**scope, "grids": grids, "lengths_bytes_per_cta": lengths, "ramp": ramp,
+        "dram_read_capacity_bytes_per_s": capacity, "reference_path": value["reference_path"]}
 
 
 def _normalize_dram_finite_read_stream_ramp(
@@ -2813,6 +3169,24 @@ def _normalize_finite_mixed_operand_stream_startup(
     owner = "scheduling.finite_mixed_operand_stream_startup"
     if not isinstance(value, dict):
         raise TypeError(f"{owner} must be a mapping")
+    if value["model"] == "finite_operand_stream_startup_profiles_v2":
+        _require_exact_fields(owner, value, {"model", "profiles"})
+        if not isinstance(value["profiles"], list) or not value["profiles"]:
+            raise ValueError(f"{owner}.profiles must be a non-empty list")
+        profiles = []
+        identities = set()
+        for profile in value["profiles"]:
+            if not isinstance(profile, dict) or profile["model"] != "finite_mixed_operand_stream_startup_v1":
+                raise ValueError(f"{owner} profiles must be v1 mechanism records")
+            normalized, = _normalize_finite_mixed_operand_stream_startup(
+                profile, repository_root, hardware_id)
+            identity = tuple(normalized[name] for name in (
+                "transport", "dtype_element_bytes", "threads_per_cta", "tile_k"))
+            if identity in identities:
+                raise ValueError(f"{owner} has ambiguous transport profiles")
+            identities.add(identity)
+            profiles.append(normalized)
+        return tuple(profiles)
     fields = {
         "model", "timer_domain", "dtype_element_bytes", "threads_per_cta",
         "tile_k", "minimum_pipeline_depth", "maximum_pipeline_depth",
@@ -2820,9 +3194,19 @@ def _normalize_finite_mixed_operand_stream_startup(
         "mixed_tier_startup_ns", "reference_path", "reference_sha256",
         "production_or_evaluation_duration_consumed",
     }
-    _require_exact_fields(owner, value, fields)
+    _require_fields_with_optional(
+        owner, value, fields, {"transport", "minimum_grid_ctas"})
     if value["model"] != "finite_mixed_operand_stream_startup_v1":
         raise ValueError(f"{owner}.model is unsupported")
+    _require_no_duration_consumption(value, owner)
+    # v1 predates typed transports and describes the LDGSTS ring. Normalize
+    # that schema default here, before any predictor dispatch.
+    transport = value["transport"] if "transport" in value else "ldgsts"
+    if transport not in ("ldgsts", "tma"):
+        raise ValueError(f"{owner}.transport is unsupported")
+    minimum_grid = value["minimum_grid_ctas"] if "minimum_grid_ctas" in value else 1
+    if isinstance(minimum_grid, bool) or not isinstance(minimum_grid, int) or minimum_grid <= 0:
+        raise ValueError(f"{owner}.minimum_grid_ctas must be a positive integer")
     if (not isinstance(value["timer_domain"], str)
             or not value["timer_domain"].strip()):
         raise TypeError(f"{owner}.timer_domain must be a non-empty string")
@@ -2844,6 +3228,8 @@ def _normalize_finite_mixed_operand_stream_startup(
         raise ValueError(f"{owner} pipeline-depth domain is inverted")
     if integers["minimum_rounds"] > integers["maximum_rounds"]:
         raise ValueError(f"{owner} round domain is inverted")
+    if minimum_grid > integers["one_wave_grid_ctas"]:
+        raise ValueError(f"{owner} grid domain is inverted")
     item = value["mixed_tier_startup_ns"]
     if isinstance(item, bool) or not isinstance(item, (int, float)):
         raise TypeError(f"{owner}.mixed_tier_startup_ns must be numeric")
@@ -2897,6 +3283,10 @@ def _normalize_finite_mixed_operand_stream_startup(
         "maximum_rounds": integers["maximum_rounds"],
         "one_wave_grid_ctas": integers["one_wave_grid_ctas"],
     }
+    if "transport" in value:
+        expected_scope["transport"] = transport
+    if "minimum_grid_ctas" in value:
+        expected_scope["minimum_grid_ctas"] = minimum_grid
     if scope != expected_scope:
         raise ValueError(f"{owner} reference scope differs from HWSpec")
     derived = reference["derived_model"]
@@ -2904,14 +3294,499 @@ def _normalize_finite_mixed_operand_stream_startup(
         raise TypeError(f"{owner} reference derived model must be a mapping")
     if (derived["one_wave_mixed_tier_startup_ns"] != startup_ns):
         raise ValueError(f"{owner} reference parameter differs from HWSpec")
-    return {
+    return ({
         "model": value["model"],
         "timer_domain": value["timer_domain"],
+        "transport": transport,
+        "minimum_grid_ctas": minimum_grid,
         **integers,
         "mixed_tier_startup_ns": startup_ns,
         "reference_path": value["reference_path"],
         "reference_sha256": reference_sha256,
+    },)
+
+
+def _normalize_ordinary_u16_store_completion(value, repository_root, hardware):
+    """All-control store/no-store lower envelope after peak service subtraction."""
+    owner = "scheduling.ordinary_u16_store_completion"
+    hardware_id = hardware.hardware_id
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    reference = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", reference, {
+        "schema_version", "hardware_id", "mechanism", "selection", "capture",
+        "measurements", "completion_ns", "scope_limitations",
+        "production_or_evaluation_duration_consumed"})
+    if (type(reference["schema_version"]) is not int or reference["schema_version"] != 1
+            or reference["hardware_id"] != hardware_id
+            or reference["mechanism"] != "ordinary_u16_global_store_completion"
+            or reference["selection"] !=
+            "minimum_all_paired_medians_minus_peak_byte_and_active_sm_stg_issue_service"
+            or reference["production_or_evaluation_duration_consumed"] is not False):
+        raise ValueError(f"{owner} evidence boundary is invalid")
+    capture = reference["capture"]
+    _require_exact_fields(owner + " capture", capture, {"path", "sha256"})
+    if (not isinstance(capture["path"], str)
+            or not capture["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in capture["path"].split("/")
+            or not isinstance(capture["sha256"], str)
+            or re.fullmatch("[0-9a-f]{64}", capture["sha256"]) is None):
+        raise ValueError(f"{owner} capture pin is invalid")
+    limitations = reference["scope_limitations"]
+    if (not isinstance(limitations, list) or not limitations
+            or any(not isinstance(x, str) or not x for x in limitations)):
+        raise ValueError(f"{owner} requires scope limitations")
+    sms = hardware.num_compute_units
+    bandwidth = min(hardware.resource_by_role(role).capacity
+                    for role in ("l2_cache", "dram"))
+    chip_issue_rate = hardware.resource_by_role("warp_issue").capacity
+    expected = {(g, w, f) for g in (1, 32, 132, 896)
+                for w in (1, 4, 16) for f in (0, 1)}
+    seen = set()
+    residuals = []
+    for row in reference["measurements"]:
+        _require_exact_fields(owner + " measurement", row, {
+            "grid", "threads", "active_warps", "fresh_node_addresses",
+            "graph_nodes", "registers_per_thread", "static_shared_bytes",
+            "no_store_ns_p50", "store_ns_p50", "paired_increment_ns_p50",
+            "all_output_and_baseline_sentinels_checked", "paired_samples_ns"})
+        key = tuple(row[name] for name in ("grid", "active_warps", "fresh_node_addresses"))
+        if (any(type(x) is not int for x in key) or key not in expected or key in seen
+                or any(type(row[name]) is not int or row[name] != fixed
+                       for name, fixed in (("threads", 512), ("graph_nodes", 128),
+                           ("registers_per_thread", 16), ("static_shared_bytes", 8192)))
+                or row["all_output_and_baseline_sentinels_checked"] is not True):
+            raise ValueError(f"{owner} invalid or duplicate control")
+        seen.add(key)
+        samples = row["paired_samples_ns"]
+        if (not isinstance(samples, list) or len(samples) != 9
+                or any(isinstance(x, bool) or not isinstance(x, (int, float))
+                       or not math.isfinite(x) or x <= 0 for x in (
+                           *samples, row["no_store_ns_p50"], row["store_ns_p50"],
+                           row["paired_increment_ns_p50"]))
+                or statistics.median(samples) != row["paired_increment_ns_p50"]):
+            raise ValueError(f"{owner} requires all nine paired samples")
+        grid, warps, _fresh = key
+        # Warp-issue capacity is chip-shared in HWSpec; only active SMs issue
+        # this probe's extra STG.  Keep the physical SM count, not SM subpipes.
+        issue_rate = chip_issue_rate * min(grid, sms) / sms
+        nominal_ns = (grid * warps * 32 * 2 / bandwidth
+                      + grid * warps / issue_rate) * 1e9
+        residuals.append(row["paired_increment_ns_p50"] - nominal_ns)
+    if seen != expected or not residuals or min(residuals) <= 0:
+        raise ValueError(f"{owner} requires positive residuals for every control")
+    selected = reference["completion_ns"]
+    if (isinstance(selected, bool) or not isinstance(selected, (int, float))
+            or not math.isfinite(selected) or selected != min(residuals)):
+        raise ValueError(f"{owner} completion differs from the all-control minimum")
+    return {
+        "completion_ns": selected,
+        "maximum_grid_size": max(grid for grid, _warps, _fresh in expected),
+        "threads_per_cta": 512,
+        "element_bytes": 2,
     }
+
+
+def _normalize_gemm_tensor_instruction_service(value, repository_root, hardware_id):
+    """Independent same-compiler WGMMA cycle capacity, without ns prices."""
+    owner = "scheduling.gemm_tensor_instruction_service"
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    reference = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", reference, {
+        "schema_version", "hardware_id", "mechanism", "selection", "capture",
+        "measurements", "instruction_rates", "scope_limitations",
+        "production_or_evaluation_duration_consumed"})
+    if (type(reference["schema_version"]) is not int or reference["schema_version"] != 1
+            or reference["hardware_id"] != hardware_id
+            or reference["mechanism"] != "shared_operand_fp16_wgmma_instruction_window"
+            or reference["selection"] != "random_seed_median_secant_then_maximum_measured_window_capacity"
+            or reference["production_or_evaluation_duration_consumed"] is not False):
+        raise ValueError(f"{owner} evidence boundary is invalid")
+    capture = reference["capture"]
+    _require_exact_fields(owner + " capture", capture, {"path", "sha256", "source_sha256", "runner_sha256"})
+    if (not isinstance(capture["path"], str)
+            or not capture["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in capture["path"].split("/")):
+        raise ValueError(f"{owner} raw path is invalid")
+    for name in ("sha256", "source_sha256", "runner_sha256"):
+        if not isinstance(capture[name], str) or re.fullmatch("[0-9a-f]{64}", capture[name]) is None:
+            raise ValueError(f"{owner} content-address pin is invalid")
+    limitations = reference["scope_limitations"]
+    if not isinstance(limitations, list) or not limitations or any(not isinstance(x, str) or not x for x in limitations):
+        raise ValueError(f"{owner} requires scope limitations")
+    observations = {}
+    expected = {(n, a, w, p, s, r) for n in (8, 16, 32, 64) for a in (1, 2, 4)
+        for w in (1, 2) for p in (0, 1, 3) for s in (1, 2, 3) for r in (128, 512)}
+    for row in reference["measurements"]:
+        names = ("instruction_n", "chains", "math_warpgroups", "pending_groups", "seed", "rounds")
+        _require_exact_fields(owner + " measurement", row, {*names, "cycles"})
+        key = tuple(row[name] for name in names)
+        if any(type(row[name]) is not int for name in names) or key not in expected or key in observations:
+            raise ValueError(f"{owner} duplicated or invalid control")
+        cycles = row["cycles"]
+        if isinstance(cycles, bool) or not isinstance(cycles, (int, float)) or not math.isfinite(cycles) or cycles <= 0:
+            raise ValueError(f"{owner} cycles must be finite and positive")
+        observations[key] = cycles
+    if set(observations) != expected:
+        raise ValueError(f"{owner} requires all random controls")
+    rates = {}
+    for n in (8, 16, 32, 64):
+        windows = []
+        for a in (1, 2, 4):
+            for w in (1, 2):
+                for p in (0, 1, 3):
+                    seeds = []
+                    for s in (1, 2, 3):
+                        delta = observations[n, a, w, p, s, 512] - observations[n, a, w, p, s, 128]
+                        if delta <= 0:
+                            raise ValueError(f"{owner} cycle secant must be positive")
+                        seeds.append(384 * w * 4 * a * 2 * 64 * n * 16 / delta)
+                    windows.append(statistics.median(seeds))
+        rates[n] = max(windows)
+    published = [{"instruction_n": n, "flops_per_sm_cycle": rate} for n, rate in rates.items()]
+    if reference["instruction_rates"] != published:
+        raise ValueError(f"{owner} selected rates differ from all-control capacity envelope")
+    return {"instruction_m": 64, "instruction_k": 16, "instruction_rates": rates}
+
+
+def _normalize_gemm_tensor_activity_clock(value, repository_root, hardware_id):
+    """Read an independent Tensor clock, optionally with same-probe service."""
+    owner = "scheduling.gemm_tensor_activity_clock"
+    if not isinstance(value, dict):
+        raise TypeError(f"{owner} must be a mapping")
+    if "additional_concurrency_profiles" in value:
+        fields = {"reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"}
+        _require_exact_fields(owner, value, fields | {"additional_concurrency_profiles"})
+        primary = _normalize_gemm_tensor_activity_clock(
+            {name: value[name] for name in fields}, repository_root, hardware_id)
+        if (primary["flops_per_sm_cycle"] is None
+                or primary["minimum_active_units"] != primary["maximum_active_units"]):
+            raise ValueError(f"{owner} concurrency profiles require exact shared-Tensor controls")
+        records = value["additional_concurrency_profiles"]
+        if not isinstance(records, list) or not records:
+            raise ValueError(f"{owner} additional profiles must be a nonempty list")
+        profiles = {}
+        for record in records:
+            _require_exact_fields(owner + " additional profile", record, fields)
+            profile = _normalize_gemm_tensor_activity_clock(record, repository_root, hardware_id)
+            active = profile["minimum_active_units"]
+            if (profile["flops_per_sm_cycle"] is None
+                    or active != profile["maximum_active_units"]
+                    or active in profiles
+                    or primary["minimum_active_units"] <= active <= primary["maximum_active_units"]
+                    or profile["physical_grid_ctas"] != primary["physical_grid_ctas"]
+                    or profile["threads_per_cta"] != primary["threads_per_cta"]):
+                raise ValueError(f"{owner} concurrency domains must be distinct exact controls")
+            profiles[active] = profile
+        return {**primary, "concurrency_profiles": profiles}
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    reference = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    if not isinstance(reference, dict) or type(reference["schema_version"]) is not int:
+        raise TypeError(f"{owner} reference version must be an integer")
+    if reference["schema_version"] in (4, 5, 6, 7, 8):
+        return _normalize_gemm_accumulator_activity_service(reference, owner, hardware_id)
+    if reference["schema_version"] in (2, 3):
+        return _normalize_gemm_shared_tensor_service(reference, owner, hardware_id)
+    _require_exact_fields(owner + " reference", reference, {
+        "schema_version", "hardware_id", "mechanism", "selection", "measurements",
+        "selected_sm_clock_hz", "raw", "source_sha256", "runner_sha256",
+        "scope_limitations", "production_or_evaluation_duration_consumed"})
+    if (reference["schema_version"] != 1 or reference["hardware_id"] != hardware_id
+            or reference["mechanism"] != "register_tensor_activity_clock"
+            or reference["selection"] != "median_of_all_eight_control_point_clock_medians"
+            or reference["production_or_evaluation_duration_consumed"] is not False):
+        raise ValueError(f"{owner} evidence boundary is invalid")
+    for name in ("source_sha256", "runner_sha256"):
+        if not isinstance(reference[name], str) or re.fullmatch("[0-9a-f]{64}", reference[name]) is None:
+            raise ValueError(f"{owner} source identity is invalid")
+    raw = reference["raw"]
+    if not isinstance(raw, dict):
+        raise TypeError(f"{owner} raw pin must be a mapping")
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256"})
+    if (not isinstance(raw["path"], str)
+            or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or not isinstance(raw["sha256"], str)
+            or re.fullmatch("[0-9a-f]{64}", raw["sha256"]) is None):
+        raise ValueError(f"{owner} raw content-address pin is invalid")
+    if (not isinstance(reference["scope_limitations"], list)
+            or not reference["scope_limitations"]
+            or any(not isinstance(item, str) or not item for item in reference["scope_limitations"])):
+        raise ValueError(f"{owner} must disclose its scope limitations")
+    rows = reference["measurements"]
+    if not isinstance(rows, list) or len(rows) != 8:
+        raise ValueError(f"{owner} requires eight independent clock controls")
+    identities, clocks, grids = set(), [], set()
+    for row in rows:
+        _require_exact_fields(owner + " measurement", row, {
+            "grid_ctas", "rounds", "patterned", "clock_mhz"})
+        identity = tuple(row[name] for name in ("grid_ctas", "rounds", "patterned"))
+        if (any(isinstance(row[name], bool) or not isinstance(row[name], int)
+                or row[name] <= 0 for name in ("grid_ctas", "rounds"))
+                or isinstance(row["patterned"], bool)
+                or row["patterned"] not in (0, 1) or identity in identities):
+            raise ValueError(f"{owner} clock controls are invalid or duplicated")
+        frequency = row["clock_mhz"]
+        if isinstance(frequency, bool) or not isinstance(frequency, (int, float)) or not math.isfinite(frequency) or frequency <= 0:
+            raise ValueError(f"{owner} clock must be finite and positive")
+        identities.add(identity)
+        clocks.append(float(frequency) * 1e6)
+        grids.add(row["grid_ctas"])
+    if len(grids) != 2 or len({row["rounds"] for row in rows}) != 2:
+        raise ValueError(f"{owner} requires two grid and two length controls")
+    clocks.sort()
+    selected = (clocks[3] + clocks[4]) / 2
+    if reference["selected_sm_clock_hz"] != selected:
+        raise ValueError(f"{owner} selected clock is not the protocol median")
+    return {"sm_freq_hz": selected, "minimum_active_units": min(grids),
+        "maximum_active_units": max(grids), "flops_per_sm_cycle": None,
+        "physical_grid_ctas": None,
+        "activity_clock_points": None, "math_threads_per_cta": None}
+
+
+def _normalize_gemm_shared_tensor_service(reference, owner, hardware_id):
+    """Keep cycle throughput and operating frequency in consistent units."""
+    _require_exact_fields(owner + " reference", reference, {
+        "schema_version", "hardware_id", "mechanism", "selection", "grid_ctas",
+        "threads_per_cta", "math_warpgroups", "instruction_shape",
+        "instructions_per_round_per_warpgroup", "measurements",
+        "selected_flops_per_sm_cycle", "selected_sm_clock_hz", "raw",
+        "source_sha256", "runner_sha256", "scope_limitations",
+        "production_or_evaluation_duration_consumed"})
+    version = reference["schema_version"]
+    if version == 2:
+        selection = "median_of_all_four_length_secants_and_eight_clock_medians"
+        axes = ((128, 0), (128, 1), (256, 0), (256, 1))
+        axis_fields = ("copy_rows_control", "cached_control")
+    elif version == 3:
+        selection = "median_of_all_three_random_seed_length_secants_and_six_clock_medians"
+        axes = ((1,), (2,), (3,))
+        axis_fields = ("operand_seed",)
+    else:
+        raise ValueError(f"{owner} Tensor service version is invalid")
+    if (reference["hardware_id"] != hardware_id
+            or reference["mechanism"] != "shared_operand_fp16_wgmma_activity_service"
+            or reference["selection"] != selection
+            or reference["production_or_evaluation_duration_consumed"] is not False):
+        raise ValueError(f"{owner} evidence boundary is invalid")
+    for name in ("source_sha256", "runner_sha256"):
+        if not isinstance(reference[name], str) or re.fullmatch("[0-9a-f]{64}", reference[name]) is None:
+            raise ValueError(f"{owner} source identity is invalid")
+    raw = reference["raw"]
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256"})
+    if (not isinstance(raw["path"], str)
+            or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or not isinstance(raw["sha256"], str)
+            or re.fullmatch("[0-9a-f]{64}", raw["sha256"]) is None):
+        raise ValueError(f"{owner} raw content-address pin is invalid")
+    if (not isinstance(reference["scope_limitations"], list)
+            or not reference["scope_limitations"]
+            or any(not isinstance(item, str) or not item for item in reference["scope_limitations"])):
+        raise ValueError(f"{owner} must disclose its scope limitations")
+    for name, expected in (("grid_ctas", 132), ("threads_per_cta", 384),
+            ("math_warpgroups", 2), ("instructions_per_round_per_warpgroup", 4)):
+        if type(reference[name]) is not int or reference[name] != expected:
+            raise ValueError(f"{owner} probe geometry is invalid")
+    if reference["instruction_shape"] != [64, 128, 16]:
+        raise ValueError(f"{owner} WGMMA instruction shape is invalid")
+    rows = reference["measurements"]
+    if not isinstance(rows, list) or len(rows) != 2 * len(axes):
+        raise ValueError(f"{owner} requires all declared math-only controls")
+    controls, clocks = {}, []
+    for row in rows:
+        _require_exact_fields(owner + " measurement", row, {
+            *axis_fields, "rounds", "math_cycles", "clock_mhz"})
+        identity = tuple(row[name] for name in (*axis_fields, "rounds"))
+        if (any(type(row[name]) is not int for name in (*axis_fields, "rounds"))
+                or identity[:-1] not in axes
+                or identity[-1] not in (128, 512) or identity in controls):
+            raise ValueError(f"{owner} math controls are invalid or duplicated")
+        for name in ("math_cycles", "clock_mhz"):
+            number = row[name]
+            if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or number <= 0:
+                raise ValueError(f"{owner} service observations must be finite and positive")
+        controls[identity] = row["math_cycles"]
+        clocks.append(row["clock_mhz"] * 1e6)
+    m, n, k = reference["instruction_shape"]
+    round_flops = 2 * m * n * k * reference["math_warpgroups"] * reference["instructions_per_round_per_warpgroup"]
+    rates = []
+    for axis in axes:
+        cycles = controls[(*axis, 512)] - controls[(*axis, 128)]
+        if cycles <= 0:
+            raise ValueError(f"{owner} cycle secant must be positive")
+        rates.append((512 - 128) * round_flops / cycles)
+    rate, clock = statistics.median(rates), statistics.median(clocks)
+    if (reference["selected_flops_per_sm_cycle"] != rate
+            or reference["selected_sm_clock_hz"] != clock):
+        raise ValueError(f"{owner} selected service is not the protocol median")
+    return {"sm_freq_hz": clock, "flops_per_sm_cycle": rate,
+        "minimum_active_units": reference["grid_ctas"],
+        "maximum_active_units": reference["grid_ctas"],
+        "physical_grid_ctas": reference["grid_ctas"],
+        "threads_per_cta": reference["threads_per_cta"],
+        "activity_clock_points": None, "math_threads_per_cta": 256}
+
+
+def _gemm_accumulator_activity_statistics(rows, owner, *, measurement_repetitions=1):
+    """Aggregate independent SM90 controls, never production operator times."""
+    geometries = (
+        ((64, 1), (64, 3), (96, 1), (96, 3), (128, 1), (128, 3)),
+        ((64, 2), (64, 4), (64, 5), (96, 2), (96, 3), (96, 4), (128, 1), (128, 2)))
+    if type(measurement_repetitions) is not int or measurement_repetitions <= 0:
+        raise ValueError(f"{owner} requires positive integer measurement repetitions")
+    geometries = geometries * measurement_repetitions
+    expected = {(capture, n, chains, seed, rounds)
+        for capture, group in enumerate(geometries) for n, chains in group
+        for seed in (1, 2, 3) for rounds in (128, 512)}
+    if not isinstance(rows, list) or len(rows) != len(expected):
+        raise ValueError(f"{owner} requires all random activity controls")
+    observations = {}
+    for row in rows:
+        _require_exact_fields(owner + " measurement", row, {
+            "capture_index", "instruction_n", "accumulator_chains", "operand_seed",
+            "rounds", "math_cycles", "clock_mhz"})
+        identity_fields = ("capture_index", "instruction_n", "accumulator_chains", "operand_seed", "rounds")
+        identity = tuple(row[name] for name in identity_fields)
+        if (any(type(row[name]) is not int for name in identity_fields)
+                or identity not in expected or identity in observations):
+            raise ValueError(f"{owner} activity controls are invalid or duplicated")
+        for name in ("math_cycles", "clock_mhz"):
+            number = row[name]
+            if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or number <= 0:
+                raise ValueError(f"{owner} activity observations must be finite and positive")
+        observations[identity] = row
+    per_geometry = {}
+    for capture, group in enumerate(geometries):
+        for n, chains in group:
+            clocks, rates = [], []
+            round_flops = 2 * 4 * chains * 2 * 64 * n * 16
+            for seed in (1, 2, 3):
+                short, long = (observations[capture, n, chains, seed, rounds]
+                    for rounds in (128, 512))
+                cycles = long["math_cycles"] - short["math_cycles"]
+                if cycles <= 0:
+                    raise ValueError(f"{owner} cycle secant must be positive")
+                rates.append(384 * round_flops / cycles)
+                clocks.extend(row["clock_mhz"] * 1e6 for row in (short, long))
+            geometry = (n, chains)
+            if geometry not in per_geometry:
+                per_geometry[geometry] = []
+            per_geometry[geometry].append((statistics.median(clocks), statistics.median(rates)))
+    footprints, rates = {}, []
+    for (n, chains), captures in per_geometry.items():
+        clock = statistics.median(point[0] for point in captures)
+        rates.append(statistics.median(point[1] for point in captures))
+        footprint = n * chains // 2
+        if footprint not in footprints:
+            footprints[footprint] = []
+        footprints[footprint].append(clock)
+    return statistics.median(rates), [
+        {"accumulator_values_per_thread": footprint, "sm_freq_hz": statistics.median(clocks)}
+        for footprint, clocks in sorted(footprints.items())]
+
+
+def _normalize_gemm_accumulator_activity_service(reference, owner, hardware_id):
+    version = reference["schema_version"]
+    if type(version) is not int or version not in (4, 5, 6, 7, 8):
+        raise ValueError(f"{owner} accumulator activity version is unsupported")
+    fields = {
+        "schema_version", "hardware_id", "mechanism", "selection", "grid_ctas",
+        "threads_per_cta", "measurement_threads_per_cta", "math_warpgroups",
+        "captures", "measurements", "selected_flops_per_sm_cycle", "activity_points",
+        "scope_limitations", "production_or_evaluation_duration_consumed"}
+    if version >= 5:
+        fields.add("operand_activity_pattern")
+    if version >= 6:
+        fields.add("measurement_protocol")
+    if version == 7:
+        fields.add("measurement_repetitions")
+    if version == 8:
+        fields.add("active_ctas")
+    _require_exact_fields(owner + " reference", reference, fields)
+    if (version >= 5 and reference["operand_activity_pattern"]
+            != "random_sign_exponent_and_mantissa"):
+        raise ValueError(f"{owner} activity requires the declared random fraction pattern")
+    if version >= 6:
+        protocol = reference["measurement_protocol"]
+        _require_exact_fields(owner + " measurement protocol", protocol, {
+            "kind", "device_warmup_reference_cycles", "accumulator_reset_each_window"})
+        if (protocol["kind"] != "host_gap_free_device_warmup"
+                or type(protocol["device_warmup_reference_cycles"]) is not int
+                or protocol["device_warmup_reference_cycles"] != 96 * 1024 * 1024
+                or protocol["accumulator_reset_each_window"] is not True):
+            raise ValueError(f"{owner} sustained device activity protocol is invalid")
+    if (reference["hardware_id"] != hardware_id
+            or reference["mechanism"] != "shared_operand_fp16_wgmma_accumulator_activity_service"
+            or reference["selection"] != "median_per_capture_then_geometry_then_accumulator_footprint"
+            or reference["production_or_evaluation_duration_consumed"] is not False):
+        raise ValueError(f"{owner} accumulator activity evidence boundary is invalid")
+    for name, expected in (("grid_ctas", 132), ("threads_per_cta", 384),
+            ("measurement_threads_per_cta", 256), ("math_warpgroups", 2)):
+        if type(reference[name]) is not int or reference[name] != expected:
+            raise ValueError(f"{owner} activity probe geometry is invalid")
+    captures = reference["captures"]
+    repetitions = reference["measurement_repetitions"] if version == 7 else 1
+    if (type(repetitions) is not int or repetitions <= 0
+            or (version == 7 and repetitions < 2)):
+        raise ValueError(f"{owner} replicated activity needs at least two complete repetitions")
+    if not isinstance(captures, list) or len(captures) != 2 * repetitions:
+        raise ValueError(f"{owner} requires both complete activity captures per repetition")
+    for capture in captures:
+        _require_exact_fields(owner + " capture", capture, {
+            "path", "sha256", "source_sha256", "runner_sha256"})
+        if (not isinstance(capture["path"], str)
+                or not capture["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+                or ".." in capture["path"].split("/")):
+            raise ValueError(f"{owner} activity raw path is invalid")
+        for name in ("sha256", "source_sha256", "runner_sha256"):
+            if not isinstance(capture[name], str) or re.fullmatch("[0-9a-f]{64}", capture[name]) is None:
+                raise ValueError(f"{owner} activity content-address pin is invalid")
+    limitations = reference["scope_limitations"]
+    if (not isinstance(limitations, list) or not limitations
+            or any(not isinstance(item, str) or not item for item in limitations)):
+        raise ValueError(f"{owner} must disclose its activity scope limitations")
+    if version in (7, 8):
+        if (len({capture["path"] for capture in captures}) != len(captures)
+                or len({capture["sha256"] for capture in captures}) != len(captures)
+                or len({capture["source_sha256"] for capture in captures}) != 1):
+            raise ValueError(f"{owner} repetitions need distinct captures of one unchanged probe")
+    active_ctas = reference["grid_ctas"]
+    measurements = reference["measurements"]
+    if version == 8:
+        active_ctas = reference["active_ctas"]
+        if (type(active_ctas) is not int or not 0 < active_ctas < reference["grid_ctas"]):
+            raise ValueError(f"{owner} active CTAs must be a measured partial launch")
+        measurements = []
+        names = {"capture_index", "instruction_n", "accumulator_chains", "operand_seed",
+                 "rounds", "math_cycles", "clock_mhz"}
+        for row in reference["measurements"]:
+            _require_exact_fields(owner + " partial measurement", row, names | {"active_ctas"})
+            if type(row["active_ctas"]) is not int or row["active_ctas"] != active_ctas:
+                raise ValueError(f"{owner} active CTA control disagrees with its measurements")
+            measurements.append({name: row[name] for name in names})
+    rate, points = _gemm_accumulator_activity_statistics(
+        measurements, owner, measurement_repetitions=repetitions)
+    published = reference["activity_points"]
+    if not isinstance(published, list):
+        raise TypeError(f"{owner} activity points must be a list")
+    for point in published:
+        _require_exact_fields(owner + " activity point", point, {
+            "accumulator_values_per_thread", "sm_freq_hz"})
+        if type(point["accumulator_values_per_thread"]) is not int:
+            raise ValueError(f"{owner} accumulator footprint must be an integer")
+    if reference["selected_flops_per_sm_cycle"] != rate or published != points:
+        raise ValueError(f"{owner} selected activity service is not the protocol median")
+    return {"sm_freq_hz": None, "flops_per_sm_cycle": rate,
+        "minimum_active_units": active_ctas,
+        "maximum_active_units": active_ctas,
+        "physical_grid_ctas": reference["grid_ctas"],
+        "threads_per_cta": reference["threads_per_cta"],
+        "math_threads_per_cta": reference["measurement_threads_per_cta"],
+        "activity_clock_points": {point["accumulator_values_per_thread"]: point["sm_freq_hz"]
+            for point in points}}
 
 
 def _normalize_gemm_bf16_mma_saturation(value, repository_root):
@@ -3082,12 +3957,11 @@ def _normalize_gemm_bf16_mma_saturation(value, repository_root):
                 "0066751e1d3ce0ec4da09afbf1a8f7d5d3a1064ba4d0da3f3d711338d1d0710c")
             or isinstance(provenance["physical_device_id"], bool)
             or not isinstance(provenance["physical_device_id"], int)
-            or provenance["physical_device_id"] != 0
+            or provenance["physical_device_id"] < 0
             or provenance["owner"] != "GEMM worker"
-            or provenance["remote_snapshot"] != (
-                "/mnt/disk2/yxh/midlayer_hw_model/execution_snapshots/"
-                "gemm_mma_chains32_b0f6db466_20260915")
-            or provenance["recorded_pids"] != [342831, 342949]
+            or (not isinstance(provenance["remote_snapshot"], str)
+                or not provenance["remote_snapshot"].strip()
+                or ".." in provenance["remote_snapshot"].split("/"))
             or provenance["result_paths"] != [
                 "profiler_output/microbench/metax_c500/"
                 "mma_accumulator_chain32_b0f6db466_20260915/raw_r1.csv",
@@ -3162,6 +4036,1216 @@ def _normalize_gemm_bf16_mma_saturation(value, repository_root):
         "reference_sha256": reference_sha256,
         "production_or_evaluation_duration_consumed": False,
     }
+
+
+def _normalize_fa3_gqa_compiled_dependencies(value, repository_root, hardware_id):
+    """Discrete compiled wait order; never a time or kernel-name price."""
+    owner = "scheduling.fa3_gqa_compiled_dependencies"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its retained SM90 programs")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "model", "source_program", "selection",
+        "entries", "evidence", "scope_limitations", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    if (type(ref["schema_version"]) is not int or ref["schema_version"] != 2
+            or ref["hardware_id"] != hardware_id or ref["model"] != "fa3_gqa_compiled_wait_order_v2"
+            or ref["source_program"] != "vllm_0_30_fa3_sm90_gqa_bf16"
+            or ref["selection"] != "all_retained_recurrent_regions_wait_before_first_EX2"
+            or not isinstance(ref["entries"], list) or not ref["entries"]):
+        raise ValueError(f"{owner} compiled domain differs")
+    result, phase_work = {}, {}
+    for row in ref["entries"]:
+        _require_exact_fields(owner + " entry", row, {
+            "physical_key", "wait_before_exp", "source_variants", "online_prefix_work"})
+        key = row["physical_key"]
+        if (not isinstance(key, list) or len(key) != 7
+                or any(type(x) is not int or x <= 0 for x in key[:3])
+                or any(type(x) is not bool for x in key[3:])
+                or tuple(key) in result or type(row["wait_before_exp"]) is not bool
+                or not isinstance(row["source_variants"], list) or not row["source_variants"]):
+            raise ValueError(f"{owner} invalid or duplicated physical key")
+        expected = {"FMNMX": key[1] // 2 + 4, "EX2": key[1] // 2 + 2,
+                    "FFMA": key[1] // 2 + 2, "FADD": key[1] // 2}
+        prefix = {op: [] for op in expected}
+        symbols = set()
+        for variant in row["source_variants"]:
+            _require_exact_fields(owner + " variant", variant, {
+                "source_symbol", "export_path", "export_sha256", "regions"})
+            symbol = variant["source_symbol"]
+            if (not isinstance(symbol, str) or "bfloat16_t" not in symbol
+                    or "FlashAttnFwdSm90" not in symbol or symbol in symbols
+                    or not isinstance(variant["export_path"], str)
+                    or not variant["export_path"].startswith("profiler_output/kernel_dataset/nvidia_h200/")
+                    or ".." in variant["export_path"].split("/")
+                    or not isinstance(variant["export_sha256"], str)
+                    or not re.fullmatch("[0-9a-f]{64}", variant["export_sha256"])
+                    or not isinstance(variant["regions"], list) or not variant["regions"]):
+                raise ValueError(f"{owner} invalid static variant provenance")
+            symbols.add(symbol)
+            all_early, pcs = True, set()
+            for region in variant["regions"]:
+                _require_exact_fields(owner + " region", region, {
+                    "wait1_pc", "wait0_pc", "first_exp_pc", "wait_before_exp",
+                    "online_before_wait0", "online_totals", "next_mma_pc"})
+                addresses = [region[k] for k in ("wait1_pc", "wait0_pc", "first_exp_pc")]
+                if (any(not isinstance(x, str) or not re.fullmatch("0x[0-9a-f]+", x) for x in addresses)
+                        or type(region["wait_before_exp"]) is not bool):
+                    raise ValueError(f"{owner} invalid instruction order facts")
+                wait1, wait0, exp = [int(x, 16) for x in addresses]
+                if (wait1 in pcs or not wait1 < min(wait0, exp) or wait0 == exp
+                        or region["wait_before_exp"] != (wait0 < exp)):
+                    raise ValueError(f"{owner} instruction order contradicts its evidence")
+                pcs.add(wait1)
+                all_early = all_early and region["wait_before_exp"]
+                _require_exact_fields(owner + " prefix counts", region["online_before_wait0"], set(expected))
+                _require_exact_fields(owner + " total counts", region["online_totals"], set(expected))
+                if (not isinstance(region["next_mma_pc"], str)
+                        or not re.fullmatch("0x[0-9a-f]+", region["next_mma_pc"])
+                        or int(region["next_mma_pc"], 16) <= max(wait0, exp)):
+                    raise ValueError(f"{owner} invalid online region endpoint")
+                for op, total in expected.items():
+                    before = region["online_before_wait0"][op]
+                    if (type(before) is not int or not 0 <= before <= total
+                            or type(region["online_totals"][op]) is not int
+                            or region["online_totals"][op] != total):
+                        raise ValueError(f"{owner} invalid online work geometry")
+                    prefix[op].append(before)
+                if region["wait_before_exp"] != (region["online_before_wait0"]["EX2"] == 0):
+                    raise ValueError(f"{owner} online prefix contradicts its first EX2")
+            if row["wait_before_exp"] != all_early:
+                raise ValueError(f"{owner} cannot discard a conflicting recurrent region")
+        result[tuple(key)] = row["wait_before_exp"]
+        _require_exact_fields(owner + " prefix selection", row["online_prefix_work"], set(expected))
+        for op, total in expected.items():
+            fact = row["online_prefix_work"][op]
+            _require_exact_fields(owner + " prefix selection count", fact, {"before", "total"})
+            if (type(fact["before"]) is not int or fact["before"] != min(prefix[op])
+                    or type(fact["total"]) is not int or fact["total"] != total):
+                raise ValueError(f"{owner} online prefix must retain every recurrent region")
+        phase_work[tuple(key)] = {op: (min(prefix[op]), total) for op, total in expected.items()}
+    if not isinstance(ref["evidence"], list) or len(ref["evidence"]) != 3:
+        raise ValueError(f"{owner} requires retained manifest and order/work extractions")
+    paths = set()
+    for evidence in ref["evidence"]:
+        _require_exact_fields(owner + " evidence", evidence, {"path", "sha256", "size"})
+        path = evidence["path"]
+        if (not isinstance(path, str) or not path.startswith("profiler_output/kernel_dataset/nvidia_h200/")
+                or ".." in path.split("/") or path in paths
+                or not isinstance(evidence["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", evidence["sha256"])
+                or type(evidence["size"]) is not int or evidence["size"] <= 0):
+            raise ValueError(f"{owner} invalid evidence binding")
+        paths.add(path)
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} must declare transfer and aggregation limits")
+    return result, phase_work
+
+
+def _normalize_warp_integer_dependencies(value, repository_root, hardware_id):
+    """Independent signed32 quotient and five-level inclusive-scan latency."""
+    owner = "scheduling.warp_integer_dependencies"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "selection", "validation_fraction",
+        "measurements", "evidence", "scope_limitations", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    if (type(ref["schema_version"]) is not int or ref["schema_version"] != 1
+            or ref["hardware_id"] != hardware_id or ref["mechanism"] != "signed32_divide_and_inclusive_warp_scan"
+            or ref["selection"] != "grid132_onewarp64_256_d7_minus_matched_feedback"
+            or ref["validation_fraction"] != .05):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+    if not isinstance(ref["measurements"], list) or len(ref["measurements"]) != 28:
+        raise ValueError(f"{owner} requires all independent cells")
+    periods = {}
+    for row in ref["measurements"]:
+        _require_exact_fields(owner + " measurement", row, {
+            "mode", "warps", "divisor", "grid", "cycles64", "cycles128", "cycles256"})
+        key = tuple(row[k] for k in ("mode", "warps", "divisor", "grid"))
+        times = tuple(row[f"cycles{n}"] for n in (64, 128, 256))
+        if any(type(x) is not int for x in key) or key in periods:
+            raise ValueError(f"{owner} duplicate or invalid cell")
+        if (any(isinstance(x, bool) or not isinstance(x, (int, float))
+                or not math.isfinite(x) or x <= 0 for x in times)
+                or not times[0] < times[1] < times[2]):
+            raise ValueError(f"{owner} requires positive finite ordered cycle measurements")
+        period = (times[2] - times[0]) / 192
+        if abs(times[1] - times[0] - 64 * period) / times[1] > .05:
+            raise ValueError(f"{owner} independent repetition midpoint failed")
+        periods[key] = period
+    domain = {(m,w,d,g) for m in (0,1,2) for w in (1,4)
+              for d in ((1,) if m == 2 else (1,7,257)) for g in (1,132)}
+    if set(periods) != domain:
+        raise ValueError(f"{owner} incomplete independent domain")
+    divide = periods[1,1,7,132] - periods[0,1,7,132]
+    scan = periods[2,1,1,132] - periods[0,1,1,132]
+    if divide <= 0 or scan <= 0:
+        raise ValueError(f"{owner} nonpositive incremental dependency service")
+    for (_,w,d,g), period in periods.items():
+        observed_divide = periods[1,w,d,g] - periods[0,w,d,g]
+        observed_scan = periods[2,w,1,g] - periods[0,w,1,g]
+        if abs(observed_divide / divide - 1) > .05 or abs(observed_scan / scan - 1) > .05:
+            raise ValueError(f"{owner} independent divisor/warp/grid transfer failed")
+    _require_exact_fields(owner + " evidence", ref["evidence"], {
+        "raw", "source", "runner", "plan", "analysis", "analyzer"})
+    for item in ref["evidence"].values():
+        _require_exact_fields(owner + " evidence item", item, {"path", "sha256", "size"})
+        if (not isinstance(item["path"], str)
+                or not item["path"].startswith("profiler_output/microbench/nvidia_h200/")
+                or ".." in item["path"].split("/")
+                or not isinstance(item["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", item["sha256"])
+                or type(item["size"]) is not int or item["size"] <= 0):
+            raise ValueError(f"{owner} invalid evidence binding")
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(s, str) or not s for s in ref["scope_limitations"])):
+        raise ValueError(f"{owner} must declare composition limits")
+    return {"signed_divide_cycles": divide, "inclusive_scan_cycles": scan}
+
+
+def _normalize_ss_ex2_busy_sharing(value, repository_root, hardware_id):
+    """Asymmetric SS/EX2 capacity loss from independent queued primitives."""
+    owner = "scheduling.ss_ex2_busy_sharing"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "instruction", "matrix_per_repeat",
+        "tensor_busy_cycles_per_instruction", "ex2_lane_ops_per_cycle", "selection",
+        "validation_fraction", "measurements", "evidence", "scope_limitations",
+        "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 1, "hardware_id": hardware_id,
+        "mechanism": "asymmetric_ss_ex2_busy_capacity",
+        "instruction": "bf16_ss_m64n128k16", "matrix_per_repeat": 8,
+        "tensor_busy_cycles_per_instruction": 64, "ex2_lane_ops_per_cycle": 16,
+        "selection": "grid132_queue4_width128_integrated_ex2_loss_over_tensor_busy",
+        "validation_fraction": .05}
+    if (any(ref[key] != item for key, item in expected.items())
+            or any(type(ref[key]) is not int for key in ("schema_version", "matrix_per_repeat",
+                "tensor_busy_cycles_per_instruction", "ex2_lane_ops_per_cycle"))):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+    rows = ref["measurements"]
+    if not isinstance(rows, list) or len(rows) != 12:
+        raise ValueError(f"{owner} requires all twelve independent cells")
+    cells = {}
+    for row in rows:
+        _require_exact_fields(owner + " measurement", row, {
+            "queue", "width", "grid", "tensor_alone", "ex2_alone",
+            "tensor_mixed", "ex2_mixed", "join_mixed"})
+        key = tuple(row[name] for name in ("queue", "width", "grid"))
+        if any(type(x) is not int for x in key) or key in cells:
+            raise ValueError(f"{owner} invalid or duplicate cell")
+        for name in ("tensor_alone", "ex2_alone", "tensor_mixed", "ex2_mixed", "join_mixed"):
+            item = row[name]
+            if (isinstance(item, bool) or not isinstance(item, (int, float))
+                    or not math.isfinite(item) or item <= 0):
+                raise ValueError(f"{owner} services must be finite and positive")
+        cells[key] = row
+    if set(cells) != {(q, w, g) for q in (1, 4) for w in (32, 64, 128) for g in (1, 132)}:
+        raise ValueError(f"{owner} incomplete queued validation domain")
+    busy = ref["matrix_per_repeat"] * ref["tensor_busy_cycles_per_instruction"]
+    calibration = cells[4, 128, 132]
+    loss = (calibration["ex2_mixed"] - calibration["ex2_alone"]) / busy
+    if (not 0 < loss < 1 or calibration["ex2_alone"] <= calibration["tensor_mixed"]
+            or calibration["ex2_mixed"] <= calibration["tensor_mixed"]):
+        raise ValueError(f"{owner} integrated loss is not identifiable")
+    for (queue, width, _), row in cells.items():
+        tensor = row["tensor_alone"]
+        work = 128 * width / ref["ex2_lane_ops_per_cycle"]
+        overhead = row["ex2_alone"] - work
+        rate = 1 - loss * min(1., busy / tensor)
+        shared = min(work / rate, tensor)
+        ex2 = overhead + shared + max(0., work - rate * shared)
+        if overhead < 0 or (queue == 4 and abs(tensor / busy - 1) > .05):
+            raise ValueError(f"{owner} standalone capacity control failed")
+        for predicted, name in ((tensor, "tensor_mixed"), (ex2, "ex2_mixed"),
+                                (max(tensor, ex2), "join_mixed")):
+            if abs(predicted / row[name] - 1) > .05:
+                raise ValueError(f"{owner} independent component/join validation failed")
+    _require_exact_fields(owner + " evidence", ref["evidence"], {
+        "raw", "source", "runner", "plan", "analysis", "busy_analysis", "derivation"})
+    for item in ref["evidence"].values():
+        _require_exact_fields(owner + " evidence item", item, {"path", "sha256", "size"})
+        if (not isinstance(item["path"], str)
+                or not item["path"].startswith("profiler_output/microbench/nvidia_h200/")
+                or ".." in item["path"].split("/")
+                or not isinstance(item["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", item["sha256"])
+                or type(item["size"]) is not int or item["size"] <= 0):
+            raise ValueError(f"{owner} invalid independent evidence binding")
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} must declare transfer approximations")
+    return {"loss_fraction": loss}
+
+
+def _normalize_packed_bf16_conversion(value, repository_root, hardware_id):
+    """Independent packed conversion capacity, excluding integer feedback work."""
+    owner = "scheduling.packed_bf16_conversion"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "instruction", "packed_results",
+        "timer_domain", "selection", "validation_fraction", "measurements", "evidence",
+        "scope_limitations", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 1, "hardware_id": hardware_id,
+        "mechanism": "packed_bf16_conversion_capacity_v1",
+        "instruction": "F2FP.BF16.F32.PACK_AB", "packed_results": 2,
+        "timer_domain": "same_CTA_clock64_envelope",
+        "selection": "grid132_threads256_width16_64_repetition128_512_one_two_LOP3",
+        "validation_fraction": .05}
+    if (any(ref[key] != item for key, item in expected.items())
+            or any(type(ref[key]) is not int for key in ("schema_version", "packed_results"))):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+
+    def positive(item):
+        return (not isinstance(item, bool) and isinstance(item, (int, float))
+                and math.isfinite(item) and item > 0)
+
+    if not isinstance(ref["measurements"], list) or len(ref["measurements"]) != 60:
+        raise ValueError(f"{owner} requires all independent capacity cells")
+    slopes = {}
+    for row in ref["measurements"]:
+        _require_exact_fields(owner + " measurement", row, {
+            "pairs", "feedback", "threads", "grid", "cycles_128", "cycles_256", "cycles_512"})
+        key = tuple(row[name] for name in ("pairs", "feedback", "threads", "grid"))
+        times = tuple(row[f"cycles_{n}"] for n in (128, 256, 512))
+        if (any(type(x) is not int for x in key) or key in slopes
+                or not all(positive(x) for x in times) or not times[0] < times[1] < times[2]):
+            raise ValueError(f"{owner} invalid or duplicate capacity cell")
+        slope = (times[2] - times[0]) / 384
+        if abs(times[1] - (times[0] + 128 * slope)) / times[1] > .05:
+            raise ValueError(f"{owner} independent repetition midpoint failed")
+        slopes[key] = slope
+    if set(slopes) != {(p, f, t, g) for p in (16, 32, 44, 48, 64)
+                       for f in (1, 2) for t in (128, 256) for g in (1, 32, 132)}:
+        raise ValueError(f"{owner} capacity domain drifted")
+    periods = {f: (slopes[64, f, 256, 132] - slopes[16, f, 256, 132]) / (48 * 8)
+               for f in (1, 2)}
+    conversion = 2 * periods[1] - periods[2]
+    feedback = periods[2] - periods[1]
+    if not positive(conversion) or not positive(feedback):
+        raise ValueError(f"{owner} nonphysical separated capacity")
+    for pairs in (32, 44, 48):
+        for f in (1, 2):
+            for threads in (128, 256):
+                for grid in (1, 32, 132):
+                    observed = slopes[pairs, f, threads, grid] - slopes[16, f, threads, grid]
+                    predicted = (pairs - 16) * (threads / 32) * (conversion + f * feedback)
+                    if not positive(observed) or abs(predicted - observed) / observed > .05:
+                        raise ValueError(f"{owner} independent width capacity validation failed")
+    _require_exact_fields(owner + " evidence", ref["evidence"], {
+        "raw", "source", "runner", "analysis", "derivation", "plan"})
+    paths = set()
+    for evidence in ref["evidence"].values():
+        _require_exact_fields(owner + " evidence item", evidence, {"path", "sha256", "size"})
+        path = evidence["path"]
+        if (not isinstance(path, str) or not path.startswith("profiler_output/microbench/nvidia_h200/")
+                or ".." in path.split("/") or path in paths
+                or not isinstance(evidence["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", evidence["sha256"])
+                or type(evidence["size"]) is not int or evidence["size"] <= 0):
+            raise ValueError(f"{owner} invalid independent evidence binding")
+        paths.add(path)
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} must declare transfer limits")
+    return {"cycles_per_warp_instruction": conversion,
+            "feedback_cycles_per_warp_instruction": feedback,
+            "pairs_per_thread": (16, 32, 44, 48, 64), "active_warpgroups": (1, 2)}
+
+
+def _normalize_moe_align_shared_atomic_e128(value, repository_root, hardware_id):
+    """Independent one-CTA E128 shared-atomic capacity for ordinary alignment."""
+    owner = "scheduling.moe_align_shared_atomic_e128"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_no_duration_consumption(ref, owner)
+    if not isinstance(ref["cases"], list):
+        raise ValueError(f"{owner} requires independent cases")
+    matches = [case for case in ref["cases"]
+               if case["case_name"] == "shared_cta_e128_r262144"]
+    if len(matches) != 1:
+        raise ValueError(f"{owner} requires exactly one E128 shared-atomic case")
+    case = matches[0]
+    if (case["block"] != 1024 or case["grid"] != 1 or case["experts"] != 128
+            or case["items"] != 262144):
+        raise ValueError(f"{owner} physical case drifted")
+    rate = case["median_atomic_ops_per_s"]
+    if (isinstance(rate, bool) or not isinstance(rate, (int, float))
+            or not math.isfinite(rate) or rate <= 0):
+        raise ValueError(f"{owner} requires positive atomic capacity")
+    return float(rate)
+
+
+def _normalize_moe_align_fill_bytes_per_s(value, repository_root, hardware_id):
+    """Independent one-CTA contiguous INT32 fill capacity."""
+    owner = "scheduling.moe_align_fill_bytes_per_s"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "hardware_id", "mechanism", "production_or_evaluation_duration_consumed",
+        "mechanism_qualified", "threads_per_cta", "grid_ctas", "bytes_per_second",
+        "selection", "points", "source_bindings", "scope_limitations"})
+    _require_no_duration_consumption(ref, owner)
+    if (ref["hardware_id"] != hardware_id
+            or ref["mechanism"] != "independent_single_cta_int32_fill_capacity"
+            or ref["mechanism_qualified"] is not True
+            or type(ref["threads_per_cta"]) is not int or ref["threads_per_cta"] != 1024
+            or type(ref["grid_ctas"]) is not int or ref["grid_ctas"] != 1
+            or not isinstance(ref["selection"], str) or not ref["selection"]):
+        raise ValueError(f"{owner} physical scope drifted")
+    points = ref["points"]
+    if not isinstance(points, list) or len(points) != 3:
+        raise ValueError(f"{owner} requires all three independent capacities")
+    rates = []
+    domains = set()
+    for point in points:
+        _require_exact_fields(owner + " point", point, {
+            "items", "repeat_median_cycles", "bytes_per_second"})
+        items = point["items"]
+        cycles = point["repeat_median_cycles"]
+        rate = point["bytes_per_second"]
+        if (type(items) is not int or items <= 0 or items in domains
+                or not isinstance(cycles, list) or len(cycles) != 2
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) or value <= 0 for value in cycles)
+                or isinstance(rate, bool) or not isinstance(rate, (int, float))
+                or not math.isfinite(rate) or rate <= 0):
+            raise ValueError(f"{owner} requires unique items and positive repeat cycles")
+        domains.add(items)
+        spread = max(cycles) / min(cycles) - 1
+        expected = 4 * items * 1.98e9 / max(cycles)
+        if spread > .03 or not math.isclose(rate, expected, rel_tol=1e-12):
+            raise ValueError(f"{owner} repeat spread or byte/cycle unit mismatch")
+        rates.append(float(rate))
+    if domains != {262144, 524288, 1048576}:
+        raise ValueError(f"{owner} independent item domain drifted")
+    if (isinstance(ref["bytes_per_second"], bool)
+            or not isinstance(ref["bytes_per_second"], (int, float))
+            or not math.isfinite(ref["bytes_per_second"])
+            or not math.isclose(ref["bytes_per_second"], min(rates), rel_tol=1e-12)):
+        raise ValueError(f"{owner} conservative minimum selection mismatch")
+    bindings = ref["source_bindings"]
+    _require_exact_fields(owner + " source_bindings", bindings, {"raw", "plan", "source"})
+    expected_paths = {
+        "raw": "profiler_output/microbench/nvidia_h200/single_cta_fill_capacity_20261109/attempt_1/raw.json",
+        "plan": "microbench/nvidia_h200/references/single_cta_fill_capacity_plan_sm90.json",
+        "source": "microbench/nvidia_h200/memory/lsu/single_cta_int32_fill.cu",
+    }
+    for role, path in expected_paths.items():
+        binding = bindings[role]
+        _require_exact_fields(owner + f" {role} binding", binding, {"path", "sha256"})
+        if (binding["path"] != path or not isinstance(binding["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", binding["sha256"])):
+            raise ValueError(f"{owner} independent source binding drifted")
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(item, str) or not item for item in ref["scope_limitations"])):
+        raise ValueError(f"{owner} requires explicit scope limitations")
+    return min(rates)
+
+
+def _normalize_moe_activation_mixed_stream(value, repository_root, hardware_id):
+    """Independent exact-geometry two-read/one-write logical stream capacity."""
+    owner = "scheduling.moe_activation_mixed_stream"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "hardware_id", "mechanism", "mechanism_qualified",
+        "production_or_evaluation_duration_consumed", "selection", "points",
+        "source_bindings", "scope_limitations"})
+    _require_no_duration_consumption(ref, owner)
+    if (ref["hardware_id"] != hardware_id
+            or ref["mechanism"] != "independent_exact_geometry_two_read_one_write_stream_capacity"
+            or ref["mechanism_qualified"] is not True
+            or not isinstance(ref["selection"], str) or not ref["selection"]):
+        raise ValueError(f"{owner} physical scope drifted")
+    if not isinstance(ref["points"], list) or len(ref["points"]) != 18:
+        raise ValueError(f"{owner} requires all eighteen exact stream cells")
+    rates = {}
+    for point in ref["points"]:
+        _require_exact_fields(owner + " point", point, {
+            "grid", "block", "process_median_ms", "logical_bytes_per_second"})
+        grid, block = point["grid"], point["block"]
+        medians = point["process_median_ms"]
+        rate = point["logical_bytes_per_second"]
+        if (type(grid) is not int or grid <= 0 or type(block) is not int or block <= 0
+                or (grid, block) in rates or not isinstance(medians, list) or len(medians) != 2
+                or any(isinstance(ms, bool) or not isinstance(ms, (int, float))
+                       or not math.isfinite(ms) or ms <= 0 for ms in medians)
+                or isinstance(rate, bool) or not isinstance(rate, (int, float))
+                or not math.isfinite(rate) or rate <= 0):
+            raise ValueError(f"{owner} requires unique cells and positive process medians")
+        spread = max(medians) / min(medians) - 1
+        expected = 48 * grid * block * 1e3 / max(medians)
+        if spread > .03 or not math.isclose(rate, expected, rel_tol=1e-12):
+            raise ValueError(f"{owner} process spread or logical byte unit mismatch")
+        rates[grid, block] = float(rate)
+    expected_cells = {(grid, block) for grid in (131072, 262144, 524288)
+                      for block in (96, 128)} | {
+        (65536,1024),(262144,256),(32768,1024),(262144,192),
+        (131072,360),(327680,128),(131072,256),(16384,1024),
+        (131072,192),(65536,360),(327680,64),(163840,128)}
+    if set(rates) != expected_cells:
+        raise ValueError(f"{owner} exact launch domain drifted")
+    bindings = ref["source_bindings"]
+    _require_exact_fields(owner + " source_bindings", bindings, {
+        "raw", "analysis", "plan", "source",
+        "extended_raw", "extended_analysis", "extended_plan", "extended_source"})
+    expected_paths = {
+        "raw": "profiler_output/microbench/nvidia_h200/vec16_mixed_stream_capacity_20261109/attempt_1/raw.json",
+        "analysis": "profiler_output/microbench/nvidia_h200/vec16_mixed_stream_capacity_20261109/analysis_corrected.json",
+        "plan": "microbench/nvidia_h200/references/vec16_mixed_stream_capacity_plan_sm90.json",
+        "source": "microbench/nvidia_h200/memory/dram/vec16_two_read_one_write.cu",
+        "extended_raw": "profiler_output/microbench/nvidia_h200/vec16_mixed_stream_capacity_extended_20261109/attempt_1/raw.json",
+        "extended_analysis": "profiler_output/microbench/nvidia_h200/vec16_mixed_stream_capacity_extended_20261109/attempt_1/raw.json",
+        "extended_plan": "microbench/nvidia_h200/references/vec16_mixed_stream_capacity_extended_plan_sm90.json",
+        "extended_source": "microbench/nvidia_h200/memory/dram/vec16_mixed_stream_capacity_extended.cu",
+    }
+    for role, path in expected_paths.items():
+        binding = bindings[role]
+        _require_exact_fields(owner + f" {role} binding", binding, {"path", "sha256"})
+        if (binding["path"] != path or not isinstance(binding["sha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", binding["sha256"])):
+            raise ValueError(f"{owner} independent source binding drifted")
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(item, str) or not item for item in ref["scope_limitations"])):
+        raise ValueError(f"{owner} requires explicit scope limitations")
+    return rates
+
+
+def _normalize_fa3_parameter_reads(value, repository_root, hardware_id):
+    """Independent eager argument-read service and static compiled footprint."""
+    owner = "scheduling.fa3_parameter_reads"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 domain")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(value, owner)
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "model", "timer_domain", "source_program",
+        "region_bytes", "control_regions", "isolated_region_ns", "peer_region_ns",
+        "calibration", "validation", "reuse_validation", "main_parameter_regions",
+        "static_work", "combine_static_work", "evidence", "scope_limitations", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 2, "hardware_id": hardware_id,
+        "model": "eager_parameter_region_serial_queue_v1",
+        "timer_domain": "nsys_kernel_span_difference_with_globaltimer_body_validation",
+        "source_program": "vllm_0_30_fa3_sm90_gqa_bf16", "region_bytes": 64, "control_regions": 2}
+    if (any(ref[key] != item for key, item in expected.items())
+            or any(type(ref[key]) is not int for key in ("schema_version", "region_bytes", "control_regions"))):
+        raise ValueError(f"{owner} evidence boundary drifted")
+
+    def positive(item):
+        return (not isinstance(item, bool) and isinstance(item, (int, float))
+                and math.isfinite(item) and item > 0)
+
+    if not positive(ref["isolated_region_ns"]) or not positive(ref["peer_region_ns"]):
+        raise ValueError(f"{owner} requires positive physical service periods")
+    calibration = {}
+    if not isinstance(ref["calibration"], list) or len(ref["calibration"]) != 4:
+        raise ValueError(f"{owner} requires four independent endpoint cells")
+    for row in ref["calibration"]:
+        _require_exact_fields(owner + " calibration", row, {"resident_sms", "hold_cycles", "regions", "control_ns", "read_ns"})
+        if (any(type(row[k]) is not int for k in ("resident_sms", "hold_cycles", "regions"))
+                or row["regions"] != 60 or not positive(row["control_ns"])
+                or not positive(row["read_ns"]) or row["read_ns"] <= row["control_ns"]):
+            raise ValueError(f"{owner} invalid calibration cell")
+        key = (row["resident_sms"], row["hold_cycles"])
+        if key in calibration:
+            raise ValueError(f"{owner} duplicated calibration cell")
+        calibration[key] = (row["read_ns"] - row["control_ns"]) / 58
+    if set(calibration) != {(g, h) for g in (1, 132) for h in (0, 4096)}:
+        raise ValueError(f"{owner} incomplete endpoint domain")
+    isolated = statistics.median(calibration[1, h] for h in (0, 4096))
+    peer = (statistics.median(calibration[132, h] for h in (0, 4096)) - isolated) / 131
+    if (not math.isclose(ref["isolated_region_ns"], isolated, rel_tol=0, abs_tol=1e-9)
+            or not math.isclose(ref["peer_region_ns"], peer, rel_tol=0, abs_tol=1e-9)):
+        raise ValueError(f"{owner} rates disagree with independent endpoint derivation")
+    validation = set()
+    if not isinstance(ref["validation"], list) or len(ref["validation"]) != 16:
+        raise ValueError(f"{owner} incomplete independent validation")
+    for row in ref["validation"]:
+        _require_exact_fields(owner + " validation", row, {"resident_sms", "regions", "hold_cycles", "increment_ns"})
+        key = (row["resident_sms"], row["regions"], row["hold_cycles"])
+        if (any(type(x) is not int for x in key) or key in validation or not positive(row["increment_ns"])):
+            raise ValueError(f"{owner} invalid validation cell")
+        validation.add(key)
+        predicted = (row["regions"] - 2) * (isolated + (row["resident_sms"] - 1) * peer)
+        if abs(predicted - row["increment_ns"]) / row["increment_ns"] > .15:
+            raise ValueError(f"{owner} independent primitive validation gate failed")
+    if validation != {(g, n, h) for g in (1, 8, 32, 132) for n in (16, 60) for h in (0, 4096)}:
+        raise ValueError(f"{owner} validation domain drifted")
+    reuse = set()
+    if not isinstance(ref["reuse_validation"], list) or len(ref["reuse_validation"]) != 4:
+        raise ValueError(f"{owner} requires eager argument-reuse validation")
+    for row in ref["reuse_validation"]:
+        _require_exact_fields(owner + " reuse", row, {"resident_sms", "regions", "increments_ns_fixed_one_all"})
+        key = (row["resident_sms"], row["regions"])
+        times = row["increments_ns_fixed_one_all"]
+        if (any(type(x) is not int for x in key) or key in reuse
+                or not isinstance(times, list) or len(times) != 3 or not all(positive(x) for x in times)
+                or any(abs(x - times[2]) / times[2] > .2 for x in times[:2])):
+            raise ValueError(f"{owner} eager argument-reuse boundary failed")
+        reuse.add(key)
+    if reuse != {(g, n) for g in (1, 132) for n in (16, 60)}:
+        raise ValueError(f"{owner} incomplete argument-reuse domain")
+    regions = ref["main_parameter_regions"]
+    if type(regions) is not int or regions <= ref["control_regions"]:
+        raise ValueError(f"{owner} invalid source footprint")
+    if not isinstance(ref["static_work"], list) or len(ref["static_work"]) != 12:
+        raise ValueError(f"{owner} requires all retained GQA source variants")
+    tiles, symbols, entries, counts = set(), set(), set(), []
+    for row in ref["static_work"]:
+        _require_exact_fields(owner + " static source", row, {"tile", "regions", "source_symbol", "manifest_entry"})
+        tile, offsets, symbol = row["tile"], row["regions"], row["source_symbol"]
+        if (not isinstance(tile, list) or len(tile) != 3 or any(type(x) is not int or x <= 0 for x in tile)
+                or not isinstance(offsets, list) or not offsets
+                or any(type(x) is not int or x < 0 or x % 64 for x in offsets)
+                or offsets != sorted(set(offsets)) or not isinstance(symbol, str)
+                or "bfloat16_t" not in symbol or symbol in symbols
+                or type(row["manifest_entry"]) is not int or row["manifest_entry"] < 0
+                or row["manifest_entry"] in entries):
+            raise ValueError(f"{owner} invalid static source facts")
+        tiles.add(tuple(tile))
+        symbols.add(symbol)
+        entries.add(row["manifest_entry"])
+        counts.append(len(offsets))
+    if min(counts) != regions or max(counts) - regions > 1:
+        raise ValueError(f"{owner} common source footprint disagrees with static evidence")
+    combine_work = ref["combine_static_work"]
+    if not isinstance(combine_work, list) or len(combine_work) != 2:
+        raise ValueError(f"{owner} incomplete combine source domain")
+    combine_regions, combine_symbols = {}, set()
+    for row in combine_work:
+        _require_exact_fields(owner + " combine source", row, {
+            "physical_key", "regions", "source_symbol", "manifest_entry"})
+        key, offsets, symbol = row["physical_key"], row["regions"], row["source_symbol"]
+        if (not isinstance(key, list) or len(key) != 4 or any(type(x) is not int for x in key)
+                or tuple(key) not in ((8, 128, 32, 256), (16, 64, 16, 256))
+                or tuple(key) in combine_regions or not isinstance(offsets, list) or not offsets
+                or any(type(x) is not int or x < 0 or x % 64 for x in offsets)
+                or offsets != sorted(set(offsets)) or len(offsets) <= ref["control_regions"]
+                or not isinstance(symbol, str) or "FlashAttnFwdCombine" not in symbol
+                or "bfloat16_t" not in symbol or symbol in combine_symbols
+                or type(row["manifest_entry"]) is not int or row["manifest_entry"] < 0):
+            raise ValueError(f"{owner} invalid combine source footprint")
+        combine_regions[tuple(key)] = len(offsets)
+        combine_symbols.add(symbol)
+    if not isinstance(ref["evidence"], list) or len(ref["evidence"]) != 5:
+        raise ValueError(f"{owner} incomplete evidence bindings")
+    roles = set()
+    for row in ref["evidence"]:
+        _require_exact_fields(owner + " evidence", row, {"role", "path", "sha256", "size"})
+        if (row["role"] in roles or not isinstance(row["path"], str)
+                or not row["path"].startswith("profiler_output/") or ".." in row["path"].split("/")
+                or not isinstance(row["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", row["sha256"])
+                or type(row["size"]) is not int or row["size"] <= 0):
+            raise ValueError(f"{owner} invalid evidence provenance")
+        roles.add(row["role"])
+    if (roles != {"calibration", "cohort_validation", "reuse_validation", "static_manifest", "combine_static_manifest"}
+            or not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} missing provenance or scope")
+    return {"isolated_region_ns": float(isolated), "peer_region_ns": float(peer),
+            "control_regions": 2, "main_parameter_regions": regions,
+            "supported_main_tiles": tuple(sorted(tiles)), "combine_parameter_regions": combine_regions}
+
+
+def _normalize_cp_async_mbarrier_notification(value, repository_root, hardware_id):
+    """Independent shared notification cycles, with no copy payload service."""
+    owner = "scheduling.cp_async_mbarrier_notification"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 architecture")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "timer_domain", "producer_threads",
+        "arrival_kind", "residency_ctas_per_sm", "selection", "one_way_validation_fraction",
+        "roundtrip_midpoint_validation_fraction", "services", "measurements", "raw",
+        "source_sha256", "runner_sha256", "production_or_evaluation_duration_consumed", "scope_limitations"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 1, "hardware_id": hardware_id,
+        "mechanism": "isolated_cp_async_mbarrier_notification",
+        "timer_domain": "paired_same_CTA_clock64", "producer_threads": 128,
+        "arrival_kind": "cp.async.mbarrier.arrive.noinc", "residency_ctas_per_sm": 1,
+        "selection": "median_all_grid_hold_endpoint_first_events",
+        "one_way_validation_fraction": .1, "roundtrip_midpoint_validation_fraction": .05}
+    if (any(ref[k] != v for k, v in expected.items())
+            or any(type(ref[k]) is not int for k in ("schema_version", "producer_threads", "residency_ctas_per_sm"))):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+
+    def positive(x):
+        return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+
+    rows = ref["measurements"]
+    if not isinstance(rows, list) or len(rows) != 24:
+        raise ValueError(f"{owner} incomplete notification measurements")
+    cells = {}
+    for row in rows:
+        fields = ("consumer_threads", "signal", "grid_ctas", "producer_hold_cycles", "consumer_hold_cycles")
+        _require_exact_fields(owner + " measurement", row, set(fields) | {"points", "roundtrip_midpoint_error"})
+        key = tuple(row[k] for k in fields)
+        if any(type(x) is not int for x in key) or key in cells:
+            raise ValueError(f"{owner} invalid or duplicated notification cell")
+        points = row["points"]
+        if not isinstance(points, list) or len(points) != 3:
+            raise ValueError(f"{owner} missing notification endpoints/midpoint")
+        for point in points:
+            _require_exact_fields(owner + " point", point, {
+                "rounds", "total_cycles", "forward_cycles", "reverse_cycles"})
+            if (type(point["rounds"]) is not int or any(not positive(point[k])
+                    for k in ("total_cycles", "forward_cycles", "reverse_cycles"))):
+                raise ValueError(f"{owner} invalid notification cycles")
+        if [p["rounds"] for p in points] != [128, 256, 512]:
+            raise ValueError(f"{owner} notification repetition domain drifted")
+        times = [p["total_cycles"] for p in points]
+        period = (times[2] - times[0]) / 384
+        error = abs(times[1] - times[0] - 128 * period) / times[1]
+        if (period <= 0 or error > .05 or isinstance(row["roundtrip_midpoint_error"], bool)
+                or not isinstance(row["roundtrip_midpoint_error"], (int, float))
+                or not math.isfinite(row["roundtrip_midpoint_error"])
+                or not math.isclose(error, row["roundtrip_midpoint_error"], rel_tol=0, abs_tol=1e-12)):
+            raise ValueError(f"{owner} independent roundtrip midpoint failed")
+        cells[key] = points
+    if set(cells) != {(c, 2, g, p, q) for c in (128, 256) for g in (1, 32, 132)
+                      for p in (0, 512) for q in (0, 512)}:
+        raise ValueError(f"{owner} notification physical domain drifted")
+    services = ref["services"]
+    if not isinstance(services, list) or len(services) != 2:
+        raise ValueError(f"{owner} incomplete selected services")
+    result = {}
+    for row in services:
+        _require_exact_fields(owner + " service", row, {"consumer_threads", "forward_cycles", "reverse_cycles"})
+        count = row["consumer_threads"]
+        if type(count) is not int or count not in (128, 256) or count in result:
+            raise ValueError(f"{owner} invalid selected consumer domain")
+        domain = [points for key, points in cells.items() if key[0] == count]
+        selected = {}
+        for field in ("forward_cycles", "reverse_cycles"):
+            value = statistics.median(points[i][field] for points in domain for i in (0, 2))
+            if (not positive(row[field]) or row[field] != value
+                    or any(abs(p[field] / value - 1) > .1 for points in domain for p in points)):
+                raise ValueError(f"{owner} one-way service or independent validation failed")
+            selected[field] = float(value)
+        result[count] = selected
+    raw = ref["raw"]
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256"})
+    if (not isinstance(raw["path"], str)
+            or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h)
+                   for h in (raw["sha256"], ref["source_sha256"], ref["runner_sha256"]))
+            or not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} invalid notification provenance")
+    return result
+
+
+def _normalize_bf16_wgmma_enqueue(value, repository_root, hardware_id):
+    """Typed enqueue/suffix services and earliest coissued SS completion."""
+    owner = "FA3 WGMMA enqueue evidence"
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner, ref, {"schema_version", "hardware_id", "mechanism", "timer_domain",
+        "selection", "endpoint_repeats", "validation_repeats", "maximum_relative_tail_deviation",
+        "producer_scalar_or_global_payload", "enqueue_services", "retirement_tails", "measurements",
+        "raw", "source_sha256", "runner_sha256", "production_or_evaluation_duration_consumed", "scope_limitations",
+        "coissued_ss_first_retirement"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 2, "hardware_id": "nvidia_h200",
+        "mechanism": "isolated_bf16_wgmma_enqueue_and_retirement_suffix",
+        "timer_domain": "same_WG_clock64", "selection": "median_three_grids_single_WG_endpoint_cells",
+        "endpoint_repeats": [128, 512], "validation_repeats": 256, "maximum_relative_tail_deviation": .1}
+    if (hardware_id != "nvidia_h200" or any(ref[k] != v for k, v in expected.items())
+            or ref["producer_scalar_or_global_payload"] is not False
+            or any(type(ref[k]) is not int for k in ("schema_version", "validation_repeats"))):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+
+    def positive(x):
+        return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+
+    dimensions = ("ss_n", "ss_k16", "rs_n", "rs_k16", "grid_ctas", "active_warpgroups", "repeats")
+    events = ("ss_enqueue_cycles", "rs_enqueue_cycles", "ss_retirement_tail_cycles",
+              "rs_retirement_tail_cycles", "pair_rs_retirement_tail_cycles")
+    rows = ref["measurements"]
+    if not isinstance(rows, list) or len(rows) != 54:
+        raise ValueError(f"{owner} incomplete event controls")
+    cells = {}
+    for row in rows:
+        _require_exact_fields(owner + " event", row, set(dimensions) | set(events))
+        key = tuple(row[k] for k in dimensions)
+        if (any(type(x) is not int for x in key) or key in cells
+                or any(not positive(row[k]) for k in events)):
+            raise ValueError(f"{owner} invalid or duplicated event")
+        cells[key] = row
+    shapes = ((176, 8, 128, 11), (192, 4, 64, 12), (128, 8, 128, 8))
+    if set(cells) != {s + (g, w, r) for s in shapes for g in (1, 32, 132)
+                      for w in (1, 2) for r in (128, 256, 512)}:
+        raise ValueError(f"{owner} physical control domain drifted")
+    calibrated = [r for r in rows if r["active_warpgroups"] == 1 and r["repeats"] in (128, 512)]
+    domain = {("ss", 176, 8), ("ss", 192, 4), ("ss", 128, 8),
+              ("rs", 128, 11), ("rs", 64, 12), ("rs", 128, 8)}
+    services, tails = ref["enqueue_services"], ref["retirement_tails"]
+    if not isinstance(services, list) or len(services) != 6 or not isinstance(tails, list) or len(tails) != 2:
+        raise ValueError(f"{owner} incomplete typed services")
+    prefixes = {}
+    for service in services:
+        _require_exact_fields(owner + " prefix", service, {
+            "operand_source", "instruction_n", "k_steps", "enqueue_cycles"})
+        source, n, k = (service[x] for x in ("operand_source", "instruction_n", "k_steps"))
+        if (not isinstance(source, str) or type(n) is not int or type(k) is not int
+                or (source, n, k) not in domain or (source, n, k) in prefixes):
+            raise ValueError(f"{owner} invalid prefix opcode")
+        samples = [r for r in rows if (r[source + "_n"], r[source + "_k16"]) == (n, k)]
+        selected = statistics.median(r[source + "_enqueue_cycles"] for r in calibrated
+            if (r[source + "_n"], r[source + "_k16"]) == (n, k))
+        if (not positive(service["enqueue_cycles"]) or service["enqueue_cycles"] != selected
+                or any(selected > r[source + "_enqueue_cycles"] * 1.1 for r in samples)
+                or any(abs(r[source + "_enqueue_cycles"] / selected - 1) > .1
+                       for r in samples if r["active_warpgroups"] == 1)):
+            raise ValueError(f"{owner} enqueue floor validation failed")
+        prefixes[source, n, k] = float(selected)
+    suffixes = {}
+    for service in tails:
+        _require_exact_fields(owner + " suffix", service, {"operand_source", "instruction_n", "retirement_tail_cycles"})
+        n = service["instruction_n"]
+        if service["operand_source"] != "rs" or type(n) is not int or n not in (64, 128) or n in suffixes:
+            raise ValueError(f"{owner} only measured RS suffixes can be priced")
+        selected = statistics.median(r[k] for r in calibrated if r["rs_n"] == n
+            for k in ("rs_retirement_tail_cycles", "pair_rs_retirement_tail_cycles"))
+        if (not positive(service["retirement_tail_cycles"]) or service["retirement_tail_cycles"] != selected
+                or any(abs(r[k] / selected - 1) > .1 for r in rows if r["rs_n"] == n
+                       for k in ("rs_retirement_tail_cycles", "pair_rs_retirement_tail_cycles"))):
+            raise ValueError(f"{owner} RS suffix validation failed")
+        suffixes[n] = float(selected)
+    # An earliest completion is weaker than a whole-cohort barrier. The
+    # existing instrumented SS-only burst records both WGs in one CTA epoch;
+    # its three extra clock reads are removed with matched no-SS controls.
+    cohort = ref["coissued_ss_first_retirement"]
+    _require_exact_fields(owner + " first retirement", cohort, {
+        "selection", "timer_domain", "active_warpgroups", "extra_clock_count",
+        "validation_fraction", "measurements", "calibration", "services"})
+    if (cohort["selection"] != "grid132_repeats512_trials0_1_first_WG_minus_matched_extra_clocks"
+            or cohort["timer_domain"] != "same_CTA_clock64"
+            or type(cohort["active_warpgroups"]) is not int or cohort["active_warpgroups"] != 2
+            or type(cohort["extra_clock_count"]) is not int or cohort["extra_clock_count"] != 3
+            or isinstance(cohort["validation_fraction"], bool) or cohort["validation_fraction"] != .1):
+        raise ValueError(f"{owner} coissued first-retirement boundary drifted")
+    cohort_fields = ("instruction_n", "k_steps", "grid_ctas", "repeats", "trial")
+    cohort_cells = {}
+    if not isinstance(cohort["measurements"], list) or len(cohort["measurements"]) != 135:
+        raise ValueError(f"{owner} incomplete coissued first-retirement controls")
+    for row in cohort["measurements"]:
+        _require_exact_fields(owner + " first-retirement cell", row, set(cohort_fields) | {
+            "raw_first_completion_cycles", "empty_clock_cycles"})
+        key = tuple(row[k] for k in cohort_fields)
+        if (any(type(x) is not int for x in key) or key in cohort_cells
+                or not positive(row["raw_first_completion_cycles"])
+                or not positive(row["empty_clock_cycles"])
+                or row["raw_first_completion_cycles"] <= 3 * row["empty_clock_cycles"]):
+            raise ValueError(f"{owner} invalid coissued first-retirement cell")
+        cohort_cells[key] = row
+    ss_shapes = ((176, 8), (192, 4), (128, 8))
+    if set(cohort_cells) != {(n, k, g, r, t) for n, k in ss_shapes
+                            for g in (1, 32, 132) for r in (128, 256, 512) for t in range(5)}:
+        raise ValueError(f"{owner} coissued first-retirement domain drifted")
+    calibration_cells = {}
+    if not isinstance(cohort["calibration"], list) or len(cohort["calibration"]) != 3:
+        raise ValueError(f"{owner} incomplete pooled first-retirement calibration")
+    for row in cohort["calibration"]:
+        _require_exact_fields(owner + " first-retirement calibration", row, {
+            "instruction_n", "k_steps", "raw_first_completion_cycles", "empty_clock_cycles"})
+        n, k = row["instruction_n"], row["k_steps"]
+        if (type(n) is not int or type(k) is not int or (n, k) not in ss_shapes
+                or (n, k) in calibration_cells):
+            raise ValueError(f"{owner} invalid pooled first-retirement calibration")
+        # The pooled median of two equal-size trial populations lies between
+        # their medians; the raw-bound owner retains the exact pooled value.
+        trials = [cohort_cells[n, k, 132, 512, t] for t in (0, 1)]
+        for field in ("raw_first_completion_cycles", "empty_clock_cycles"):
+            if (not positive(row[field])
+                    or not min(x[field] for x in trials) <= row[field] <= max(x[field] for x in trials)):
+                raise ValueError(f"{owner} pooled first-retirement median is inconsistent")
+        calibration_cells[n, k] = row
+    first_completions = {}
+    if not isinstance(cohort["services"], list) or len(cohort["services"]) != 3:
+        raise ValueError(f"{owner} incomplete coissued first-retirement services")
+    for service in cohort["services"]:
+        _require_exact_fields(owner + " first-retirement service", service, {
+            "instruction_n", "k_steps", "first_completion_cycles"})
+        n, k = service["instruction_n"], service["k_steps"]
+        if (type(n) is not int or type(k) is not int or (n, k) not in ss_shapes
+                or (n, k, 2) in first_completions):
+            raise ValueError(f"{owner} invalid coissued first-retirement opcode")
+        calibration = calibration_cells[n, k]
+        selected = calibration["raw_first_completion_cycles"] - 3 * calibration["empty_clock_cycles"]
+        samples = [x for key, x in cohort_cells.items() if key[:2] == (n, k)]
+        if (not positive(service["first_completion_cycles"])
+                or service["first_completion_cycles"] != selected
+                or any(abs(selected / (x["raw_first_completion_cycles"] - 3 * x["empty_clock_cycles"]) - 1) > .1
+                       for x in samples)):
+            raise ValueError(f"{owner} coissued first-retirement validation failed")
+        first_completions[n, k, 2] = float(selected)
+    raw = ref["raw"]
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256"})
+    if (not isinstance(raw["path"], str) or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h)
+                   for h in (raw["sha256"], ref["source_sha256"], ref["runner_sha256"]))
+            or not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} invalid provenance")
+    return {"enqueue_cycles": prefixes, "pv_retirement_tail_cycles": suffixes,
+            "first_coissued_ss_completion_cycles": first_completions}
+
+
+def _normalize_bf16_ss_wgmma_busy_capacity(value, repository_root, hardware_id, clock_profile):
+    """Backlogged SS work/cycle, independent of its retirement latency."""
+    owner = "BF16 SS WGMMA busy capacity"
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(value, owner)
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "scope", "selection",
+        "validation_fraction", "peak_flops_per_sm_cycle", "measurements",
+        "qualification", "capture", "scope_limitations",
+        "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(ref, owner)
+    scope = {"dtype": "bf16", "operand_source": "ss", "instruction_m": 64,
+        "instruction_k": 16, "instruction_n": [128, 176], "k_steps": 8,
+        "active_warpgroups": [1, 2], "grids": [1, 132], "queues": [1, 4],
+        "cta_threads": 256, "shared_bytes": 196608}
+    if (hardware_id != "nvidia_h200" or ref["hardware_id"] != hardware_id
+            or type(ref["schema_version"]) is not int or ref["schema_version"] != 1
+            or ref["mechanism"] != "bf16_ss_backlogged_wgmma_busy_capacity"
+            or ref["scope"] != scope
+            or ref["selection"] != "maximum_all_queue4_work_per_core_cycle"
+            or ref["validation_fraction"] != .05):
+        raise ValueError(f"{owner} mechanism scope drifted")
+    for key in ("instruction_m", "instruction_k", "k_steps", "cta_threads", "shared_bytes"):
+        if type(ref["scope"][key]) is not int:
+            raise ValueError(f"{owner} scope requires integer geometry")
+    for key in ("instruction_n", "active_warpgroups", "grids", "queues"):
+        if any(type(x) is not int for x in ref["scope"][key]):
+            raise ValueError(f"{owner} scope requires integer geometry")
+    qualification = ref["qualification"]
+    _require_exact_fields(owner + " qualification", qualification, {
+        "path", "sha256", "timing_launches", "numeric_pattern_launches",
+        "records", "scientific_controls_passed"})
+    if (qualification["scientific_controls_passed"] is not True
+            or any(type(qualification[k]) is not int for k in (
+                "timing_launches", "numeric_pattern_launches", "records"))
+            or (qualification["timing_launches"], qualification["numeric_pattern_launches"],
+                qualification["records"]) != (288, 8, 114976)):
+        raise ValueError(f"{owner} incomplete scientific qualification")
+    for evidence in (ref["capture"], {k: qualification[k] for k in ("path", "sha256")}):
+        _require_exact_fields(owner + " evidence", evidence, {"path", "sha256"})
+        if (not isinstance(evidence["path"], str)
+                or not evidence["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+                or ".." in evidence["path"].split("/")
+                or not isinstance(evidence["sha256"], str)
+                or re.fullmatch("[0-9a-f]{64}", evidence["sha256"]) is None):
+            raise ValueError(f"{owner} invalid provenance")
+    def positive(x):
+        return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+    rows = ref["measurements"]
+    if not isinstance(rows, list) or len(rows) != 96:
+        raise ValueError(f"{owner} requires all96 independent endpoint periods")
+    periods = {}
+    for row in rows:
+        _require_exact_fields(owner + " period", row, {
+            "instruction_n", "queue", "grid", "active_warpgroups", "rotate", "trial",
+            "cycles_per_instruction", "ns_per_instruction"})
+        key = tuple(row[k] for k in (
+            "instruction_n", "queue", "grid", "active_warpgroups", "rotate", "trial"))
+        cycles, ns = row["cycles_per_instruction"], row["ns_per_instruction"]
+        if (any(type(x) is not int for x in key) or key in periods
+                or not positive(cycles) or not positive(ns)
+                or abs(cycles / ns * 1e9 / clock_profile["tensor_clock_hz"] - 1) > .05):
+            raise ValueError(f"{owner} invalid endpoint period or clock")
+        periods[key] = cycles, ns
+    expected = {(n, q, g, w, r, t) for n in (128, 176) for q in (1, 4)
+                for g in (1, 132) for w in (1, 2) for r in (0, 1) for t in range(3)}
+    if set(periods) != expected:
+        raise ValueError(f"{owner} incomplete physical domain")
+    peak = ref["peak_flops_per_sm_cycle"]
+    selected = max(2 * 64 * n * 16 / values[0]
+                   for (n, q, g, w, r, t), values in periods.items() if q == 4)
+    if not positive(peak) or not math.isclose(peak, selected, rel_tol=1e-12):
+        raise ValueError(f"{owner} selected capacity is not the independent maximum")
+    for (n, q, g, w, r, t), (cycles, ns) in periods.items():
+        rate = 2 * 64 * n * 16 / cycles
+        if rate > peak * 1.05 or (q == 4 and abs(rate / peak - 1) > .05):
+            raise ValueError(f"{owner} peak/control validation failed")
+        for unit in (0, 1):
+            samples = [periods[n, q, g, w, r, trial][unit] for trial in range(3)]
+            if (max(samples) - min(samples)) / statistics.median(samples) > .05:
+                raise ValueError(f"{owner} trial validation failed")
+    if (not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} missing transfer limitations")
+    return {"flops_per_sm_cycle": float(peak), "instruction_n": (128, 176),
+            "k_steps": 8, "active_warpgroups": (1, 2)}
+
+
+def _normalize_fa3_gqa_wgmma_batches(value, repository_root, hardware_id, clock_profile):
+    """Typed retirement/enqueue plus independently bounded SS busy work."""
+    owner = "scheduling.fa3_gqa_wgmma_batches"
+    if hardware_id != "nvidia_h200" or clock_profile is None:
+        raise ValueError(f"{owner} requires H200 independent active-clock evidence")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(value, owner)
+    ref = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", ref, {
+        "schema_version", "hardware_id", "mechanism", "timer_domain", "instruction_m",
+        "instruction_k", "selection", "midpoint_validation_fraction", "two_wg_validation_fraction",
+        "mixed_clock_validation_fraction", "batch_services", "raw", "executed_source_sha256",
+        "executed_runner_sha256", "generated_helper_sha256", "scope_limitations",
+        "production_or_evaluation_duration_consumed", "enqueue_reference", "ss_busy_capacity_reference"})
+    _require_no_duration_consumption(ref, owner)
+    expected = {"schema_version": 3, "hardware_id": hardware_id,
+        "mechanism": "isolated_bf16_wgmma_retirement_batches",
+        "timer_domain": "same_WG_clock64_globaltimer", "instruction_m": 64, "instruction_k": 16,
+        "selection": "median_three_grids_of_ns512_minus_ns128_over384",
+        "midpoint_validation_fraction": .05, "two_wg_validation_fraction": .1,
+        "mixed_clock_validation_fraction": .05}
+    if (any(ref[key] != item for key, item in expected.items())
+            or any(type(ref[key]) is not int for key in ("schema_version", "instruction_m", "instruction_k"))):
+        raise ValueError(f"{owner} mechanism boundary drifted")
+
+    def positive(item):
+        return (not isinstance(item, bool) and isinstance(item, (int, float))
+                and math.isfinite(item) and item > 0)
+
+    domain = {("ss", 176, 8): 88, ("ss", 192, 4): 96, ("ss", 128, 8): 64,
+              ("rs", 128, 11): 88, ("rs", 64, 12): 96, ("rs", 128, 8): 64}
+    batches = ref["batch_services"]
+    if not isinstance(batches, list) or len(batches) != len(domain):
+        raise ValueError(f"{owner} incomplete typed batch domain")
+    services, two_wg = {}, {}
+    for batch in batches:
+        _require_exact_fields(owner + " batch", batch, {
+            "operand_source", "instruction_n", "k_steps", "register_a_words_per_thread",
+            "accumulator_words_per_thread", "scalar_values_per_thread", "measurements",
+            "mixed_clock_validation"})
+        source, n, k = (batch[field] for field in ("operand_source", "instruction_n", "k_steps"))
+        if (not isinstance(source, str) or type(n) is not int or type(k) is not int
+                or (source, n, k) not in domain or (source, n, k) in services):
+            raise ValueError(f"{owner} invalid or duplicated typed batch")
+        key = source, n, k
+        footprints = {"register_a_words_per_thread": 4 * k if source == "rs" else 0,
+            "accumulator_words_per_thread": n // 2, "scalar_values_per_thread": domain[key]}
+        if any(type(batch[field]) is not int or batch[field] != count for field, count in footprints.items()):
+            raise ValueError(f"{owner} incompatible register footprint")
+        rows = batch["measurements"]
+        if not isinstance(rows, list) or len(rows) != 6:
+            raise ValueError(f"{owner} requires six grid/WG endpoints")
+        periods = {}
+        for row in rows:
+            _require_exact_fields(owner + " endpoint", row, {
+                "grid_ctas", "active_warpgroups", "ns_128", "ns_256", "ns_512"})
+            cell = row["grid_ctas"], row["active_warpgroups"]
+            times = tuple(row[f"ns_{repeats}"] for repeats in (128, 256, 512))
+            if (any(type(x) is not int for x in cell) or cell in periods
+                    or not all(positive(x) for x in times) or not times[0] < times[1] < times[2]):
+                raise ValueError(f"{owner} invalid batch endpoints")
+            period = (times[2] - times[0]) / 384
+            if abs(times[1] - (times[0] + 128 * period)) / times[1] > .05:
+                raise ValueError(f"{owner} independent midpoint validation failed")
+            periods[cell] = period * 1e-9
+        if set(periods) != {(g, w) for g in (1, 32, 132) for w in (1, 2)}:
+            raise ValueError(f"{owner} incomplete grid/WG domain")
+        services[key] = statistics.median(periods[g, 1] for g in (1, 32, 132))
+        two_wg[key] = statistics.median(periods[g, 2] for g in (1, 32, 132))
+        if not services[key] <= two_wg[key] <= 2 * services[key] * 1.1:
+            raise ValueError(f"{owner} inconsistent two-WG retirement")
+        clocks = batch["mixed_clock_validation"]
+        if not isinstance(clocks, list) or len(clocks) != 18:
+            raise ValueError(f"{owner} incomplete mixed-clock validation")
+        cells = set()
+        for row in clocks:
+            _require_exact_fields(owner + " mixed clock", row, {
+                "grid_ctas", "active_warpgroups", "repeats", "clock_hz_p50"})
+            cell = tuple(row[field] for field in ("grid_ctas", "active_warpgroups", "repeats"))
+            if (any(type(x) is not int for x in cell) or cell in cells
+                    or not positive(row["clock_hz_p50"])
+                    or abs(row["clock_hz_p50"] / clock_profile["tensor_clock_hz"] - 1) > .05):
+                raise ValueError(f"{owner} invalid independent mixed clock")
+            cells.add(cell)
+        if cells != {(g, w, r) for g in (1, 32, 132) for w in (1, 2) for r in (128, 256, 512)}:
+            raise ValueError(f"{owner} mixed-clock domain drifted")
+    raw = ref["raw"]
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256"})
+    if (not isinstance(raw["path"], str)
+            or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h)
+                   for h in (raw["sha256"], ref["executed_source_sha256"],
+                             ref["executed_runner_sha256"], ref["generated_helper_sha256"]))
+            or not isinstance(ref["scope_limitations"], list) or not ref["scope_limitations"]
+            or any(not isinstance(x, str) or not x for x in ref["scope_limitations"])):
+        raise ValueError(f"{owner} invalid mechanism provenance")
+    return {"retirement_s": services, "two_wg_period_s": two_wg,
+            "validated_active_warpgroups": (1, 2),
+            "ss_busy_capacity": _normalize_bf16_ss_wgmma_busy_capacity(
+                ref["ss_busy_capacity_reference"], repository_root, hardware_id, clock_profile),
+            "enqueue": _normalize_bf16_wgmma_enqueue(ref["enqueue_reference"], repository_root, hardware_id)}
+
+
+def _normalize_bf16_wgmma_tensor_service_clock(value, repository_root, hardware_id):
+    """Independent active clock and validated core-cycle service scope."""
+    owner = "scheduling.bf16_wgmma_tensor_service_clock"
+    if hardware_id != "nvidia_h200":
+        raise ValueError(f"{owner} requires its measured H200 architecture")
+    _require_exact_fields(owner, value, {
+        "reference_path", "reference_sha256", "production_or_evaluation_duration_consumed"})
+    reference = json.loads(_read_owned_reference(value, owner, hardware_id, repository_root))
+    _require_exact_fields(owner + " reference", reference, {
+        "schema_version", "hardware_id", "mechanism", "timer_domain", "source_boundary",
+        "selection", "dtype", "active_warpgroups", "instruction_m", "instruction_n",
+        "instruction_k", "measured_clock_hz", "measurements", "raw", "source_sha256",
+        "production_or_evaluation_duration_consumed", "scope_limitations", "single_wg_validation",
+        "mixed_core_cycle_validation"})
+    _require_no_duration_consumption(reference, owner)
+    expected = {"schema_version": 3, "hardware_id": hardware_id,
+        "mechanism": "isolated_bf16_wgmma_tensor_service_clock",
+        "timer_domain": "clock64_and_globaltimer_same_cta",
+        "source_boundary": "tensor_only_shared_operand_wgmma_no_attention",
+        "selection": "median_of_three_grid_clock_medians", "dtype": "bf16",
+        "active_warpgroups": 2, "instruction_m": 64, "instruction_n": 128,
+        "instruction_k": 16, "production_or_evaluation_duration_consumed": False}
+    if (any(reference[key] != item for key, item in expected.items())
+            or any(type(reference[key]) is not int for key in (
+                "schema_version", "active_warpgroups", "instruction_m", "instruction_n", "instruction_k"))):
+        raise ValueError(f"{owner} reference boundary drifted")
+    rows = reference["measurements"]
+    if not isinstance(rows, list) or len(rows) != 3:
+        raise ValueError(f"{owner} requires three independent grid points")
+    clocks = []
+    for row in rows:
+        _require_exact_fields(owner + " measurement", row, {"grid_ctas", "clock_hz_p50"})
+        clock = row["clock_hz_p50"]
+        if (type(row["grid_ctas"]) is not int or row["grid_ctas"] <= 0
+                or isinstance(clock, bool) or not isinstance(clock, (int, float))
+                or not math.isfinite(clock) or clock <= 0):
+            raise ValueError(f"{owner} clock must be finite and positive")
+        clocks.append(float(clock))
+    if [row["grid_ctas"] for row in rows] != [1, 32, 132]:
+        raise ValueError(f"{owner} grid evidence is incomplete or duplicated")
+    selected = reference["measured_clock_hz"]
+    if (isinstance(selected, bool) or not isinstance(selected, (int, float))
+            or not math.isfinite(selected) or selected <= 0
+            or not math.isclose(selected, statistics.median(clocks), rel_tol=0, abs_tol=0.001)):
+        raise ValueError(f"{owner} selected clock disagrees with mechanism measurements")
+    validation = reference["single_wg_validation"]
+    _require_exact_fields(owner + " single-WG validation", validation, {
+        "source_boundary", "active_warpgroups", "selection", "measurements", "raw",
+        "source_sha256", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(validation, owner)
+    if (validation["source_boundary"] != "single_active_wg_tensor_only_no_attention"
+            or type(validation["active_warpgroups"]) is not int or validation["active_warpgroups"] != 1
+            or validation["selection"] != "all_36_pure_tensor_cells_validation_only"
+            or not isinstance(validation["measurements"], list) or len(validation["measurements"]) != 36):
+        raise ValueError(f"{owner} single-WG evidence boundary drifted")
+    cells, single_clocks = set(), []
+    for row in validation["measurements"]:
+        dimensions = ("matrix_instructions", "reserved_scalar_values", "exp_variant", "grid_ctas")
+        _require_exact_fields(owner + " single-WG cell", row, set(dimensions) | {"clock_hz_p50"})
+        key = tuple(row[field] for field in dimensions)
+        rate = row["clock_hz_p50"]
+        if (any(type(row[field]) is not int for field in dimensions) or key in cells
+                or isinstance(rate, bool) or not isinstance(rate, (int, float))
+                or not math.isfinite(rate) or rate <= 0):
+            raise ValueError(f"{owner} invalid single-WG cell")
+        cells.add(key)
+        single_clocks.append(rate)
+    expected_cells = {(m, v, e, g) for m in (4, 8, 16) for v in (16, 64, 128)
+                      for e in (0, 1) for g in (1, 132)}
+    if cells != expected_cells or not min(single_clocks) <= selected <= max(single_clocks):
+        raise ValueError(f"{owner} single-WG validation does not cover the existing clock")
+    evidence_raw = validation["raw"]
+    _require_exact_fields(owner + " single-WG raw", evidence_raw, {"path", "sha256", "size"})
+    if (not isinstance(evidence_raw["path"], str)
+            or not evidence_raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in evidence_raw["path"].split("/")
+            or type(evidence_raw["size"]) is not int or evidence_raw["size"] <= 0
+            or not isinstance(evidence_raw["sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", evidence_raw["sha256"])
+            or not isinstance(validation["source_sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", validation["source_sha256"])):
+        raise ValueError(f"{owner} invalid single-WG provenance")
+    raw = reference["raw"]
+    _require_exact_fields(owner + " raw", raw, {"path", "sha256", "size"})
+    if (not isinstance(raw["path"], str)
+            or not raw["path"].startswith(f"profiler_output/microbench/{hardware_id}/")
+            or ".." in raw["path"].split("/")
+            or isinstance(raw["size"], bool) or not isinstance(raw["size"], int) or raw["size"] <= 0
+            or not isinstance(raw["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", raw["sha256"])
+            or not isinstance(reference["source_sha256"], str)
+            or not re.fullmatch("[0-9a-f]{64}", reference["source_sha256"])
+            or not isinstance(reference["scope_limitations"], list)
+            or not reference["scope_limitations"]
+            or any(not isinstance(item, str) or not item for item in reference["scope_limitations"])):
+        raise ValueError(f"{owner} provenance is invalid")
+    mixed = reference["mixed_core_cycle_validation"]
+    _require_exact_fields(owner + " mixed-core validation", mixed, {
+        "selection", "maximum_relative_clock_deviation", "measurements",
+        "core_cycle_roles", "source_records", "production_or_evaluation_duration_consumed"})
+    _require_no_duration_consumption(mixed, owner)
+    core_roles = ("compute_fma", "compute_sfu", "warp_issue", "compute_alu")
+    if (mixed["selection"] != "all_same_wg_mixed_cells_validation_only"
+            or mixed["maximum_relative_clock_deviation"] != .05
+            or mixed["core_cycle_roles"] != list(core_roles)
+            or mixed["source_records"] != ["raw", "single_wg_validation.raw"]
+            or not isinstance(mixed["measurements"], list) or len(mixed["measurements"]) != 42):
+        raise ValueError(f"{owner} mixed-core domain or evidence population drifted")
+    mixed_cells = set()
+    dimensions = ("active_warpgroups", "matrix_instructions", "scalar_values", "exp_variant", "grid_ctas")
+    for row in mixed["measurements"]:
+        _require_exact_fields(owner + " mixed-core cell", row, set(dimensions) | {"clock_hz_p50"})
+        key = tuple(row[k] for k in dimensions)
+        rate = row["clock_hz_p50"]
+        if (any(type(x) is not int for x in key) or key in mixed_cells
+                or isinstance(rate, bool) or not isinstance(rate, (int, float))
+                or not math.isfinite(rate) or rate <= 0
+                or abs(rate / selected - 1) > .05):
+            raise ValueError(f"{owner} mixed core clock fails independent range validation")
+        mixed_cells.add(key)
+    expected_mixed = {(1, m, v, e, g) for m in (4, 8, 16) for v in (16, 64, 128)
+                      for e in (0, 1) for g in (1, 132)}
+    expected_mixed |= {(2, 16, v, 1, g) for v in (64, 128) for g in (1, 32, 132)}
+    if mixed_cells != expected_mixed:
+        raise ValueError(f"{owner} mixed core evidence is incomplete")
+    return {"tensor_clock_hz": float(selected), "active_warpgroups": 2,
+            "core_cycle_roles": core_roles,
+            "validated_active_warpgroups": (1, 2),
+            "instruction_n": 128, "dtype": "bf16"}
 
 
 def _normalize_h200_fused_moe_w2_active_sm_clock(
@@ -3416,12 +5500,14 @@ def _normalize_metax_fused_moe_bm32_bf16_mma_occupancy(
         raise ValueError("MetaX BM32 Fused-MoE MMA baseline is invalid")
     if (provenance["capture_command"]
             != "MACA_VISIBLE_DEVICES=0 mma_accumulator_sweep"
-            or provenance["physical_device_id"] != 0
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
             or not isinstance(provenance["owner"], str)
             or not provenance["owner"]
-            or not isinstance(provenance["remote_snapshot"], str)
-            or not provenance["remote_snapshot"].startswith(
-                "/mnt/disk2/yxh/midlayer_hw_model/profiler_output/")
+            or (not isinstance(provenance["remote_snapshot"], str)
+                or not provenance["remote_snapshot"].strip()
+                or ".." in provenance["remote_snapshot"].split("/"))
             or not isinstance(provenance["recorded_pids"], list)
             or len(provenance["recorded_pids"]) != 2
             or any(isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0
@@ -3864,11 +5950,13 @@ def _normalize_fa_tile16_operand_completion(value, repository_root):
         })
     if (provenance["capture_commit"] != (
             "4ec3eb2c00769931ef3fd60de39a60c4ecaa6878")
-            or provenance["physical_device_id"] != 1
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
             or provenance["owner"] != "research/kernel-accuracy-fa"
-            or provenance["remote_snapshot"] != (
-                "/mnt/disk2/yxh/midlayer_hw_model/execution_snapshots/"
-                "fa_tile16_operand_completion_4ec3eb2c_20260908_r1")):
+            or (not isinstance(provenance["remote_snapshot"], str)
+                or not provenance["remote_snapshot"].strip()
+                or ".." in provenance["remote_snapshot"].split("/"))):
         raise ValueError("MetaX tile16 operand provenance drifted")
     for name in (
             "source_sha256", "binary_sha256", "disassembly_sha256",
@@ -3991,10 +6079,13 @@ def _load_metax_fa_tile16_operand_completion_d64_g16_p64(repository_root):
         "capture_commit", "physical_device_id", "owner",
         "remote_snapshot", "source_sha256", "binary_sha256", "raw_files",
     })
-    if (provenance["physical_device_id"] != 0
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
             or provenance["owner"] != "research/kernel-accuracy-fa"
-            or not provenance["remote_snapshot"].startswith(
-                "/mnt/disk2/yxh/midlayer_hw_model/worker_runs/")):
+            or (not isinstance(provenance["remote_snapshot"], str)
+                or not provenance["remote_snapshot"].strip()
+                or ".." in provenance["remote_snapshot"].split("/"))):
         raise ValueError(f"{owner} provenance scope drifted")
     for name in ("capture_commit", "source_sha256", "binary_sha256"):
         digest = provenance[name]
@@ -4506,7 +6597,7 @@ def _normalize_tensor_iterator_copy_task_latency_model(value):
     }
 
 
-def _normalize_register_reduction_dependency_cycles(value):
+def _normalize_register_reduction_dependency_cycles(value, repository_root, hardware_id):
     """Normalize isolated register-reduction and CTA-barrier mechanisms."""
 
     owner = "scheduling.register_reduction_dependency_cycles"
@@ -4522,7 +6613,7 @@ def _normalize_register_reduction_dependency_cycles(value):
         "threads_per_cta", "quad_reduction_width", "source_sha256",
         "report_sha256", "two_resident_reference_sha256", "entries",
     }
-    _require_exact_fields(owner, value, fields)
+    _require_fields_with_optional(owner, value, fields, {"additional_register_chains"})
     for name, expected in text_fields.items():
         if not _text_field_matches(name, value[name], expected):
             raise ValueError(f"{owner}.{name} must be {expected!r}")
@@ -4624,6 +6715,38 @@ def _normalize_register_reduction_dependency_cycles(value):
             normalized_entry["two_resident_demand_factors"] = (
                 normalized_factors)
         normalized_entries.append(normalized_entry)
+    additional_chains = []
+    if "additional_register_chains" in value:
+        binding = value["additional_register_chains"]
+        _require_exact_fields(owner + ".additional_register_chains", binding, {
+            "reference_path", "reference_sha256",
+            "production_or_evaluation_duration_consumed"})
+        reference = json.loads(_read_owned_reference(
+            binding, owner, hardware_id, repository_root))
+        if (reference["hardware_id"] != hardware_id
+                or reference["mechanism"] != "two_row_fp32_register_chains"
+                or reference["threads_per_cta"] != 128
+                or reference["lane_local_rows_per_thread"] != 2
+                or reference["timer_domain"] != "clock64_sm_cycles"
+                or reference["production_or_evaluation_duration_consumed"] is not False):
+            raise ValueError(f"{owner} additional register-chain domain differs")
+        widths = set()
+        if not isinstance(reference["entries"], list) or not reference["entries"]:
+            raise ValueError(f"{owner} additional register chains must be nonempty")
+        for entry in reference["entries"]:
+            _require_exact_fields(owner + ".additional_register_chains.entry", entry, {
+                "score_values_per_lane_local_row", "fp32_max_quad4_cycles",
+                "fp32_local_sum_cycles"})
+            width = entry["score_values_per_lane_local_row"]
+            if type(width) is not int or width <= 0 or width in widths:
+                raise ValueError(f"{owner} additional register-chain width invalid")
+            widths.add(width)
+            for field in ("fp32_max_quad4_cycles", "fp32_local_sum_cycles"):
+                number = entry[field]
+                if (isinstance(number, bool) or not isinstance(number, (int, float))
+                        or not math.isfinite(number) or number <= 0):
+                    raise ValueError(f"{owner} additional register-chain cycles invalid")
+            additional_chains.append(dict(entry))
     return {
         **text_fields,
         "threads_per_cta": 128,
@@ -4633,6 +6756,7 @@ def _normalize_register_reduction_dependency_cycles(value):
         "two_resident_reference_sha256": value[
             "two_resident_reference_sha256"],
         "entries": tuple(normalized_entries),
+        "additional_register_chains": tuple(additional_chains),
     }
 
 
@@ -9479,6 +11603,52 @@ class HWSpec:
                 self.hardware_id)
         else:
             self.fa3_mla_mechanisms = None
+        self.bf16_wgmma_tensor_service_clock = (
+            _normalize_bf16_wgmma_tensor_service_clock(
+                sched["bf16_wgmma_tensor_service_clock"], repository_root, self.hardware_id)
+            if "bf16_wgmma_tensor_service_clock" in sched else None)
+        self.fa3_parameter_reads = (
+            _normalize_fa3_parameter_reads(sched["fa3_parameter_reads"], repository_root, self.hardware_id)
+            if "fa3_parameter_reads" in sched else None)
+        self.fa3_gqa_wgmma_batches = (
+            _normalize_fa3_gqa_wgmma_batches(sched["fa3_gqa_wgmma_batches"], repository_root,
+                self.hardware_id, self.bf16_wgmma_tensor_service_clock)
+            if "fa3_gqa_wgmma_batches" in sched else None)
+        self.packed_bf16_conversion = (
+            _normalize_packed_bf16_conversion(sched["packed_bf16_conversion"], repository_root,
+                self.hardware_id) if "packed_bf16_conversion" in sched else None)
+        self.moe_align_shared_atomic_e128_ops_per_s = (
+            _normalize_moe_align_shared_atomic_e128(
+                sched["moe_align_shared_atomic_e128"], repository_root, self.hardware_id)
+            if "moe_align_shared_atomic_e128" in sched else None)
+        self.moe_align_fill_bytes_per_s = (
+            _normalize_moe_align_fill_bytes_per_s(
+                sched["moe_align_fill_bytes_per_s"], repository_root, self.hardware_id)
+            if "moe_align_fill_bytes_per_s" in sched else None)
+        self.moe_activation_mixed_stream = (
+            _normalize_moe_activation_mixed_stream(
+                sched["moe_activation_mixed_stream"], repository_root, self.hardware_id)
+            if "moe_activation_mixed_stream" in sched else None)
+        self.ss_ex2_busy_sharing = (
+            _normalize_ss_ex2_busy_sharing(sched["ss_ex2_busy_sharing"], repository_root,
+                self.hardware_id) if "ss_ex2_busy_sharing" in sched else None)
+        self.warp_integer_dependencies = (
+            _normalize_warp_integer_dependencies(sched["warp_integer_dependencies"], repository_root,
+                self.hardware_id) if "warp_integer_dependencies" in sched else None)
+        self.cp_async_mbarrier_notification = (
+            _normalize_cp_async_mbarrier_notification(sched["cp_async_mbarrier_notification"],
+                repository_root, self.hardware_id)
+            if "cp_async_mbarrier_notification" in sched else None)
+        if "fa3_gqa_compiled_dependencies" in sched:
+            self.fa3_gqa_compiled_dependencies, self.fa3_gqa_compiled_online_prefix = (
+                _normalize_fa3_gqa_compiled_dependencies(
+                    sched["fa3_gqa_compiled_dependencies"], repository_root, self.hardware_id))
+        else:
+            self.fa3_gqa_compiled_dependencies = self.fa3_gqa_compiled_online_prefix = None
+        self.async_copy_cold_ready = (
+            _normalize_async_copy_cold_ready(sched["async_copy_cold_ready"],
+                repository_root, self.hardware_id)
+            if "async_copy_cold_ready" in sched else None)
         if "block_fp8_gemm_tma_ring_service" in sched:
             self.block_fp8_gemm_tma_ring_service = (
                 _normalize_block_fp8_gemm_tma_ring_service(
@@ -9554,6 +11724,21 @@ class HWSpec:
                     sched["gemm_bf16_mma_saturation"], repository_root))
         else:
             self.gemm_bf16_mma_saturation = None
+        if "gemm_tensor_activity_clock" in sched:
+            self.gemm_tensor_activity_clock = _normalize_gemm_tensor_activity_clock(
+                sched["gemm_tensor_activity_clock"], repository_root, self.hardware_id)
+        else:
+            self.gemm_tensor_activity_clock = None
+        if "gemm_tensor_instruction_service" in sched:
+            self.gemm_tensor_instruction_service = _normalize_gemm_tensor_instruction_service(
+                sched["gemm_tensor_instruction_service"], repository_root, self.hardware_id)
+        else:
+            self.gemm_tensor_instruction_service = None
+        if "ordinary_u16_store_completion" in sched:
+            self.ordinary_u16_store_completion = _normalize_ordinary_u16_store_completion(
+                sched["ordinary_u16_store_completion"], repository_root, self)
+        else:
+            self.ordinary_u16_store_completion = None
         if "metax_fused_moe_bm32_bf16_mma_occupancy" in sched:
             self.metax_fused_moe_bm32_bf16_mma_occupancy = (
                 _normalize_metax_fused_moe_bm32_bf16_mma_occupancy(
@@ -9568,6 +11753,9 @@ class HWSpec:
                     repository_root, self.hardware_id))
         else:
             self.h200_fused_moe_w2_active_sm_clock = None
+        self.prepared_moe_operand_resources = (
+            _normalize_prepared_moe_operand_resources(sched["prepared_moe_operand_resources"], repository_root, self.hardware_id)
+            if "prepared_moe_operand_resources" in sched else None)
         if "fa_tile16_operand_completion" in sched:
             self.fa_tile16_operand_completion = (
                 _normalize_fa_tile16_operand_completion(
@@ -9620,7 +11808,8 @@ class HWSpec:
         if "register_reduction_dependency_cycles" in sched:
             self.register_reduction_dependency_cycles = (
                 _normalize_register_reduction_dependency_cycles(
-                    sched["register_reduction_dependency_cycles"]))
+                    sched["register_reduction_dependency_cycles"],
+                    repository_root, self.hardware_id))
         else:
             self.register_reduction_dependency_cycles = None
         if "fa2_local_spill_dependency_cycles" in sched:
@@ -11792,6 +13981,22 @@ class HWSpec:
 
         self.nominal_sm_freq_hz = float(clock_domains[model_clock_domain])
         self.nominal_dram_freq_hz = float(clock_domains[dram_clock_domain])
+        if "dram_finite_tma_read_stream_ramp" in sched:
+            binding = sched["dram_finite_tma_read_stream_ramp"]
+            self.dram_finite_tma_read_stream_ramp = _normalize_dram_finite_tma_read_stream_ramp(
+                binding, repository_root, self)
+            profiles = binding["additional_profiles"] if "additional_profiles" in binding else []
+            if not isinstance(profiles, list):
+                raise ValueError("TMA additional_profiles must be a list")
+            self.dram_finite_tma_read_stream_profiles = tuple(
+                _normalize_tma_balanced_read_profile(v, repository_root, self) for v in profiles)
+            scopes = [(tuple(v["threads_per_cta"]), tuple(v["balanced_operand_bytes"]))
+                for v in self.dram_finite_tma_read_stream_profiles]
+            if len(set(scopes)) != len(scopes):
+                raise ValueError("ambiguous balanced TMA profiles")
+        else:
+            self.dram_finite_tma_read_stream_ramp = None
+            self.dram_finite_tma_read_stream_profiles = ()
         if (self.memory_dependency_task_latency_model is not None
                 and self.nominal_sm_freq_hz
                 > self.memory_dependency_task_latency_model[
@@ -15687,6 +17892,31 @@ class HWSpec:
                 resolved = service
         return resolved
 
+    def cold_async_copy_ready_s(self, producers, path, payload_bytes):
+        """Return first-burst completion from a copy-only readiness probe.
+
+        Retain completion floors of measured cohorts no larger than the
+        demand. Taking their maximum preserves nondecreasing contention
+        without interpolating a producer-count curve or introducing a faster
+        response at a table boundary. This is a finite initial burst, not a
+        replacement steady-stream resource rate.
+        """
+        model = self.async_copy_cold_ready
+        if model is None:
+            raise NotImplementedError("cold async copy readiness has no mechanism evidence")
+        if path not in model["profiles"]:
+            raise ValueError("unknown cold async copy path")
+        if (type(payload_bytes) is not int
+                or not model["minimum_payload_bytes"] <= payload_bytes <= model["maximum_payload_bytes"]):
+            raise ValueError("cold async copy payload exceeds measured domain")
+        rows = model["profiles"][path]
+        if (type(producers) is not int or producers < rows[0]["producers"]
+                or producers > rows[-1]["producers"]):
+            raise ValueError("cold async copy producer count exceeds measured domain")
+        return max(row["latency_ns"] * 1e-9
+                   + payload_bytes * row["producers"] / row["aggregate_bandwidth_bytes_s"]
+                   for row in rows if row["producers"] <= producers)
+
     def cta_dispatch_cost_ns(self, grid_size):
         """Return the measured dispatch cost of this launch's CTA count.
 
@@ -15881,6 +18111,36 @@ class HWSpec:
                 "memory access-class lookup requires exactly one hardware "
                 f"capability, found {len(matches)} for {identity!r}")
         return matches[0]
+
+    def tma_balanced_finite_read_completion_s(self, *, threads_per_cta,
+            a_bytes, b_bytes, slots_per_operand, producers, read_bytes):
+        """Finite unique-read lower bound, or None outside measured physical scope.
+
+        Optimistic cohort normalization ignores address ordering and all cache
+        reuse beyond the caller's compulsory bytes. Fill/drain is included.
+        """
+        if any(type(v) is not int or v <= 0 for v in (threads_per_cta, a_bytes,
+                b_bytes, slots_per_operand, producers, read_bytes)):
+            raise ValueError("finite TMA geometry and bytes must be positive integers")
+        matches = []
+        for profile in self.dram_finite_tma_read_stream_profiles:
+            if (threads_per_cta not in profile["threads_per_cta"] or a_bytes != b_bytes
+                    or a_bytes not in profile["balanced_operand_bytes"]
+                    or slots_per_operand != profile["native_slots_per_operand"]
+                    or 2 * a_bytes * slots_per_operand > profile["maximum_shared_bytes"]
+                    or not profile["minimum_producers"] <= producers <= profile["maximum_producers"]):
+                continue
+            length = read_bytes / producers
+            lengths = profile["lengths_bytes_per_cta"]
+            if not lengths[0] <= length <= lengths[-1]:
+                continue
+            grid_key = next(g for g in profile["grids"] if g >= producers)
+            length_key = next(n for n in lengths if n >= length)
+            matches.append(read_bytes / (profile["dram_read_capacity_bytes_per_s"]
+                * profile["ramp"][grid_key, length_key]))
+        if len(matches) > 1:
+            raise ValueError("ambiguous balanced TMA completion scope")
+        return matches[0] if matches else None
 
     def dram_capacity_for_access(
             self, access_kind, *, active_units, sm_freq_hz, dram_freq_hz):

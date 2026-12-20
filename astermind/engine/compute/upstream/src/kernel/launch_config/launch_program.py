@@ -1,7 +1,7 @@
 """Typed source programs retained by production launch selection."""
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 
 class LaunchProgram:
@@ -323,17 +323,24 @@ class GpuCtaRasterProgram(LaunchProgram):
     instead widen one grid axis by the group and fold the other, so the grid
     shape states the group itself and a launch that exposes such a grid
     decodes its own map.  ``none`` is the direct grid raster.
+
+    ``cluster_m_group`` and ``cluster_n_group`` enumerate persistent output
+    cluster jobs. Their observed ``group_size`` is an integer, including
+    non-power-of-two widths, and the final band keeps its complete remainder.
+    The predictor supplies cluster tile counts rather than CTA tile counts;
+    the physical worker grid remains on LaunchConfig.
     """
 
     convention: str
     log_group: int
     serpentine: bool
     k_slices: int
+    group_size: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.convention not in (
                 "none", "cublaslt_m_group", "cutlass_n_group",
-                "cutlass_m_group"):
+                "cutlass_m_group", "cluster_m_group", "cluster_n_group"):
             raise ValueError("GPU CTA raster convention is unsupported")
         _require_non_negative_int(
             "GpuCtaRasterProgram.k_slices", self.k_slices, positive=True)
@@ -343,6 +350,15 @@ class GpuCtaRasterProgram(LaunchProgram):
             raise ValueError("GPU CTA raster group exceeds the launch domain")
         if not isinstance(self.serpentine, bool):
             raise TypeError("GpuCtaRasterProgram.serpentine must be boolean")
+        if self.is_cluster_grouped:
+            if self.group_size is None:
+                raise ValueError("cluster raster requires observed group_size")
+            _require_non_negative_int(
+                "GpuCtaRasterProgram.group_size", self.group_size, positive=True)
+            if self.log_group != 0:
+                raise ValueError("cluster raster uses group_size, not log_group")
+        elif self.group_size is not None:
+            raise ValueError("CTA raster does not accept cluster group_size")
         if self.convention == "none" and (
                 self.log_group or self.serpentine):
             raise ValueError(
@@ -351,8 +367,12 @@ class GpuCtaRasterProgram(LaunchProgram):
             raise ValueError(
                 "a grouped grid CTA raster has no serpentine reversal")
 
+    @property
+    def is_cluster_grouped(self) -> bool:
+        return self.convention in ("cluster_m_group", "cluster_n_group")
+
     def grid(self, m_tiles: int, n_tiles: int) -> Tuple[int, int, int]:
-        """Return the launch grid this map expects for a tile count."""
+        """Return the logical raster grid; persistent workers are separate."""
 
         for name, value in (
                 ("M tiles", m_tiles), ("N tiles", n_tiles)):
@@ -377,6 +397,24 @@ class GpuCtaRasterProgram(LaunchProgram):
         grid_x, grid_y, grid_z = self.grid(m_tiles, n_tiles)
         group = 1 << self.log_group
         schedule = []
+        if self.is_cluster_grouped:
+            group = self.group_size
+            along_m = self.convention == "cluster_m_group"
+            extent = m_tiles if along_m else n_tiles
+            other_extent = n_tiles if along_m else m_tiles
+            for slice_index in range(grid_z):
+                for band, start in enumerate(range(0, extent, group)):
+                    width = min(group, extent - start)
+                    other_order = (
+                        range(other_extent - 1, -1, -1)
+                        if self.serpentine and band % 2 else range(other_extent))
+                    for other in other_order:
+                        for local in range(width):
+                            m_index, n_index = (
+                                (start + local, other) if along_m
+                                else (other, start + local))
+                            schedule.append((m_index, n_index, slice_index))
+            return tuple(schedule)
         for slice_index in range(grid_z):
             for grid_row in range(grid_y):
                 for grid_column in range(grid_x):

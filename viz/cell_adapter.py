@@ -33,12 +33,9 @@ def capabilities():
     value['fast_roofline_defaults'] = {'tensor_percent':70, 'hbm_percent':96}
     value['fast_gpu_limits'] = {h['id']: h['fast_gpu_limit_per_satellite'] for h in catalog['hardware']}
     value['su_profiles'] = {h['id']: h for h in catalog['hardware']}
-    from astermind.engine.compute.fast_mode.hardware import Hardware
-    from src.kernel.hardware_spec import HWSpec
+    from astermind.engine.compute.offline.hardware import nominal_peaks
     for row in catalog['hardware']:
-        profile = Hardware.from_hardware_spec(HWSpec(upstream / row['file']))
-        row['roofline_peaks'] = dict(bf16_tflops=profile.bf16_flops/1e12,
-                                    hbm_tb_s=profile.nominal_hbm_bytes(row['id'])/1e12)
+        row['roofline_peaks'] = nominal_peaks(row['id'])
     value['hardware_details']={h['id']:yaml.safe_load((upstream/h['file']).read_text()) for h in catalog['hardware']}
     config = value['default_configuration']
     config.update(compute_mode='detail_mode', detail_prediction_method='auto',

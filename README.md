@@ -1,3 +1,5 @@
+The `fast_mode` configuration now uses Detail's Midlayer kernel predictor and dependency graph. The Fast results below are historical. Use commit `05550d1` to reproduce the retired grouped predictor. See the [execution and optimization plan](doc/detail-acceleration.md) in Chinese.
+
 **[V1 Fast W41](FAST-W41.md)**
 
 **[V1 Fast w26 · GLM-5.2 benchmark and run instructions](benchmark-w26/README.md)** · 1,078,610 requests in 3 h 22 min 52 s. The exact replay requires external workload and offline topology files.

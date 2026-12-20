@@ -10,15 +10,16 @@ from stage_probe import Sections, clock
 def attach(control, compute, mode):
     global work, steps
     work, steps = Sections(clock), []
-    inventory = Counter()
     for method in ("plan_step", "complete_step"):
         work.wrap(control, method, method)
     if mode == "detail":
         from astermind.engine.compute import runtime
         work.wrap(runtime, "prepare_scheduled_step", "build")
-        work.wrap(compute.execution, "predict_local_plan", "compute")
-        predict_plan = compute.execution.predict_local_plan
-        def observe_plan(plan):
+        work.wrap(compute.execution, "predict_plan", "compute")
+        inventory = Counter()
+        predict_plan = compute.execution.predict_plan
+
+        def observe_plan(plan, **kwargs):
             inventory.clear()
             for call in plan.calls:
                 spec = call.kernel_spec
@@ -26,14 +27,9 @@ def attach(control, compute, mode):
                 if getattr(spec, "variant", "") == "elementwise":
                     key += "/" + str(spec.attributes.get("operation")) + "/" + str(spec.dtype) + "/" + str(dict(spec.shape))
                 inventory[key] += 1
-            return predict_plan(plan)
-        compute.execution.predict_local_plan = observe_plan
-        work.wrap(compute, "_local_plans", "communication")
-    else:
-        work.wrap(compute.predictor, "estimate", "compute")
-        if compute.network:
-            work.wrap(compute.network, "price", "communication")
-            work.wrap(compute.network, "runtime_plan", "communication")
+            return predict_plan(plan, **kwargs)
+
+        compute.execution.predict_plan = observe_plan
     work.wrap(compute, "predict", "schedule_and_pack")
     original = compute.predict
 
@@ -44,14 +40,11 @@ def attach(control, compute, mode):
         row = dict(tokens=step.schedule.token_count, calls=len(getattr(result, "calls", {})),
                    ns=work.times-before,rows=phases)
         if mode == "detail":
-            row["kernels"] = dict(inventory)
-        else:
-            row.update(stage_compute_s=result.stage_compute_s, communication_s=result.communication_s)
-            if compute.network and not compute.network.live:
-                program = compute.network.pricing.program
-                row["stage_transfers"] = [dict(Counter(
-                    t.role for t in stage if t.payload(result,program.tp))) for stage in program.stages]
-                row["layers"] = len(compute.predictor.layers)
+            calls = result.calls
+            if isinstance(calls, dict):
+                row["kernels"] = dict(inventory)
+            else:
+                row["kernels"] = dict(Counter(call.kernel_spec.kind.value for call in calls))
         steps.append(row)
         return result
     compute.predict = predict
@@ -69,7 +62,7 @@ def instrument():
     path = Path("astermind/engine/compute/upstream/src/serving/backend/vllm_scheduler_process.py")
     source = path.read_text()
     for anchor, addition in [
-        ('            cell_compute = {"fast": CellCompute, "detail": DetailCompute}[mode](config, control_plane, paths)',
+        ('            cell_compute = DetailCompute(config, control_plane, paths)',
          "            import experiment_probe\n            experiment_probe.attach(control_plane, cell_compute, mode)"),
         ('        elif name == "close":', '            if cell_compute is not None:\n                experiment_probe.save()')]:
         assert source.count(anchor) == 1
@@ -128,7 +121,7 @@ def measure(data, mode, model, row, tokens):
         rec.update(run_ns=clock()-begin, status=result["status"], worker=scheduler.cell_worker.cell_compute_pid,
                    batches=scheduler.cell_worker.cell_batches, timeline=result["measurement"]["timeline_granularity"],
                    output_tokens=sim.request_view(req["id"])["generated_tokens"],
-                   method=scheduler.detail_config.compute_mode if scheduler.detail_config else "fast_mode")
+                   method=scheduler.execution.prediction_method)
         assert rec["worker"]!=os.getpid() and rec["status"]=="completed" and rec["output_tokens"]==tokens
         rec["simulated_e2e_ns"] = result["requests"][req["id"]]["metrics"]["e2e_ns"]
         if summary is not None:

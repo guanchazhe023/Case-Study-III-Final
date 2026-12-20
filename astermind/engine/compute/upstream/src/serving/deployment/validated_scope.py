@@ -1042,10 +1042,10 @@ def is_qwen3_moe_dp_sp_source_scope(pool, model: ModelConfig) -> bool:
 def is_gqa_pd_source_scope(deployment: DeploymentPlan, model: ModelConfig) -> bool:
     """Independent GQA source geometry at both PD endpoints.
 
-    Computation uses the shared rank-local Qwen modules and PP coordinator;
+    Computation uses the shared rank-local Qwen/Llama modules and PP coordinator;
     transport mapping is validated separately, without a pair whitelist.
     """
-    if (deployment.mode != "pd_disagg" or model.model_type not in ("qwen3", "qwen3_moe")
+    if (deployment.mode != "pd_disagg" or model.model_type not in ("qwen3", "qwen3_moe", "llama")
             or model.attention_layout != "standard_gqa"
             or model.compute_dtype != "bf16" or model.weight_dtype != "bf16"):
         return False
@@ -1054,6 +1054,9 @@ def is_gqa_pd_source_scope(deployment: DeploymentPlan, model: ModelConfig) -> bo
     for pool in deployment.worker_pools.values():
         config = pool.parallel_plan.config
         tp = config.tensor_parallel_size
+        if model.model_type == "llama" and (
+                config.worker_count != 1 or config.enable_expert_parallel):
+            return False
         if is_qwen3_moe_dp_sp_source_scope(pool, model):
             continue
         if (pool.hardware_id not in ("nvidia_a800", "nvidia_h200")

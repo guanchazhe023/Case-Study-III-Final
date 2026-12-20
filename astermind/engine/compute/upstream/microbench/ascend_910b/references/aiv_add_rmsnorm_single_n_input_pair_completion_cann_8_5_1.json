@@ -30,7 +30,7 @@
     "benchmark_scope_limit": "the probe isolates pair completion and intentionally omits the production Cast between the two waits"
   },
   "capture_baseline": "b173c2011ed5bb0b0d3097dff5e89ad9a50e74ff",
-  "source_snapshot_path": "/gpfs/midlayer_yxh/deployments/midlayer-add-rms-pair-b173c201-20260831",
+  "source_snapshot_path": "/capture-workspace/deployments/midlayer-add-rms-pair-b173c201-20260831",
   "source_snapshot_files_sha256": {
     "add_rmsnorm_input_pair_kernel.cpp": "3ca9d04d7d71f9a2333afd3edbd19ff455ee42e7783a8d15aa8dc18d6b41a06e",
     "add_rmsnorm_input_pair_main.cpp": "0286a019dd8214d79a73eb66fbbd280deb22ff399e5bddb66d2c50600d7a417b",
@@ -38,7 +38,7 @@
     "add_rmsnorm_input_pair_runner.py": "fdb18edee6d58dc1e5ebbc02416a396a377e6242294b9d3d754b2d0f6e735b85"
   },
   "benchmark_binary_sha256": "2f9ed355bcb5e27a08644d0440f2093afcaf06b949f3cf23f671c9d10af20f00",
-  "capture_command": "python3 add_rmsnorm_input_pair_runner.py --binary /mnt/gpfs/midlayer_yxh/deployments/midlayer-add-rms-pair-b173c201-20260831/build2/add_rmsnorm_input_pair_bench --device-id 4 --run-id <run_id>",
+  "capture_command": "python3 add_rmsnorm_input_pair_runner.py --binary /capture-workspace/midlayer_capture/deployments/midlayer-add-rms-pair-b173c201-20260831/build2/add_rmsnorm_input_pair_bench --device-id 4 --run-id <run_id>",
   "raw_artifacts": [
     {
       "path": "profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_b173c201_d4_r1/raw.csv",

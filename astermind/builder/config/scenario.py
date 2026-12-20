@@ -183,9 +183,6 @@ class SimulationConfig(ComputeModeConfig):
                 if cell.deployment != "colocated" or cell.parallel.sp != 1:
                     raise ValueError(f"fast_mode requires colocated SP1 in Cell {cell.id}")
                 override = self.communication.cell_policies.get(cell.id)
-                intra_mode = (override and override.intra_mode) or self.communication.intra_mode
-                if intra_mode != "surrogate":
-                    raise ValueError(f"fast_mode requires surrogate intra communication in Cell {cell.id}")
                 if cell.parallel.dp > 1 and self.communication.ep_strategy != "direct":
                     raise ValueError(f"fast_mode requires direct EP in Cell {cell.id}")
                 if cell.scheduler_adapter not in ("auto", "vllm_0_30"):

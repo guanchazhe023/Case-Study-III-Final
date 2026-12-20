@@ -15,6 +15,27 @@ _ROUTE_STAGES = {
 }
 
 
+def normalize_transfer_bandwidth_segments(segments, start, end, byte_count):
+    """Validate optional constant-rate byte spans of one physical transfer."""
+    if not isinstance(segments, (tuple, list)):
+        raise TypeError("transfer bandwidth segments require an explicit array")
+    normalized = tuple(tuple(row) for row in segments)
+    previous = start
+    for row in normalized:
+        if (len(row) != 3 or any(isinstance(value, bool)
+                or not isinstance(value, (int, float)) or not math.isfinite(value) for value in row)):
+            raise ValueError("transfer bandwidth segments require finite start/end/bytes")
+        a, b, count = row
+        if a < previous or b <= a or b > end or count <= 0:
+            raise ValueError("transfer bandwidth segments must be ordered within their envelope")
+        previous = b
+    if normalized and (not math.isclose(normalized[0][0], start, rel_tol=1e-12, abs_tol=1e-15)
+            or not math.isclose(normalized[-1][1], end, rel_tol=1e-12, abs_tol=1e-15)
+            or not math.isclose(math.fsum(row[2] for row in normalized), byte_count, rel_tol=1e-12, abs_tol=1e-9)):
+        raise ValueError("transfer bandwidth segments disagree with envelope or payload bytes")
+    return normalized
+
+
 def normalize_transfer_reserved_resource_ids(
     resource_id: str,
     link: str,
@@ -24,19 +45,24 @@ def normalize_transfer_reserved_resource_ids(
         raise TypeError(
             "transfer reserved_resource_ids must be a list or tuple")
     resources = tuple(values)
-    if (len(resources) != 3
+    if (len(resources) not in (3, 4)
             or any(not isinstance(item, str) or not item
                    for item in resources)):
         raise ValueError(
-            "P2P transfer reserved resources require two endpoints and one "
-            "fabric resource")
+            "P2P transfer reserved resources require two endpoints and a fabric or node TX/RX")
     if len(resources) != len(set(resources)):
         raise ValueError("transfer reserved_resource_ids must be unique")
     fabric_resource = f"communication:fabric:{resource_id}"
-    if resources[-1] != fabric_resource:
+    if len(resources) == 4:
+        if (link != "infiniband" or not resources[2].startswith("communication:infiniband:node:")
+                or not resources[2].endswith(":tx")
+                or not resources[3].startswith("communication:infiniband:node:")
+                or not resources[3].endswith(":rx")):
+            raise ValueError("node-port transfer requires directional InfiniBand TX/RX identities")
+    elif resources[-1] != fabric_resource:
         raise ValueError(
             "transfer reserved resources must end with its fabric resource")
-    endpoint_resources = resources[:-1]
+    endpoint_resources = resources[:2]
     if any(
             not resource.startswith("communication:endpoint:")
             or not resource.endswith(f":{link}")
@@ -138,8 +164,11 @@ class TransferTraceEntry:
     byte_count: int
     start_time_s: float
     end_time_s: float
+    bandwidth_segments: Tuple[Tuple[float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "bandwidth_segments", normalize_transfer_bandwidth_segments(
+            self.bandwidth_segments, self.start_time_s, self.end_time_s, self.byte_count))
         for name in (
                 "transfer_id", "payload", "source_pool_id",
                 "destination_pool_id", "resource_id", "link"):
@@ -249,15 +278,34 @@ class ScheduleTrace:
     entries: Tuple[ScheduleTraceEntry, ...]
     route_decisions: Tuple[RouteDecision, ...]
     transfers: Tuple[TransferTraceEntry, ...]
+    observation_end_time_s: float | None
+    pending_entries: Tuple[ScheduleTraceEntry, ...]
 
     def __init__(
         self,
         entries: Iterable[ScheduleTraceEntry],
         route_decisions: Iterable[RouteDecision] = (),
         transfers: Iterable[TransferTraceEntry] = (),
+        *,
+        observation_end_time_s: float | None = None,
+        pending_entries: Iterable[ScheduleTraceEntry] = (),
     ):
         normalized = tuple(entries)
-        if not normalized:
+        if observation_end_time_s is not None and (isinstance(observation_end_time_s, bool)
+                or not isinstance(observation_end_time_s, (int, float))
+                or not math.isfinite(observation_end_time_s) or observation_end_time_s <= 0):
+            raise ValueError("observation end must be finite and positive")
+        pending = tuple(pending_entries)
+        if pending and observation_end_time_s is None:
+            raise ValueError("pending entries require an explicit observation end")
+        if any(not isinstance(entry, ScheduleTraceEntry) for entry in pending):
+            raise TypeError("pending entries must be ScheduleTraceEntry objects")
+        if observation_end_time_s is not None:
+            if any(entry.end_time_s > observation_end_time_s for entry in normalized):
+                raise ValueError("completed observation entries exceed its cutoff")
+            if any(not entry.start_time_s < observation_end_time_s < entry.end_time_s for entry in pending):
+                raise ValueError("pending entries must straddle the observation cutoff")
+        if not normalized and observation_end_time_s is None:
             raise ValueError("ScheduleTrace requires at least one entry")
         if any(not isinstance(entry, ScheduleTraceEntry)
                for entry in normalized):
@@ -274,10 +322,14 @@ class ScheduleTrace:
         object.__setattr__(self, "entries", normalized)
         object.__setattr__(self, "route_decisions", normalized_decisions)
         object.__setattr__(self, "transfers", normalized_transfers)
+        object.__setattr__(self, "observation_end_time_s", observation_end_time_s)
+        object.__setattr__(self, "pending_entries", pending)
 
     def __iter__(self) -> Iterator[ScheduleTraceEntry]:
         return iter(self.entries)
 
     @property
     def end_time_s(self) -> float:
+        if self.observation_end_time_s is not None:
+            return self.observation_end_time_s
         return max(entry.end_time_s for entry in self.entries)

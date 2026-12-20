@@ -3,7 +3,7 @@
   "hardware_id": "ascend_910b",
   "software_revision": "CANN 8.5.1",
   "capture_baseline": "090ea17ba73d720048b00e48e9bb7c8b65b0b395",
-  "capture_source_snapshot": "/gpfs/midlayer_yxh/execution_snapshots/090ea17b-elementwise-tbuf-20260906",
+  "capture_source_snapshot": "/capture-workspace/execution_snapshots/090ea17b-elementwise-tbuf-20260906",
   "service": "aiv_single_tbuf_lifecycle",
   "request_size_unit": "buffer_bytes",
   "service_time_unit": "ns_per_request_per_aiv",
@@ -40,14 +40,14 @@
     "derivation": "one source InitBuffer call at the exact measured allocation; allocation bytes select the service domain but are not scalar operations"
   },
   "device": {
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 3,
     "model": "910B2",
     "pci_bus_id": "0000:02:00.0"
   },
   "campaign": {
-    "owner": "kernel-accuracy-vector",
+    "owner": "capture-owner-4c0f2645f650",
     "independent_runs": 3,
     "balanced_trials_per_run": 36,
     "amplification_iterations": 64,

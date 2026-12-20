@@ -7,7 +7,8 @@ from astermind.common.bootstrap import activate
 activate()
 from astermind.engine.cell_events import CellRequest
 from astermind.engine.clock import Time
-from astermind.engine.compute.cell_compute import CellTiming
+from astermind.engine.compute.cell_compute import TimedCall, TimedPlan
+from src.kernel.kernel_spec import KernelKind
 from astermind.engine.compute.placement import RankPlacement
 from astermind.engine.compute.request_worker import LocalQueue, RequestWorker
 from astermind.engine.request_driver import select_request_paths
@@ -79,8 +80,14 @@ class RequestWorkerTests(TestCase):
         self.control = Scheduler()
         net = NS(cell_id="c", placements=[RankPlacement("c","main",0,"sat","gpu")],
                  live=False, network=None, policy=None)
-        compute = NS(network=net, predict=lambda step: CellTiming(
-            (step.schedule.token_count,), (), (1e-8,), 0., None))
+        pool = NS(parallel_plan=NS(config=NS(data_parallel_size=1)),
+                  physical_ranks_for_pipeline_stage=lambda stage: (0,))
+        call = TimedCall("v", "main", 0, KernelKind.VECTOR, ("gpu",), 1e-8, "card", None)
+        compute = NS(network=net, config=NS(data_parallel_size=1),
+                     execution=NS(deployment=NS(worker_pools={"main": pool}),
+                                  host_runtime_prepare_profiles=None, host_launch_profiles=None),
+                     predict=lambda step: TimedPlan({"v": call}, ((("v", 0), (), 0, None),),
+                                                    {"step": step.schedule.step_id}, {}))
         self.audit = Mock()
         self.worker = RequestWorker(self.control, compute,
                                     dict(max_model_len=1024, capacity=100, storage=False), self.audit)
@@ -100,7 +107,7 @@ class RequestWorkerTests(TestCase):
         def run(compact):
             worker = self.worker
             if not compact:
-                worker.batch_executor.private_completion = None
+                worker.batch_executor.records = []
             packets = []
             for now, limit, arrivals in [(0, 5, [arrival("a", 0, 5)]),
                                          (5, 10, [arrival("b", 5, 2)]),
@@ -156,19 +163,7 @@ class RequestWorkerTests(TestCase):
         self.assertIsNone(select_request_paths(NS(config=cfg)))
 
     def test_detail_dag_streams_without_yielding_each_token(self):
-        from astermind.engine.compute.cell_compute import DetailCompute, TimedCall, TimedPlan
-        from src.kernel.kernel_spec import KernelKind
-
-        pool = NS(parallel_plan=NS(config=NS(data_parallel_size=1)),
-                  physical_ranks_for_pipeline_stage=lambda stage: (0,))
-        compute = DetailCompute.__new__(DetailCompute)
-        compute.config = NS(data_parallel_size=1)
-        compute.network = self.worker.transport.net
-        compute.execution = NS(deployment=NS(worker_pools={"main": pool}),
-                               host_runtime_prepare_profiles=None, host_launch_profiles=None)
-        call = TimedCall("v", "main", 0, KernelKind.VECTOR, ("gpu",), 1e-8, "card", None)
-        compute.predict = lambda step: TimedPlan({"v": call}, ((("v", 0), (), 0, None),),
-                                                 {"step": step.schedule.step_id}, {})
+        compute = self.worker.backend.compute
         for stream in (True, False):
             worker = RequestWorker(Scheduler(), compute, dict(
                 max_model_len=128, capacity=100, storage=False, stream_outputs=stream), self.audit)

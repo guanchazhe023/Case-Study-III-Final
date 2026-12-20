@@ -1680,21 +1680,21 @@
      "source": "fa3_wgmma_service.cu",
      "source_sha256": "a6cfce6ed71fff6c082c2281cb621238da224441a62fffb5d1fdda7199b94823",
      "binary_sha256": "0ac7eba2f28f12bf88fe665fd84f7b578a04aa10afcc3f7014af2e89a538c13e",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_wgmma_service",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_wgmma_service",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_softmax_step": {
      "source": "fa3_softmax_step.cu",
      "source_sha256": "ad95854cb5c2d9f6f54b152e90c5a10c3e8d209e6dda706c0ebd8053af4154a6",
      "binary_sha256": "1a7ecb1a6dbbe487925a5816f61235e0090e13fdc2446d78b03b9f74f3948aa2",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_softmax_step",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_softmax_step",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_paged_kv_stream": {
      "source": "fa3_paged_kv_stream.cu",
      "source_sha256": "eb5f8e40a50a663df6f89fb6d1a3ccf8e40c66c7ba79ac52976c3c0ab2dedaf0",
      "binary_sha256": "8989551e867d022a19c829414a33f7ba46387c7fd707092b3f0ceedc34be9916",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_paged_kv_stream",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_r1/bin/fa3_paged_kv_stream",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     }
    },
@@ -1711,7 +1711,7 @@
    "device": {
     "index": 2,
     "name": "NVIDIA H200",
-    "uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+    "uuid": "capture-device-077372b98985",
     "pci_bus_id": "00000000:5C:00.0",
     "driver_version": "575.57.08",
     "memory_used_mib": 4
@@ -1774,21 +1774,21 @@
      "source": "fa3_wgmma_service.cu",
      "source_sha256": "72b5d49adf6c7c73d2edf6563978d453e3e5802d5cb77f0406d75e6b245495f9",
      "binary_sha256": "b57eb49955e172a3a9a5bbce25fda4d43df300c88754b1d0d061a09795a8ffd0",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_wgmma_service",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_wgmma_service",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_softmax_step": {
      "source": "fa3_softmax_step.cu",
      "source_sha256": "ad95854cb5c2d9f6f54b152e90c5a10c3e8d209e6dda706c0ebd8053af4154a6",
      "binary_sha256": "36549135fc395962087825d38971692564b4701735d12a25ac67cd966288b7aa",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_softmax_step",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_softmax_step",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_paged_kv_stream": {
      "source": "fa3_paged_kv_stream.cu",
      "source_sha256": "eb5f8e40a50a663df6f89fb6d1a3ccf8e40c66c7ba79ac52976c3c0ab2dedaf0",
      "binary_sha256": "35ff6dda5d63cac048bbe623133b3c4ed576ac670f90a9680421ab9eb53b7e05",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_paged_kv_stream",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_k36/bin/fa3_paged_kv_stream",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     }
    },
@@ -1805,7 +1805,7 @@
    "device": {
     "index": 2,
     "name": "NVIDIA H200",
-    "uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+    "uuid": "capture-device-077372b98985",
     "pci_bus_id": "00000000:5C:00.0",
     "driver_version": "575.57.08",
     "memory_used_mib": 4
@@ -1868,21 +1868,21 @@
      "source": "fa3_wgmma_service.cu",
      "source_sha256": "72b5d49adf6c7c73d2edf6563978d453e3e5802d5cb77f0406d75e6b245495f9",
      "binary_sha256": "4c8768820560557e62ed28a76b4c05d15fd12fbb64672e7b702bd259ff23f79a",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_wgmma_service",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_wgmma_service.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_wgmma_service",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_softmax_step": {
      "source": "fa3_softmax_step.cu",
      "source_sha256": "ad95854cb5c2d9f6f54b152e90c5a10c3e8d209e6dda706c0ebd8053af4154a6",
      "binary_sha256": "30c002274b5d997eb1885bd150da84fa89a0823f3601dc0b00acd39fa589dfef",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_softmax_step",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_softmax_step.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_softmax_step",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     },
     "fa3_paged_kv_stream": {
      "source": "fa3_paged_kv_stream.cu",
      "source_sha256": "eb5f8e40a50a663df6f89fb6d1a3ccf8e40c66c7ba79ac52976c3c0ab2dedaf0",
      "binary_sha256": "27946997038fcf168037ffb43a77736224bebfcabccbccf6ba59aed2873edf85",
-     "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_paged_kv_stream",
+     "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode=arch=compute_90,code=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp10_fa3_mla/src/microbench/nvidia_h200/operators/flash_attn/fa3_paged_kv_stream.cu -o /capture-public/h200_microbench/wp10_fa3_mla/mech_ring3073/bin/fa3_paged_kv_stream",
      "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86"
     }
    },
@@ -1899,7 +1899,7 @@
    "device": {
     "index": 2,
     "name": "NVIDIA H200",
-    "uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+    "uuid": "capture-device-077372b98985",
     "pci_bus_id": "00000000:5C:00.0",
     "driver_version": "575.57.08",
     "memory_used_mib": 4

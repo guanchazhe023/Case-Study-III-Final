@@ -5,6 +5,7 @@ from src.kernel.prediction_cache import RuntimeCache
 from collections import OrderedDict
 from functools import wraps
 import dataclasses
+from bisect import bisect_right
 import heapq
 import itertools
 import math
@@ -5397,7 +5398,7 @@ def _has_a800_fa2_paired_fifo_admission(
     dense_grid256_program = (
         # Exact eight-class program pairing and FIFO suffix are bound by
         # fa2_dense_q128_kv64_program_admission_sm80.json (SHA256
-        # f0b5bc4077b7ba8269af1846b9cce6b885226f016f19e768cb5ea01759c59afc).
+        # 8161b39ed5f2c9e68d142d4d597a34b7707c667831f2be091317918392a82a89).
         _is_source_bound_fa2_dense_sass_program(kernel)
         and kernel.attributes["kv_layout"] == "contiguous"
         and (tile_q, tile_kv) == (128, 64)
@@ -5460,7 +5461,7 @@ def _has_a800_fa2_split3_varlen_admission(
 
     # The resident topology and near-FIFO queued suffix are bound by
     # fa2_split3_varlen_program_admission_sm80.json (SHA256
-    # 9a4c9cb7474dce81376ab8910a20f36e02f9325c7edd25d79d8b7fa1bc49febf).
+    # 4f869920c02d46ac4f10fbeada4edea57cfc837209fc8d08018236a1d14d1e2d).
     return (
         hardware.num_compute_units == 108
         and hardware.register_reduction_dependency_cycles is not None
@@ -13062,7 +13063,9 @@ def _model_uncached(
 #     which then gives the per-block initiation interval and first-block
 #     latency by exact lookup at the active-CTA count;
 #   * combine: FlashAttnFwdCombine (8 rows x 128 columns per CTA, four
-#     cp.async stages over the splits), priced by its dependent L2 rounds.
+#     cp.async stages over the splits). Normalization/shared weights and
+#     weighted O share the GQA reducer services; global work/bytes compete
+#     with the existing resident-slot local-chain floor.
 # Every hardware number is an H200 mechanism measurement
 # (scheduling.fa3_mla_mechanisms, memory_subsystem latencies, the L2 read
 # capacity, CTA dispatch cost and span floor); no FlashAttention duration.
@@ -13099,7 +13102,10 @@ _FA3_COMBINE_STAGES = 4
 _FA3_COMBINE_THREADS = 256
 # FlashAttnFwdCombine registers per thread: a compiler fact recorded by the
 # launch-geometry observation (vllm_0_24_0_dsv3_l32_tp4_launch_geometry_sm90
-# .json, Reg/Trd 46); the source does not fix it.
+# .json, Reg/Trd 46); the source does not fix it. The canonical H200 FA3
+# GQA observations independently record the same count for the four BF16
+# Varlen templates (rows,columns,compiled splits) bound below. No other
+# GQA compiler/template domain borrows the legacy resource fact.
 _FA3_COMBINE_REGISTERS_PER_THREAD = 46
 _FA3_PREPARE_MAX_BATCHES_1CTA = 992
 
@@ -13316,47 +13322,51 @@ def _fa3_gqa_partial_source_work(q_lens, kv_lens, *, heads, kv_heads,
     stores only -inf LSE. Combine prefetches its first three O stages;
     later loads stop at each row's last finite-LSE split. The owned
     combine copies assign one row per thread (M16/K64 or M8/K128).
-    Counts assume finite unmasked attention operands; they do not bind
+    BlockMN clips each M tile's causal N extent before dividing it among
+    splits. Consequently the split width can differ between M tiles of
+    the same request. Counts assume finite unmasked attention operands;
+    they do not bind
     physical scratch aliases/readiness or override native validity guards.
     """
     ratio = heads // kv_heads
     lse_rows, stored_o_rows, weighted_o_rows, loaded_o_rows = 0, 0, 0, 0
     max_valid_splits = 0
 
-    def ceil_sum(end, width):
-        # Sum ceil(x / width) for positive integers x <= end.
-        full, tail = divmod(end, width)
-        return width * full * (full + 1) // 2 + tail * (full + 1)
-
     for q, kv, count in zip(q_lens, kv_lens, splits):
         if count == 1:
             continue
-        panels_per_split = math.ceil(math.ceil(kv / block_n) / count)
-        width = panels_per_split * block_n
-        live = math.ceil(kv / width)
-        max_valid_splits = max(max_valid_splits, live)
         lse_rows += q * heads * count
         if causal:
-            # Every q row sees keys [0, kv-q+qidx+1). Count in closed
-            # form rather than enumerating heads * Q output rows.
-            lower = kv - q
-            finite_rows = ceil_sum(kv, width) - ceil_sum(lower, width)
+            # Count packed-row intervals instead of individual output
+            # elements or keys. A split is finite once its first key is
+            # visible to that row; the first three O stages are prefetched
+            # even when the row's corresponding LSE is negative infinity.
             prefetched = min(3, count)
-            low_end = min(kv, prefetched * width)
-            low_count = max(low_end - lower, 0)
-            read_rows = (prefetched * low_count + ceil_sum(kv, width)
-                         - ceil_sum(max(lower, low_end), width))
-            for m in range(math.ceil(q * ratio / block_m)):
-                valid = min(block_m, q * ratio - m * block_m)
-                last_q = (m * block_m + valid - 1) // ratio
-                stored_o_rows += valid * kv_heads * math.ceil(
-                    (kv - q + last_q + 1) / width)
+            total_n = math.ceil(kv / block_n)
+            for start in range(0, q * ratio, block_m):
+                end = min(start + block_m, q * ratio)
+                last_q = (end - 1) // ratio
+                tile_n = min(total_n, max(0, math.ceil(
+                    (kv - q + last_q + 1) / block_n)))
+                panels_per_split = math.ceil(tile_n / count)
+                live = math.ceil(tile_n / panels_per_split) if tile_n else 0
+                max_valid_splits = max(max_valid_splits, live)
+                stored_o_rows += (end - start) * kv_heads * live
+                loaded_o_rows += (end - start) * kv_heads * prefetched
+                for split_index in range(live):
+                    first_key = split_index * panels_per_split * block_n
+                    first_finite_packed_row = (first_key - kv + q) * ratio
+                    finite = max(0, end - max(start, first_finite_packed_row))
+                    weighted_o_rows += finite * kv_heads
+                    if split_index >= prefetched:
+                        loaded_o_rows += finite * kv_heads
         else:
-            finite_rows = q * live
-            read_rows = q * max(live, min(3, count))
+            panels_per_split = math.ceil(math.ceil(kv / block_n) / count)
+            live = math.ceil(kv / (panels_per_split * block_n)) if kv else 0
+            max_valid_splits = max(max_valid_splits, live)
             stored_o_rows += q * heads * live
-        weighted_o_rows += heads * finite_rows
-        loaded_o_rows += heads * read_rows
+            weighted_o_rows += q * heads * live
+            loaded_o_rows += q * heads * max(live, min(3, count))
     return {"partial_lse_rows": lse_rows,
             "materialized_partial_output_rows": stored_o_rows,
             "weighted_partial_output_rows": weighted_o_rows,
@@ -13402,7 +13412,6 @@ def _fa3_gqa_source_tasks(q_lens, kv_lens, *, heads, kv_heads, block_m,
     ratio = heads // kv_heads
     for batch, (q, kv, split) in enumerate(zip(q_lens, kv_lens, splits)):
         total_n = math.ceil(kv / block_n)
-        n_per_split = math.ceil(total_n / split)
         per_head = []
         for m in range(math.ceil(q * ratio / block_m)):
             start = m * block_m
@@ -13410,6 +13419,9 @@ def _fa3_gqa_source_tasks(q_lens, kv_lens, *, heads, kv_heads, block_m,
             last_q = (start + rows - 1) // ratio
             causal_n = min(total_n, max(0, math.ceil(
                 (last_q + 1 + kv - q) / block_n))) if causal else total_n
+            # BlockMN::get_n_block_min_max applies the causal bound before
+            # its runtime split quotient, not after a whole-request split.
+            n_per_split = math.ceil(causal_n / split)
             row = []
             for s in range(split):
                 lo = s * n_per_split
@@ -13440,6 +13452,36 @@ def _fa3_gqa_source_tasks(q_lens, kv_lens, *, heads, kv_heads, block_m,
                 for s in range(split):
                     for row in m_order:
                         yield _Fa3GqaSourceTask(batch, head, *row[s])
+
+
+def _fa3_gqa_query_tma(kernel, block_m):
+    ratio = kernel.shape["num_query_heads"] // kernel.shape["num_kv_heads"]
+    # This owned build forces PackGQA even for ratio1. Its block-H1 path
+    # loads Q through cp.async; only the explicitly enabled packed block-H
+    # variants use Q TMA. MHA does not imply !PackGQA in this source.
+    return (kernel.dtype.lower() == "bf16" and block_m > 64
+        and ratio in (4, 8, 16) and kernel.launch.algorithm not in (
+            _FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM))
+
+
+def _fa3_gqa_root_extra_rows(task, *, block_m, block_n, query_tma,
+                            paged_tma, contiguous_kv, q_suffix, kv_suffix, ratio):
+    """Source-valid TMA rows beyond this request, excluding descriptor OOB fill.
+
+    Varlen descriptors are bounded by the flattened tensor, not a request.
+    Only the first descending KV panel can overrun its logical sequence.
+    These repeated requested bytes do not imply extra compulsory DRAM reads.
+    """
+    if not task.panel_count:
+        return 0, 0
+    q_extra = (min(block_m, q_suffix[task.batch_index] * ratio - task.packed_q_start)
+               - task.packed_q_rows if query_tma else 0)
+    k_extra = (min(block_n, kv_suffix[task.batch_index]
+                  - (task.kv_block_stop - 1) * block_n) - task.first_panel_kv_rows
+               if contiguous_kv and not paged_tma else 0)
+    if q_extra < 0 or k_extra < 0:
+        raise ValueError("FA3 TMA root cannot truncate a live source row")
+    return q_extra, k_extra
 
 
 def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
@@ -13502,11 +13544,32 @@ def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
         partial_o_reads = partial_work["combine_partial_output_read_rows"] * d * 4
         partial_lse_reads = partial_rows * value_blocks * 4
         read_bytes = partial_o_reads + partial_lse_reads
+        rows = tile["rows"]
+        compiled_splits = 1 << max(4 if tile["value_head"] == 64 else 5,
+            (kernel.launch.tiling.num_kv_splits - 1).bit_length())
+        # The shared LSE transpose and its reductions execute across the
+        # compiled padded split capacity, including masked tail rows.
+        # Only dynamic-one requests bypass normalization. Every column CTA
+        # normalizes its own copy; reciprocal/log run on every lane holding
+        # the all-reduced row state, not one useful scalar per output row.
+        normalization_rows = sum(math.ceil(q * heads / rows) * rows
+            for q, s in zip(q_lens, splits) if s > 1) * value_blocks
+        row_span = min(128, rows & -rows)
+        reduction_lanes = kernel.launch.block_size // row_span
+        # Both floating allreduces produce the row result on every lane.
+        # The local-max seed and final log-sum add cancel one lane term;
+        # the two butterfly trees add G*log2(G) operations each.
+        normalization_flops = (4 * compiled_splits
+            + 2 * reduction_lanes * (reduction_lanes.bit_length() - 1))
         return {"blocks": (), "tensor_flops": 0,
                 **partial_work,
                 "scalar_flops": (2 * d * partial_work["weighted_partial_output_rows"]
-                                 + 4 * partial_rows * value_blocks),
-                "sfu_ops": partial_rows * value_blocks,
+                                 + normalization_rows * normalization_flops),
+                "sfu_ops": normalization_rows * (compiled_splits + 2 * reduction_lanes),
+                "combine_normalization_rows": normalization_rows,
+                "combine_compiled_splits": compiled_splits,
+                "combine_reduction_lanes": reduction_lanes,
+                "combine_normalization_flops_per_row": normalization_flops,
                 "partial_output_read_bytes": partial_o_reads,
                 "partial_lse_read_bytes": partial_lse_reads,
                 "logical_l2_read_bytes": read_bytes,
@@ -13522,6 +13585,9 @@ def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
                 "splits": splits, "block_m": tile["rows"],
                 "block_n": tile["value_head"], "head_dim": d}
     causal = kernel.attributes["causal"] and max(q_lens) > 1
+    query_tma = _fa3_gqa_query_tma(kernel, block_m)
+    q_suffix = tuple(reversed(tuple(itertools.accumulate(reversed(q_lens)))))
+    kv_suffix = tuple(reversed(tuple(itertools.accumulate(reversed(kv_lens)))))
     blocks = []
     logical_reads = issued_kv_bytes = live_kv_bytes = 0
     for task in _fa3_gqa_source_tasks(
@@ -13540,6 +13606,11 @@ def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
             issued_kv_bytes += kv_bytes
             live_kv_bytes += task.read_kv_rows * d * 4
             logical_reads += task.packed_q_rows * d * 2 + kv_bytes
+            q_extra, k_extra = _fa3_gqa_root_extra_rows(task,
+                block_m=block_m, block_n=block_n, query_tma=query_tma,
+                paged_tma=paged_tma, contiguous_kv=kernel.attributes["kv_layout"] == "contiguous",
+                q_suffix=q_suffix, kv_suffix=kv_suffix, ratio=ratio)
+            logical_reads += (q_extra * 2 + k_extra * 4) * d
     split_output = kernel.launch.algorithm in (
         _FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM)
     partial_output_bytes = partial_work["materialized_partial_output_rows"] * d * 4 if split_output else 0
@@ -13551,7 +13622,8 @@ def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
                   + kv_heads * sum(kv_lens) * d * 4)
     # Public operand payload remains logical for the caller ABI. The cold
     # read floor additionally includes every physically addressed KV-tail
-    # row. Q descriptor over-read inside a flattened root is still unbound.
+    # row. Source-valid over-reads repeat rows already in the allocation;
+    # their cache residency is unobserved and adds no compulsory DRAM bytes.
     minimum_physical_reads = (heads * sum(q_lens) * d * 2
         + kv_heads * sum(math.ceil(kv / block_n) * block_n
                          for q, kv in zip(q_lens, kv_lens) if q > 0) * d * 4
@@ -13574,16 +13646,16 @@ def _fa3_gqa_observed_work(kernel: KernelSpec, hardware):
             "block_n": block_n, "head_dim": d}
 
 
-def _fa3_gqa_register_services(hardware):
+def _fa3_gqa_register_services(hardware, block_n=128):
     """Source-sized H200 register chains; no FA2 launch or CTA-overlap factors.
 
-    The existing independent H200 probe measures two lane-local rows of 32
-    values: max+quad shuffle and the local dependent-add chain. These
-    primitives match Softmax<2>'s register geometry. Composition remains an
-    approximation to its compiler schedule, not a whole native-softmax rate.
-    Conversion uses the actual 32 packed BF16 instruction sites and the issue
-    capacity. Neither the old conversion loop nor the fused exp loop whose
-    repeated inputs overflow is used as a FA3 service.
+    Independent H200 probes measure max+quad shuffle and local dependent-add
+    chains at exact two-row widths. These primitives match Softmax<2>'s
+    register geometry. Composition remains an approximation to its compiler
+    schedule, not a whole native-softmax rate.
+    Conversion capacity is handled separately from these register reductions.
+    Neither the old conversion loop nor the fused exp loop whose repeated
+    inputs overflow is used as a FA3 service.
     """
     if not hardware.supports_source_contract("vllm_0_30_fa3_gqa_fresh_prefill"):
         raise ValueError("FA3 register services require H200 mechanism evidence")
@@ -13598,27 +13670,145 @@ def _fa3_gqa_register_services(hardware):
     if len(entries) != 1:
         raise ValueError("FA3 requires one measured two-row/32-value chain")
     entry = entries[0]
+    row_values = block_n // 4
+    if block_n != 128:
+        measured = tuple(row for row in model["additional_register_chains"]
+            if row["score_values_per_lane_local_row"] == row_values)
+        if len(measured) != 1 or block_n % 4:
+            raise NotImplementedError("FA3 register width requires exact independent evidence")
+        # Quad sum still has two rows and two shuffle levels, independent
+        # of the number of lane-local values reduced before finalization.
+        entry = {**entry, **measured[0]}
     clock = hardware.nominal_sm_freq_hz
-    # First reduce_max assigns the first element, then performs 31 local
-    # comparisons + 2 quad comparisons instead of the probe's 32 + 2.
-    first_max = entry["fp32_max_quad4_cycles"] * 33 / 34
-    first_sum = entry["fp32_local_sum_cycles"] * 31 / 32
+    # First reduce_max assigns the first element, then performs one fewer
+    # local comparison than the probe, followed by the same two quad levels.
+    first_max = entry["fp32_max_quad4_cycles"] * (row_values + 1) / (row_values + 2)
+    first_sum = entry["fp32_local_sum_cycles"] * (row_values - 1) / row_values
     return {
         "first_online": (first_max + first_sum) / clock,
+        "first_sum": first_sum / clock,
         "online": (entry["fp32_max_quad4_cycles"]
                    + entry["fp32_local_sum_cycles"]) / clock,
+        "online_max": entry["fp32_max_quad4_cycles"] / clock,
+        "online_sum": entry["fp32_local_sum_cycles"] / clock,
         "quad_sum": entry["fp32_quad4_sum_cycles"] / clock,
     }
 
 
-def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
+def _fa3_final_row_services(value_head_dim, quad_sum_s, per_sm_capacity):
+    """Final normalization and O scaling of one64-row consumer WG.
+
+    Softmax<2> retains two row states per thread, replicated in quad4.
+    Only the final quad sum uses an independent dependency service; RCP,
+    log and O multiplication keep their existing capacity/issue estimates.
+    """
+    return {
+        "finalize": (quad_sum_s
+                     + 2 * 256 / per_sm_capacity("compute_sfu")
+                     + 3 * 256 / per_sm_capacity("compute_fma")),
+        "rescale": max(64 * value_head_dim / per_sm_capacity("compute_fma"),
+                       2 * value_head_dim / per_sm_capacity("warp_issue")),
+    }
+
+
+def _fa3_ss_ex2_delay(start, work, intervals, ends, loss):
+    """Run pure EX2 work through known SS busy intervals, in seconds."""
+    if not work:
+        return 0.0
+    remaining, now = work, start
+    for index in range(bisect_right(ends, start), len(intervals)):
+        begin, end = intervals[index]
+        if begin >= now + remaining:
+            break
+        if begin > now:
+            remaining -= begin - now
+            now = begin
+        available = end - now
+        if available <= 0:
+            continue
+        elapsed = min(available, remaining / (1 - loss))
+        remaining = max(0.0, remaining - elapsed * (1 - loss))
+        now += elapsed
+        if not remaining:
+            break
+    return max(0.0, now + remaining - start - work)
+
+
+def _fa3_gqa_capacity_task_cost(*args, ss_ex2_sharing=None, **kwargs):
+    """Existing source schedule, optionally resolving SS/EX2 busy sharing.
+
+    The optional service decomposition contains only EX2 work and its
+    following local sum. Scalar dependencies and all other resources retain
+    their existing services. Iteration updates the same source schedule;
+    a stale uncoupled Tensor timeline is never used as the final result.
+    """
+    if ss_ex2_sharing is None:
+        return _fa3_gqa_capacity_task_cost_once(*args, **kwargs)
+    required = {"loss_fraction", "cycle_s", "first_sfu_s", "first_post_s",
+                "online_sfu_s", "online_post_s", "prefix_sfu_s", "prefix_post_s"}
+    if not isinstance(ss_ex2_sharing, dict) or set(ss_ex2_sharing) != required:
+        raise ValueError("SS/EX2 sharing requires its complete service decomposition")
+    for value in ss_ex2_sharing.values():
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError("SS/EX2 services must be finite nonnegative numbers")
+    model = ss_ex2_sharing
+    if (not 0 <= model["loss_fraction"] < 1 or model["cycle_s"] <= 0
+            or model["prefix_sfu_s"] > model["online_sfu_s"]
+            or model["prefix_post_s"] > model["online_post_s"]
+            or (kwargs["warp_groups"], kwargs["head_dim"], kwargs["block_n"]) != (2, 128, 128)):
+        raise ValueError("SS/EX2 sharing requires the bound two-WG N128/D128 domain")
+    if model["loss_fraction"] == 0:
+        return _fa3_gqa_capacity_task_cost_once(*args, **kwargs)
+    extras = None
+    previous = None
+    iteration = 0
+    while True:
+        trace = {"ss": [], "scalar": []}
+        result = _fa3_gqa_capacity_task_cost_once(*args, **kwargs,
+            _ss_ex2_services=model, _ss_ex2_trace=trace, _scalar_extras=extras)
+        if not trace["scalar"]:
+            return result
+        intervals = trace["ss"]
+        ends = [end for _, end in intervals]
+        updated = [_fa3_ss_ex2_delay(start, work, intervals, ends, model["loss_fraction"])
+                   for start, work in trace["scalar"]]
+        if extras is not None and len(extras) != len(updated):
+            raise ValueError("SS/EX2 schedule changed its scalar dependency nodes")
+        # One physical cycle over a complete task is the numerical budget,
+        # distributed across its existing scalar dependency nodes.
+        tolerance = model["cycle_s"] / (len(updated) + 1)
+        if (extras is not None and max(abs(a-b) for a, b in zip(extras, updated)) <= tolerance
+                and abs(result - previous) <= model["cycle_s"]):
+            return result
+        iteration += 1
+        if iteration > 64 + 4 * len(updated):
+            raise NotImplementedError("SS/EX2 source schedule did not converge")
+        extras = updated if extras is None else [(a+b) / 2 for a, b in zip(extras, updated)]
+        previous = result
+
+
+def _fa3_gqa_capacity_task_cost_once(panels, q_rows, first_kv_rows, *, qk, pv,
                                first_online, online, conversion, rescale,
                                finalize, copy_bps, smem_bps, latency, page_lookup,
                                copy_issue, kv_tma, full_kv_tiles, warp_groups, output_dtype_bytes,
                                qk_completion, head_dim, block_n,
                                online_after_pv_wait=False,
                                q_copy_issue_per_four_rows=0.0,
-                               q_copy_fixed_issue=0.0, value_head_dim=None):
+                               q_copy_fixed_issue=0.0, value_head_dim=None,
+                               kv_latency=None, first_k_ready_s=0.0, kv_copy_bps=None,
+                               q_latency=None, q_copy_bps=None, first_q_ready_s=0.0,
+                               pv_retirement_s=None,
+                               kv_full_handoff_s=0.0, kv_empty_handoff_s=0.0,
+                               qk_enqueue_s=0.0, pv_enqueue_s=0.0, pv_async_tail_s=None,
+                               first_qk_cohort_s=0.0,
+                               online_before_pv_wait_s=None,
+                               first_mask_s=0.0, causal_mask_s=0.0,
+                               causal_masked_panels=0, range_setup_s=0.0,
+                               causal_loop_setup_s=0.0,
+                               _ss_ex2_services=None,
+                               _ss_ex2_trace=None, _scalar_extras=None,
+                               q_extra_l2_rows=0, first_kv_extra_l2_rows=0):
     """Source K/V two-slot schedule with register or per-WG shared P.
 
     Services are seconds derived from existing HW capacities, not operator
@@ -13626,7 +13816,38 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
     enqueue/control instructions are explicitly idealized. Persistent tasks
     remain serial at their output boundary, so next-task prefetch is not priced.
     """
+    if not math.isfinite(first_k_ready_s) or first_k_ready_s < 0:
+        raise ValueError("FA3 initial K readiness must be finite and nonnegative")
+    if (isinstance(range_setup_s, bool) or not isinstance(range_setup_s, (int, float))
+            or not math.isfinite(range_setup_s) or range_setup_s < 0):
+        raise ValueError("FA3 range setup must be finite nonnegative seconds")
+    if (isinstance(causal_loop_setup_s, bool) or not isinstance(causal_loop_setup_s, (int, float))
+            or not math.isfinite(causal_loop_setup_s) or causal_loop_setup_s < 0):
+        raise ValueError("FA3 causal-loop setup must be finite nonnegative seconds")
+    if pv_retirement_s is not None and (
+            isinstance(pv_retirement_s, bool) or not isinstance(pv_retirement_s, (int, float))
+            or not math.isfinite(pv_retirement_s) or pv_retirement_s <= 0):
+        raise ValueError("FA3 PV retirement must be finite positive seconds")
+    if pv_async_tail_s is not None and (
+            isinstance(pv_async_tail_s, bool) or not isinstance(pv_async_tail_s, (int, float))
+            or not math.isfinite(pv_async_tail_s) or pv_async_tail_s <= 0):
+        raise ValueError("FA3 PV asynchronous suffix must be finite positive seconds")
+    kv_copy_bps = copy_bps if kv_copy_bps is None else kv_copy_bps
+    if (isinstance(kv_copy_bps, bool) or not isinstance(kv_copy_bps, (int, float))
+            or not math.isfinite(kv_copy_bps) or kv_copy_bps <= 0):
+        raise ValueError("FA3 KV path capacity must be finite positive bytes/s")
     value_head_dim = head_dim if value_head_dim is None else value_head_dim
+    kv_latency = latency if kv_latency is None else kv_latency
+    if (not math.isfinite(kv_latency) or kv_latency < latency):
+        raise ValueError("FA3 KV ready latency must include its L2 prefix")
+    q_copy_bps = copy_bps if q_copy_bps is None else q_copy_bps
+    q_latency = latency if q_latency is None else q_latency
+    if (isinstance(q_copy_bps, bool) or not isinstance(q_copy_bps, (int, float))
+            or not math.isfinite(q_copy_bps) or q_copy_bps <= 0):
+        raise ValueError("FA3 Q path capacity must be finite positive bytes/s")
+    if (isinstance(q_latency, bool) or not isinstance(q_latency, (int, float))
+            or not math.isfinite(q_latency) or q_latency < latency):
+        raise ValueError("FA3 Q ready latency must include its L2 prefix")
     if ((warp_groups, head_dim, value_head_dim, block_n) not in (
             (1, 128, 128, 128), (2, 128, 128, 128), (3, 64, 64, 128), (2, 256, 256, 80),
             (2, 128, 128, 160), (1, 128, 128, 176), (1, 64, 64, 192),
@@ -13635,20 +13856,52 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
         raise ValueError("FA3 source schedule requires bound WG/head geometry and 16-bit/FP32 output")
     if type(online_after_pv_wait) is not bool:
         raise ValueError("FA3 compiled online/PV order must be explicit bool")
+    if online_before_pv_wait_s is not None and (
+            isinstance(online_before_pv_wait_s, bool)
+            or not isinstance(online_before_pv_wait_s, (int, float))
+            or not math.isfinite(online_before_pv_wait_s)
+            or not 0 <= online_before_pv_wait_s <= online):
+        raise ValueError("FA3 online prefix must be finite seconds within its full service")
     if type(kv_tma) is not bool:
         raise ValueError("FA3 KV TMA mode must be an explicit boolean")
     if type(full_kv_tiles) is not bool or full_kv_tiles and not kv_tma:
         raise ValueError("FA3 full physical KV tiles require explicit TMA mode")
-    if online_after_pv_wait and (warp_groups, head_dim, block_n) != (2, 128, 128):
-        raise ValueError("FA3 compiled online/PV order is bound to two-WG D128")
+    for rows in (q_extra_l2_rows, first_kv_extra_l2_rows):
+        if type(rows) is not int or rows < 0:
+            raise ValueError("FA3 extra TMA rows must be nonnegative integers")
+    if (q_extra_l2_rows > 64 * warp_groups - q_rows
+            or first_kv_extra_l2_rows and (not kv_tma or full_kv_tiles)
+            or not panels and (q_extra_l2_rows or first_kv_extra_l2_rows)
+            or panels and first_kv_extra_l2_rows > block_n - first_kv_rows):
+        raise ValueError("FA3 extra TMA rows exceed their source box")
+    if online_after_pv_wait and (warp_groups, head_dim, block_n) not in (
+            (1, 128, 128), (2, 128, 128), (3, 64, 128), (1, 128, 176)):
+        raise ValueError("FA3 compiled online/PV order requires bound native WG/head/N evidence")
     if not 0 < q_rows <= 64 * warp_groups:
         raise ValueError("FA3 live query rows exceed its consumer tile")
-    for service in (q_copy_issue_per_four_rows, q_copy_fixed_issue):
+    for service in (q_copy_issue_per_four_rows, q_copy_fixed_issue,
+                    kv_full_handoff_s, kv_empty_handoff_s, qk_enqueue_s, pv_enqueue_s,
+                    first_mask_s, causal_mask_s, first_qk_cohort_s, first_q_ready_s):
         if (isinstance(service, bool) or not isinstance(service, (int, float))
                 or not math.isfinite(service) or service < 0):
-            raise ValueError("FA3 Q-copy issue services must be finite nonnegative seconds")
+            raise ValueError("FA3 copy/notification/mask services must be finite nonnegative seconds")
+    if first_qk_cohort_s and (warp_groups, head_dim, value_head_dim, block_n) != (2, 128, 128, 128):
+        raise ValueError("FA3 coissued QK retirement requires the bound two-WG N128/D128 domain")
+    if (type(causal_masked_panels) is not int
+            or not 0 <= causal_masked_panels <= max(panels - 1, 0)):
+        raise ValueError("FA3 causal mask count exceeds its remaining panels")
+    if kv_tma and (kv_full_handoff_s or kv_empty_handoff_s):
+        raise ValueError("FA3 cp.async notification evidence cannot price TMA barriers")
     if panels == 0:
-        return 0.0
+        # mma's empty-range return still reaches epilogue.store_zero. Each
+        # live packed row publishes -inf LSE; runtime-unsplit also zeros O.
+        # No Q/KV read, shared staging or compute precedes these stores.
+        # Use the same local L2 completion approximation as the nonempty
+        # epilogue, competing with the caller's global byte floor by max.
+        # Serial task output completion remains an analytical approximation;
+        # store_zero does not explicitly wait for L2 retirement per tile.
+        output_bytes = q_rows * (4 + (value_head_dim * 2 if output_dtype_bytes == 2 else 0))
+        return range_setup_s + latency + output_bytes / copy_bps
     rescale_before_pv = head_dim > 128
     scheduler_token = head_dim <= 128 and warp_groups >= 2
     p_shared = head_dim == 64 and warp_groups == 3 and block_n in (160, 192)
@@ -13657,28 +13910,68 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
     # STSM/fence/syncwarp follows that WG's old PV wait0, not another WG.
     p_partition_bytes = 64 * block_n * 2 if p_shared else 0
     p_store_s = p_partition_bytes / smem_bps
-    pv_completion = max(pv, p_store_s)
-    producer = memory = tensor = vector = 0.0
+    pv_completion = max(pv, p_store_s, 0.0 if pv_retirement_s is None else pv_retirement_s)
+    # Producer and consumers compute BlockMN independently and concurrently.
+    # Their runtime split quotient precedes K/Q requests and matrix work;
+    # count one dependency latency, not one serialized service per warp.
+    producer = memory = tensor = vector = range_setup_s
     k_ready, v_ready = [0.0, 0.0], [0.0, 0.0]
     k_release, v_release = [0.0, 0.0], [0.0, 0.0]
     p_ready = [0.0] * warp_groups
 
-    def copy(byte_count, gate, issue):
+    def copy(byte_count, gate, issue, ready_latency, bandwidth=None, extra_l2_bytes=0):
         nonlocal producer, memory
         start = max(producer, gate)
         producer = start + issue
-        memory = max(memory, start) + byte_count / copy_bps
-        return max(memory, producer) + latency
+        rate = copy_bps if bandwidth is None else bandwidth
+        # Extra source-valid rows may alias another request's input. Retain
+        # their L2 byte service without inventing a DRAM miss fraction or a
+        # second ready latency. Local port allocation remains approximate.
+        memory = max(memory, start) + byte_count / rate + extra_l2_bytes / copy_bps
+        return max(memory, producer) + ready_latency
 
-    def mma(request, service, completion):
+    def mma(request, service, completion, prefix, suffix=None, *, ss=False):
         nonlocal tensor
         start = max(tensor, request)
         tensor = start + service
-        return max(tensor, start + completion)
+        if ss and _ss_ex2_trace is not None:
+            _ss_ex2_trace["ss"].append((start, tensor))
+        done = max(tensor, start + completion, request + prefix)
+        # An asynchronous batch must finish enqueueing before its source
+        # thread can release a buffer or run following scalar work. The
+        # measured RS suffix limits how much execution can remain after
+        # that point, without reserving Tensor for the whole retirement.
+        enqueued = request + prefix
+        if suffix is not None:
+            enqueued = max(enqueued, done - suffix)
+        return done, enqueued
 
-    def scalar(request, service):
+    def scalar(request, service, *, ex2_kind=None):
         nonlocal vector
-        vector = max(vector, request) + service
+        if _ss_ex2_trace is None:
+            vector = max(vector, request) + service
+            return vector
+        start = max(vector, request)
+        work = post = 0.0
+        if ex2_kind == "first":
+            work, post = _ss_ex2_services["first_sfu_s"], _ss_ex2_services["first_post_s"]
+        elif ex2_kind == "online":
+            work, post = _ss_ex2_services["online_sfu_s"], _ss_ex2_services["online_post_s"]
+        elif ex2_kind == "prefix":
+            work, post = _ss_ex2_services["prefix_sfu_s"], _ss_ex2_services["prefix_post_s"]
+        elif ex2_kind == "tail":
+            work = _ss_ex2_services["online_sfu_s"] - _ss_ex2_services["prefix_sfu_s"]
+            post = _ss_ex2_services["online_post_s"] - _ss_ex2_services["prefix_post_s"]
+        elif ex2_kind is not None:
+            raise ValueError("Unknown SS/EX2 scalar phase")
+        if work + post > service * (1 + 1e-12):
+            raise ValueError("EX2 and local-sum work exceed their source phase")
+        index = len(_ss_ex2_trace["scalar"])
+        extra = 0.0 if _scalar_extras is None else _scalar_extras[index]
+        if not work and extra:
+            raise ValueError("Non-EX2 scalar phase cannot consume sharing service")
+        _ss_ex2_trace["scalar"].append((start + service - post - work, work))
+        vector = start + service + extra
         return vector
 
     # The page-entry load feeds the pointer shuffle and cp.async issue.
@@ -13692,21 +13985,48 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
     # since a root descriptor can read beyond a logical request boundary.
     # Keep the task's live geometry unchanged in all three cases.
     first_read_rows = block_n if full_kv_tiles else first_kv_rows
-    k_ready[0] = copy(first_read_rows * row_bytes, 0.0, copy_issue)
+    first_k_start = producer
+    k_ready[0] = copy(first_read_rows * row_bytes, 0.0, copy_issue, kv_latency,
+                      bandwidth=kv_copy_bps,
+                      extra_l2_bytes=first_kv_extra_l2_rows * row_bytes) + kv_full_handoff_s
+    # The independent cold producer-completion floor already has its own
+    # control path. Compete with it rather than serially adding another
+    # notification to that measured first-burst envelope.
+    k_ready[0] = max(k_ready[0], first_k_start + first_k_ready_s)
     # PackGQAManager uses eight lanes per row. A live four-row warp group
     # copies D/64 vectors. PackGQA's pointer SHFL precedes the live-row
     # predicate, so its full-tile issue joins the fixed producer control
     # budget. Only the copy issue and global payload shrink with the Q tail.
     # Charge this ingress once/task, rather than once per KV panel.
     q_issue = math.ceil(q_rows / 4) * q_copy_issue_per_four_rows + q_copy_fixed_issue
-    q_ready = copy(q_rows * row_bytes, 0.0, q_issue)
+    q_start = producer
+    q_ready = copy(q_rows * row_bytes, 0.0, q_issue, q_latency, bandwidth=q_copy_bps,
+                   extra_l2_bytes=q_extra_l2_rows * row_bytes)
+    q_ready = max(q_ready, q_start + first_q_ready_s)
     for wg in range(warp_groups):
-        qk_done = mma(max(q_ready, k_ready[0]), qk, qk_completion)
+        qk_done, _ = mma(max(q_ready, k_ready[0]), qk, qk_completion, qk_enqueue_s, ss=True)
+        # Both consumers enter their first QK from the same Q/K readiness.
+        # Independent coissued SS batches constrain the earliest completion;
+        # this does not require every WG to await the last cohort member or
+        # hold Tensor for the whole retirement interval. Steady QK/PV uses
+        # the existing scheduler token and retains its current ordering.
+        qk_done = max(qk_done, max(q_ready, k_ready[0]) + first_qk_cohort_s)
         k_release[0] = max(k_release[0], qk_done)
-        first_done = scalar(qk_done, first_online)
+        first_done = scalar(qk_done, first_mask_s + first_online, ex2_kind="first")
         converted = scalar(first_done, conversion)
-        p_ready[wg] = converted if rescale_before_pv else scalar(converted, rescale)
+        # The prologue has no old O to rescale. For D<=128, O scaling
+        # follows each subsequent online update and final normalization.
+        # D>128 keeps its source rescale-before-PV path below, including
+        # the first PV's explicitly initialized accumulator.
+        p_ready[wg] = converted
         p_ready[wg] = max(p_ready[wg], converted + p_store_s)
+        # After the first panel, the causal consumer computes its mask-loop
+        # bound with a runtime quotient by cp_world_size, even when it is1.
+        # WGs do this independently; copies and other consumers can progress.
+        # This is separate from BlockMN's initial split quotient. A one-panel
+        # task also reaches this control before its final PV; empty tasks do not.
+        p_ready[wg] += causal_loop_setup_s
+    k_release[0] += kv_empty_handoff_s
 
     token = 0.0
     for panel in range(1, panels):
@@ -13714,46 +14034,72 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
         # Source loads the next page table before waiting for its K slot;
         # previous-V pointers are retained, rather than looked up again.
         producer += page_lookup
-        k_ready[slot] = copy(block_n * row_bytes, k_release[slot], copy_issue)
+        k_ready[slot] = copy(block_n * row_bytes, k_release[slot], copy_issue, kv_latency,
+                            bandwidth=kv_copy_bps) + kv_full_handoff_s
         previous_rows = first_read_rows if panel == 1 else block_n
-        v_ready[previous] = copy(previous_rows * v_row_bytes, v_release[previous], copy_issue)
+        v_ready[previous] = copy(previous_rows * v_row_bytes, v_release[previous], copy_issue, kv_latency,
+                                bandwidth=kv_copy_bps, extra_l2_bytes=(first_kv_extra_l2_rows
+                                    * v_row_bytes if panel == 1 else 0)) + kv_full_handoff_s
         released_k = released_v = 0.0
         for wg in range(warp_groups):
             request = max(p_ready[wg], q_ready, k_ready[slot],
                           token if scheduler_token else 0.0)
-            qk_done = mma(request, qk, qk_completion)
-            pv_enqueue = max(request, p_ready[wg], v_ready[previous])
+            qk_done, qk_enqueued = mma(request, qk, qk_completion, qk_enqueue_s, ss=True)
+            pv_enqueue = max(qk_enqueued, p_ready[wg], v_ready[previous])
             if rescale_before_pv:
                 # QK dimensions above128 disable the WG scheduler token
                 # and scale old O after QK enqueue, before the old-panel PV.
-                pv_enqueue = max(pv_enqueue, scalar(request, rescale))
-            pv_done = mma(pv_enqueue, pv, pv_completion)
-            token = pv_enqueue  # ideal enqueue, not PV retirement
-            wait1 = max(qk_done, pv_enqueue)
+                pv_enqueue = max(pv_enqueue, scalar(qk_enqueued, rescale))
+            pv_done, pv_enqueued = mma(pv_enqueue, pv, pv_completion, pv_enqueue_s, pv_async_tail_s)
+            token = pv_enqueued
+            wait1 = max(qk_done, pv_enqueued)
             released_k = max(released_k, wait1)
-            online_done = scalar(max(wait1, pv_done) if online_after_pv_wait else wait1, online)
+            if panel <= causal_masked_panels:
+                # Mask predicates consume QK scores before max/exp/sum.
+                # Keep the compiled early-PV-wait gate when it is bound;
+                # this aggregate service does not establish a new compiler
+                # placement or reserve Tensor while scalar work executes.
+                wait1 = scalar(max(wait1, pv_done) if online_after_pv_wait else wait1,
+                               causal_mask_s)
+            prefix_done = wait1
+            if online_before_pv_wait_s is None:
+                online_done = scalar(max(wait1, pv_done) if online_after_pv_wait else wait1,
+                                     online, ex2_kind="online")
+            else:
+                if online_before_pv_wait_s:
+                    prefix_done = scalar(wait1, online_before_pv_wait_s, ex2_kind="prefix")
+                tail = online - online_before_pv_wait_s
+                gate = max(prefix_done, pv_done)
+                # A zero-work gate does not reserve the shared scalar unit
+                # while another warpgroup could execute independent work.
+                online_done = scalar(gate, tail, ex2_kind="tail") if tail else gate
             # The compiled variant publishes V-empty directly after wait0,
             # before most online arithmetic. Keep that release distinct from
             # the conservative aggregate placement of its online work.
-            released_v = max(released_v, pv_done if online_after_pv_wait
+            released_v = max(released_v, max(prefix_done, pv_done) if online_after_pv_wait
                              else max(online_done, pv_done))
             converted = scalar(max(online_done, pv_done), conversion)
             p_ready[wg] = converted if rescale_before_pv else scalar(converted, rescale)
             # The previous PV has retired before conversion can overwrite
             # this WG's P. No global P-ready gate couples the other WGs.
             p_ready[wg] = max(p_ready[wg], converted + p_store_s)
-        k_release[slot], v_release[previous] = released_k, released_v
+        # All consumer WGs contribute to one empty event per buffer. Its
+        # notification is neither per-WG nor per-byte work.
+        k_release[slot] = released_k + kv_empty_handoff_s
+        v_release[previous] = released_v + kv_empty_handoff_s
 
     last = (panels - 1) % 2
     last_rows = first_read_rows if panels == 1 else block_n
-    v_ready[last] = copy(last_rows * v_row_bytes, v_release[last], copy_issue)
+    v_ready[last] = copy(last_rows * v_row_bytes, v_release[last], copy_issue, kv_latency,
+                        bandwidth=kv_copy_bps, extra_l2_bytes=(first_kv_extra_l2_rows
+                            * v_row_bytes if panels == 1 else 0)) + kv_full_handoff_s
     done = 0.0
     for wg in range(warp_groups):
         request = max(p_ready[wg], v_ready[last])
         if rescale_before_pv:
             request = max(request, scalar(p_ready[wg], rescale))
-        pv_done = mma(request, pv, pv_completion)
-        finalized = scalar(request, finalize)
+        pv_done, pv_enqueued = mma(request, pv, pv_completion, pv_enqueue_s, pv_async_tail_s)
+        finalized = scalar(pv_enqueued, finalize)
         rescaled = scalar(max(finalized, pv_done), rescale)
         # Varlen epilogue constructs/converts the16-bit shared staging before
         # its runtime split branch, even when global partial O remains FP32.
@@ -13770,13 +14116,13 @@ def _fa3_gqa_capacity_task_cost(panels, q_rows, first_kv_rows, *, qk, pv,
     done += staging_bytes / smem_bps
     if output_dtype_bytes == 2:
         done += staging_bytes / smem_bps
-    completed = copy(q_rows * (value_head_dim * output_dtype_bytes + 4), done, 0.0)
+    completed = copy(q_rows * (value_head_dim * output_dtype_bytes + 4), done, 0.0, latency)
     # P writes/SS reads share aggregate SM capacity, but prebooking another
     # WG's future store would invent an all-WG barrier. Keep local readiness
     # above and separately retain the total shared-byte capacity floor.
     shared_bytes = (2 * panels * warp_groups * p_partition_bytes
                     + staging_bytes * (2 if output_dtype_bytes == 2 else 1))
-    return max(completed, shared_bytes / smem_bps)
+    return max(completed, range_setup_s + shared_bytes / smem_bps)
 
 
 def _fa3_gqa_task_stage_cost(panels: int, qk: float, pv: float, softmax: float) -> float:
@@ -13803,6 +14149,255 @@ def _validate_fa3_gqa_public_operands(kernel, hardware, work):
         raise ValueError("FA3 GQA public Q/K/V payload differs from the source call")
 
 
+def _fa3_split_range_setup_s(hardware, clock_hz):
+    """One BlockMN runtime signed32 quotient, shared by producer/consumers.
+
+    Callers establish a compiled Split and positive pre-split N extent.
+    Dynamic count1 still executes the quotient. This is not the initial
+    scheduler's quotient or a serialized charge per participating warp.
+    """
+    integer = hardware.warp_integer_dependencies
+    if integer is None:
+        raise NotImplementedError(
+            "FA3 split range requires independent signed32 division evidence")
+    return integer["signed_divide_cycles"] / clock_hz
+
+
+def _fa3_gqa_initial_metadata_s(batch_index, dynamic_splits, *, lpt, hardware,
+                              split_template=False, clock_hz=None):
+    """Prepared varlen scheduler -> optional head section -> sequence info.
+
+    The source scans 31 batches per producer warp (lane31 is the prefix-sum
+    sentinel). Initial work starts at batch0; each additional cohort needs
+    another prepared-metadata load. LPT's unsplit head-section lookup uses
+    the selected batch, and consumers then load that batch's sequence info.
+    Each cohort requires a five-level warp scan. The selected work then
+    divides by its M-block count; LPT sectioning or compiled Split adds a
+    second runtime quotient, including dynamic-one Split. These are
+    independent integer primitive services, not a full scheduler price.
+    Small arrays remain explicitly assumed L2-resident.
+    """
+    levels = 1 + batch_index // 31 + int(lpt and dynamic_splits == 1) + 1
+    integer = hardware.warp_integer_dependencies
+    if integer is None:
+        raise NotImplementedError("FA3 scheduler requires independent warp integer dependency evidence")
+    clock = hardware.nominal_sm_freq_hz if clock_hz is None else clock_hz
+    cycles = ((1 + batch_index // 31) * integer["inclusive_scan_cycles"]
+              + (2 if lpt or split_template else 1) * integer["signed_divide_cycles"])
+    return levels * hardware.l2_latency_ns * 1e-9 + cycles / clock
+
+
+def _fa3_gqa_compiled_online_key(kernel, work):
+    return (work["block_m"], work["block_n"], work["head_dim"],
+        kernel.attributes["causal"],
+        kernel.launch.algorithm in (_FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM),
+        (kernel.attributes["kv_layout"] == "contiguous"
+         or kernel.launch.algorithm in (_FA3_GQA_TMA_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM)),
+        kernel.shape["num_query_heads"] > kernel.shape["num_kv_heads"])
+
+
+def _fa3_gqa_compiled_online_wait(kernel, hardware, work):
+    """A discrete native dependency projected by physical program fields."""
+    if kernel.dtype.lower() != "bf16":
+        return None
+    profile = hardware.fa3_gqa_compiled_dependencies
+    if profile is None:
+        raise NotImplementedError("FA3 BF16 compiled order requires retained native dependency evidence")
+    key = _fa3_gqa_compiled_online_key(kernel, work)
+    return profile[key] if key in profile else None
+
+
+def _fa3_gqa_parameter_read_service(kernel, hardware, work, active):
+    """Aggregate incremental eager argument service, not per tile or SM sum."""
+    if kernel.variant == "combine":
+        # The retained SM90 Varlen combine programs have a separate, much
+        # smaller argument struct than the main kernel. Reuse the same
+        # independent region service, with its own static work count.
+        if (kernel.dtype.lower() != "bf16" or graph_replayed_launch(kernel)
+                or kernel.launch.algorithm not in (
+                    _FA3_GQA_COMBINE_030_ALGORITHM, _FA3_GQA_TMA_COMBINE_030_ALGORITHM)):
+            return None
+        rows = kernel.launch.tiling.tile_shape["rows"]
+        columns = kernel.launch.tiling.tile_shape["value_head"]
+        compiled_splits = 1 << max(4 if columns == 64 else 5,
+            (kernel.launch.tiling.num_kv_splits - 1).bit_length())
+        key = rows, columns, compiled_splits, kernel.launch.block_size
+        if key not in ((8, 128, 32, 256), (16, 64, 16, 256)):
+            return None
+        model = hardware.fa3_parameter_reads
+        if model is None or key not in model["combine_parameter_regions"]:
+            raise NotImplementedError("FA3 eager combine arguments require independent parameter-region evidence")
+        q_lens, _ = _fa3_lengths(kernel)
+        nonempty = sum(math.ceil(q * kernel.shape["num_query_heads"] / rows)
+            for q, splits in zip(q_lens, work["splits"]) if splits > 1)
+        resident_sms = min(active, nonempty)
+        if not resident_sms:
+            return 0.0
+        return ((model["combine_parameter_regions"][key] - model["control_regions"])
+                * (model["isolated_region_ns"] + (resident_sms - 1) * model["peer_region_ns"])
+                * 1e-9)
+    tile = (work["block_m"], work["block_n"], work["head_dim"])
+    # These compiled GQA tiles have retained static parameter-region facts.
+    # Keep the domain independent of whether its required profile is present.
+    if (kernel.dtype.lower() != "bf16" or graph_replayed_launch(kernel)
+            or tile not in ((64, 128, 128), (64, 176, 128), (64, 192, 64),
+                            (128, 128, 128), (192, 128, 64))):
+        return None
+    model = hardware.fa3_parameter_reads
+    if model is None or tile not in model["supported_main_tiles"]:
+        raise NotImplementedError("FA3 eager argument reads require independent parameter-region evidence")
+    resident_sms = sum(panels > 0 for panels in work["blocks"][:active])
+    if not resident_sms:
+        return 0.0
+    # Each CTA reads the same launch parameters. The primitive measures the
+    # completion period under concurrent SM requests. Charge the first cohort
+    # once, without multiplying the critical-path delay by tiles or SMs.
+    return ((model["main_parameter_regions"] - model["control_regions"])
+            * (model["isolated_region_ns"] + (resident_sms - 1) * model["peer_region_ns"])
+            * 1e-9)
+
+
+def _fa3_varlen_combine_metadata_services(q_lens, rows, hardware):
+    """Varlen combine's first-warp batch scan, then sequence metadata.
+
+    STANDARD reads its batch directly from grid.z. The linearized source
+    scans32 batches/cohort with five SHFL.UP/add levels, including CTAs
+    that later return for dynamic split1. Retain the aggregate worst-cohort
+    prefix rather than claim a per-CTA scheduling or cache observation.
+    """
+    latency = hardware.l2_latency_ns * 1e-9
+    standard = (2 * math.ceil(sum(q_lens) / rows)
+                >= len(q_lens) * math.ceil(max(q_lens) / rows))
+    if standard:
+        return latency, 0.0
+    integer = hardware.warp_integer_dependencies
+    if integer is None:
+        raise NotImplementedError("FA3 combine batch scan requires independent warp scan evidence")
+    cohorts = math.ceil(len(q_lens) / 32)
+    scan = cohorts * integer["inclusive_scan_cycles"] / hardware.nominal_sm_freq_hz
+    return (cohorts + 1) * latency + scan, scan
+
+
+def _fa3_combine_resident_ctas(kernel, hardware, compiled_splits):
+    """Resident ceiling for a caller-bound 46-register combine program."""
+    tile = kernel.launch.tiling.tile_shape
+    smem_bytes = 128 * math.ceil((
+        tile["rows"] * tile["value_head"] * 4 * _FA3_COMBINE_STAGES
+        + compiled_splits * tile["rows"] * 4 + tile["rows"] * 4 + 12) / 128)
+    warps = _FA3_COMBINE_THREADS // 32
+    unit = hardware.register_allocation_unit_per_warp
+    registers = warps * (
+        math.ceil(_FA3_COMBINE_REGISTERS_PER_THREAD * 32 / unit) * unit)
+    return min(
+        hardware.max_threads_per_unit // _FA3_COMBINE_THREADS,
+        hardware.max_blocks_per_unit,
+        hardware.max_regs_per_unit // registers,
+        hardware.max_smem_per_unit_bytes // smem_bytes)
+
+
+def _fa3_combine_metadata_residency_s(kernel, hardware, resident):
+    """All launched CTA prefixes, including dynamic-one and padding exits.
+
+    Retain the existing L2-hit/scan-transfer approximation. The total slot
+    lifetime bounds device completion without imposing synchronized waves;
+    the longest prefix separately protects small launches from dilution.
+    Padding CTAs scan the batches but return before selected sequence loads.
+    """
+    q_lens = kernel.attributes["q_lens"]
+    rows = kernel.launch.tiling.tile_shape["rows"]
+    columns = kernel.launch.tiling.tile_shape["value_head"]
+    heads = kernel.shape["num_query_heads"]
+    value_blocks = math.ceil(kernel.shape["head_dim"] / columns)
+    batch = len(q_lens)
+    standard = 2 * math.ceil(sum(q_lens) / rows) >= batch * math.ceil(max(q_lens) / rows)
+    expected = ((math.ceil(max(q_lens) * heads / rows), value_blocks, batch)
+                if standard else
+                (math.ceil(sum(q_lens) * heads / rows) + batch, value_blocks, 1))
+    if tuple(kernel.launch.grid) != expected or resident <= 0:
+        raise ValueError("FA3 combine metadata requires its source grid and positive residency")
+    latency = hardware.l2_latency_ns * 1e-9
+    if standard:
+        return latency, kernel.launch.grid_size * latency / (hardware.num_compute_units * resident)
+    integer = hardware.warp_integer_dependencies
+    if integer is None:
+        raise NotImplementedError("FA3 combine batch scan requires independent warp scan evidence")
+    scan = integer["inclusive_scan_cycles"] / hardware.nominal_sm_freq_hz
+    total = critical = 0.0
+    coordinate_ctas = 0
+    for index, length in enumerate(q_lens):
+        ctas = math.ceil(length * heads / rows) * value_blocks
+        cohorts = index // 32 + 1
+        prefix = cohorts * (latency + scan) + latency
+        coordinate_ctas += ctas
+        total += ctas * prefix
+        if ctas:
+            critical = max(critical, prefix)
+    padding = kernel.launch.grid_size - coordinate_ctas
+    if padding:
+        prefix = math.ceil(batch / 32) * (latency + scan)
+        total += padding * prefix
+        critical = max(critical, prefix)
+    return critical, total / (hardware.num_compute_units * resident)
+
+
+def _fa3_combine_local_services(*, rows, columns, compiled_splits, reduction_lanes,
+                                valid_splits, latency_s, per_sm_capacity):
+    """Pinned FA3 reducer stages at existing local resource capacities.
+
+    LSE normalization publishes shared weights before partial-O accumulation.
+    Three O panels are prefetched; each iteration issues i+3 before waiting
+    for i, using four physical slots. Copy byte service and ready latency
+    overlap normalization/accumulation. This is a local CTA approximation,
+    not a measured reducer service or a grid-wide barrier.
+    """
+    if not valid_splits:
+        return dict(partial_rounds=0.0, normalization=0.0,
+            weight_shared_exchange=0.0, weighted_O=0.0,
+            post_normalization=0.0, first_partial=0.0, output_ready=0.0)
+    normalization_flops = 4 * compiled_splits + 2 * reduction_lanes * (reduction_lanes.bit_length() - 1)
+    normalization_s = (
+        rows * normalization_flops / per_sm_capacity("compute_fma")
+        + rows * (compiled_splits + 2 * reduction_lanes) / per_sm_capacity("compute_sfu"))
+    smem_bps = per_sm_capacity("smem")
+    weight_exchange_s = 2 * rows * compiled_splits * 4 / smem_bps
+    partial_values = rows * columns * valid_splits
+    weighted_o_s = max(2 * partial_values / per_sm_capacity("compute_fma"),
+        (partial_values + rows * valid_splits) * 4 / smem_bps)
+    # The global L2 floor alone cannot constrain a dependent CTA's finite
+    # copy queue. Reserve each finite O tile's bytes locally as well, then
+    # compete the resulting chain with that global floor in the caller.
+    # Extra initially prefetched invalid panels remain in the global byte
+    # ledger; their local contention and uneven row tails stay partial.
+    tile_copy_s = rows * columns * 4 / per_sm_capacity("l2_cache")
+    panel_s = weighted_o_s / valid_splits
+    ready = [0.0] * valid_splits
+    memory = 0.0
+
+    def load(index, request):
+        nonlocal memory
+        memory = max(memory, request) + tile_copy_s
+        ready[index] = memory + latency_s
+
+    for index in range(min(_FA3_COMBINE_STAGES - 1, valid_splits)):
+        load(index, 0.0)
+    normalized = latency_s + normalization_s + weight_exchange_s
+    consumer = normalized
+    for index in range(valid_splits):
+        following = index + _FA3_COMBINE_STAGES - 1
+        if following < valid_splits:
+            load(following, consumer)
+        consumer = max(consumer, ready[index]) + panel_s
+    post_normalization_s = consumer - normalized
+    # Retain the diagnostic key for the initial LSE wait plus O-copy stalls;
+    # it is no longer a rounded number of whole-latency waves.
+    copy_wait_s = max(0.0, post_normalization_s - weighted_o_s)
+    output_s = latency_s + rows * (columns * 2 + 4) / per_sm_capacity("l2_cache")
+    return dict(partial_rounds=latency_s + copy_wait_s, normalization=normalization_s,
+        weight_shared_exchange=weight_exchange_s, weighted_O=weighted_o_s,
+        post_normalization=post_normalization_s, first_partial=latency_s,
+        output_ready=output_s)
+
+
 def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                                compiled_wait0_before_online=False):
     """Coarse source-stage critical path using independent hardware rates."""
@@ -13810,9 +14405,23 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
     work = _fa3_gqa_observed_work(kernel, hardware)
     _validate_fa3_gqa_public_operands(kernel, hardware, work)
     clock, dram_clock = hardware.nominal_sm_freq_hz, hardware.nominal_dram_freq_hz
+    tensor_clock = clock
+    core_cycle_roles = ()
+    measured_batch_domain = False
+    ss_busy_capacity_domain = False
+    notification_domain = False
+    q_cp_async_issue_domain = False
+    ss_ex2_sharing_domain = False
+    online_prefix_s = None
+    finite_tma_s = None
     def capacity(role, active):
+        # The H200 Tensor rate is public FLOP/s normalized at the config's
+        # nominal SM clock, not an architectural instruction/cycle count.
+        # Keep that capacity basis. Only independently validated core-cycle
+        # services use the active clock; SI memory services stay unchanged.
         return hardware.resource_by_role(role).effective_capacity(
-            active, sm_freq_hz=clock, dram_freq_hz=dram_clock)
+            active, sm_freq_hz=(tensor_clock if role in core_cycle_roles else clock),
+            dram_freq_hz=dram_clock)
     def per_sm_capacity(role):
         resource = hardware.resource_by_role(role)
         aggregate = capacity(role, 1)
@@ -13826,20 +14435,77 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
         raise ValueError("FA3 compiler order must be explicit bool")
     if compiled_wait0_before_online and combine:
         raise ValueError("compiled PV/online order does not apply to combine")
+    observed_wait0 = (None if combine else
+        _fa3_gqa_compiled_online_wait(kernel, hardware, work))
+    measured_tensor_clock = (not combine and kernel.dtype.lower() == "bf16"
+        and (work["block_m"], work["block_n"], work["head_dim"]) in (
+            (64, 128, 128), (128, 128, 128), (64, 176, 128), (64, 192, 64)))
+    if measured_tensor_clock:
+        model = hardware.bf16_wgmma_tensor_service_clock
+        if model is None:
+            raise NotImplementedError("BF16 Tensor service requires independent active-clock evidence")
+        if work["block_m"] // 64 not in model["validated_active_warpgroups"]:
+            raise NotImplementedError("BF16 Tensor clock lacks this WG validation")
+        if work["block_n"] != 128 and hardware.fa3_gqa_wgmma_batches is None:
+            raise NotImplementedError("BF16 non-N128 service requires independent batch evidence")
+        tensor_clock = model["tensor_clock_hz"]
+        core_cycle_roles = model["core_cycle_roles"]
     if combine:
         l2_s = (work["read_bytes"] + work["write_bytes"]
                 + work["semaphore_reset_bytes"]) / capacity("l2_cache", active)
         scalar_s = (work["scalar_flops"] / capacity("compute_fma", active)
                     + work["sfu_ops"] / capacity("compute_sfu", active))
-        # flash_fwd_combine_kernel.h has four cp.async stages, with three
-        # partial-O loads prefetched before the first dependent compute.
-        rounds = (2 + math.ceil(max(work["max_valid_splits"] - 3, 0) / 3)
-                  if work["output_rows"] > 0 else 0)
-        dependency_s = rounds * hardware.l2_latency_ns * 1e-9
-        execution_s = max(l2_s, scalar_s, dependency_s)
+        latency = hardware.l2_latency_ns * 1e-9
+        # Batch sorting is disabled in this source. STANDARD obtains the
+        # batch directly from grid.z; LINEARIZE_M_AND_BATCH first reads
+        # prepared per-batch Q extents to locate it. That lookup precedes
+        # SeqlenInfo and dynamic-split loads; those latter loads can overlap.
+        q_lens, _ = _fa3_lengths(kernel)
+        rows = kernel.launch.tiling.tile_shape["rows"]
+        metadata_s, batch_scan_s = _fa3_varlen_combine_metadata_services(q_lens, rows, hardware)
+        local = _fa3_combine_local_services(
+            rows=rows, columns=kernel.launch.tiling.tile_shape["value_head"],
+            compiled_splits=work["combine_compiled_splits"],
+            reduction_lanes=work["combine_reduction_lanes"],
+            valid_splits=work["max_valid_splits"] if work["output_rows"] else 0,
+            latency_s=latency, per_sm_capacity=per_sm_capacity)
+        dependency_s, normalization_s = local["partial_rounds"], local["normalization"]
+        weight_exchange_s, weighted_o_s = local["weight_shared_exchange"], local["weighted_O"]
+        first_partial_s, post_normalization_s = local["first_partial"], local["post_normalization"]
+        output_s = local["output_ready"]
+        stage_chain_s = (metadata_s + first_partial_s + normalization_s
+                         + weight_exchange_s + post_normalization_s + output_s)
+        # Global byte/scalar capacity floors compete with a local CTA
+        # dependency chain; no grid-wide barrier is imposed between stages.
+        execution_s = max(l2_s, scalar_s, stage_chain_s)
         groups = {"fa3_gqa_combine_l2": l2_s,
                   "fa3_gqa_combine_scalar": scalar_s,
-                  "fa3_gqa_combine_partial_rounds": dependency_s}
+                  "fa3_gqa_combine_partial_rounds": dependency_s,
+                  "fa3_gqa_combine_metadata": metadata_s,
+                  "fa3_gqa_combine_batch_scan_dependency": batch_scan_s,
+                  "fa3_gqa_combine_normalization": normalization_s,
+                  "fa3_gqa_combine_weight_shared_exchange": weight_exchange_s,
+                  "fa3_gqa_combine_weighted_O": weighted_o_s,
+                  "fa3_gqa_combine_output_ready": output_s,
+                  "fa3_gqa_combine_stage_chain": stage_chain_s}
+        if (kernel.dtype.lower() == "bf16" and not graph_replayed_launch(kernel)
+                and kernel.launch.algorithm in (
+                    _FA3_GQA_COMBINE_030_ALGORITHM, _FA3_GQA_TMA_COMBINE_030_ALGORITHM)
+                and (rows, kernel.launch.tiling.tile_shape["value_head"],
+                     work["combine_compiled_splits"], kernel.launch.block_size)
+                in ((8, 128, 32, 256), (16, 64, 16, 256),
+                    (8, 128, 64, 256), (8, 128, 128, 256))):
+            resident = _fa3_combine_resident_ctas(
+                kernel, hardware, work["combine_compiled_splits"])
+            metadata_critical_s, metadata_slot_s = _fa3_combine_metadata_residency_s(
+                kernel, hardware, resident)
+            # Dynamic-one and grid-padding CTAs still occupy their slots
+            # while resolving metadata. Keep only that prefix lifetime;
+            # the local body's output-completion approximation does not
+            # establish when a CTA releases its physical resources.
+            execution_s = max(execution_s, metadata_critical_s, metadata_slot_s)
+            groups["fa3_gqa_combine_launched_metadata_chain"] = metadata_critical_s
+            groups["fa3_gqa_combine_launched_metadata_slot_capacity"] = metadata_slot_s
     else:
         bm, bn, d = work["block_m"], work["block_n"], work["head_dim"]
         # Every owned D64/D128/D256 nonlocal tile has IntraWGOverlap=true,
@@ -13870,6 +14536,14 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                  or (d == 256 and bm == 128 and bn == 80))
             and kernel.attributes["kv_layout"] in (
                 "contiguous", "paged", "paged_varlen", "chunked_prefill"))
+        q_lens, kv_lens = _fa3_lengths(kernel)
+        # With one packed-Q tile per request, each KV-head/split panel has
+        # exactly one reader in this launch. Classify requests separately:
+        # a long prefill does not give another request's decode KV a second
+        # reader. Multi-M-tile cache reuse remains an explicit approximation.
+        ratio = kernel.shape["num_query_heads"] // kernel.shape["num_kv_heads"]
+        unique_kv_by_request = tuple(q * ratio <= bm for q in q_lens)
+        unique_kv_panels = any(unique_kv_by_request)
         if compiled_wait0_before_online and not (
                 capacity_schedule and not kv_tma
                 and kernel.dtype.lower() == "bf16" and bm == bn == d == 128
@@ -13879,24 +14553,78 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
             raise ValueError("compiled PV/online order requires bound GQA4 unsplit prefill")
         if capacity_schedule:
             warp_groups = bm // 64
+            # Packed TMA Q requires a block-H4/8/16 variant. The source
+            # forces block-H1 for half, one consumer WG and compiled Split;
+            # ratios such as2 also use block-H1, even with BF16/two WGs.
+            q_tma = _fa3_gqa_query_tma(kernel, bm)
+            q_cp_async_issue_domain = d == 128 and not q_tma
             if kernel.launch.block_size != (warp_groups + 1) * 128:
                 raise ValueError("FA3 consumer geometry differs from its source block")
             q_lens, kv_lens = _fa3_lengths(kernel)
+            scheduler_lpt = kernel.attributes["causal"] and (
+                max(q_lens) > 1 or
+                kernel.attributes["kv_layout"] != "contiguous" and 64 < d <= 128)
             memo, costs = {}, []
-            if bn == 128:
-                registers = _fa3_gqa_register_services(hardware)
-            else:
-                # Wider/narrower N tiles do not match the measured N128
-                # two-row/32-value register chains. Count their
-                # its max, local sum and quad instructions at issue capacity;
-                # dependency/completion latency remains explicitly unbound.
-                issue = per_sm_capacity("warp_issue")
-                row_values = bn // 4
-                first_max = (2 * (row_values - 1) + 8) * 4 / issue
-                local_sum = 2 * (row_values - 1) * 4 / issue
-                registers = {"first_online": first_max + local_sum,
-                             "online": first_max + local_sum + 8 / issue,
-                             "quad_sum": 32 / issue}
+            first_wave_producers = sum(n > 0 for n in work["blocks"][:active])
+            # K/V ingress writes shared memory and obtains a share of the
+            # chip-wide L2 service. Empty resident CTAs do not consume that
+            # share. These are capacity bounds, not measured copy periods;
+            # local issue, readiness and two-slot release remain below.
+            kv_ingress_bps = per_sm_capacity("l2_cache")
+            cold_kv_ingress_bps = kv_ingress_bps
+            if first_wave_producers:
+                kv_ingress_bps = min(capacity("l2_cache", active) / first_wave_producers,
+                                     per_sm_capacity("smem"))
+                cold_kv_ingress_bps = min(kv_ingress_bps,
+                    capacity("dram", active) / first_wave_producers)
+            initial_k_ready_s = initial_q_ready_s = initial_metadata_s = 0.0
+            # The register helper returns measured cycle services converted
+            # at nominal clock. Recover that cycle basis and convert once
+            # at the independently validated mixed-core clock. Fixed-SI
+            # memory/parameter/launch services and normalized Tensor FLOP/s
+            # never receive this ratio.
+            registers = {key: seconds * clock / tensor_clock
+                for key, seconds in _fa3_gqa_register_services(hardware, bn).items()}
+            notification_domain = not kv_tma and d <= 128 and warp_groups in (1, 2)
+            full_handoff_s = empty_handoff_s = 0.0
+            if notification_domain:
+                notification = hardware.cp_async_mbarrier_notification
+                if notification is None:
+                    raise NotImplementedError("FA3 cp.async K/V requires independent notification evidence")
+                service = notification[128 * warp_groups]
+                full_handoff_s = service["forward_cycles"] / tensor_clock
+                empty_handoff_s = service["reverse_cycles"] / tensor_clock
+            pv_retirement_s = pv_async_tail_s = None
+            qk_enqueue_s = pv_enqueue_s = 0.0
+            first_qk_cohort_s = 0.0
+            measured_batch_domain = (kernel.dtype.lower() == "bf16"
+                and (bm, bn, d) in ((64, 176, 128), (64, 192, 64),
+                                   (64, 128, 128), (128, 128, 128)))
+            if measured_batch_domain:
+                batches = hardware.fa3_gqa_wgmma_batches
+                if batches is None:
+                    raise NotImplementedError("BF16 GQA requires independent typed WGMMA batch evidence")
+                # The public SI Tensor capacity retains its original clock
+                # basis. Independently backlogged SS instructions also bound
+                # busy work at the existing active core clock. Take the
+                # stronger capacity constraint; do not scale the public rate
+                # or transfer this SS evidence to RS/PV or unmeasured opcodes.
+                ss_capacity = batches["ss_busy_capacity"]
+                if (bn in ss_capacity["instruction_n"]
+                        and d // 16 == ss_capacity["k_steps"]
+                        and warp_groups in ss_capacity["active_warpgroups"]):
+                    ss_busy_capacity_domain = True
+                    qk = max(qk, 2 * bm * bn * d
+                             / (ss_capacity["flops_per_sm_cycle"] * tensor_clock))
+                # RS P supplies four distinct register words/K16/thread.
+                # SS PV and unmeasured tiles never borrow this RS service.
+                pv_retirement_s = batches["retirement_s"][("rs", d, bn // 16)]
+                queue = batches["enqueue"]
+                qk_enqueue_s = queue["enqueue_cycles"][("ss", bn, d // 16)] / tensor_clock
+                pv_enqueue_s = queue["enqueue_cycles"][("rs", d, bn // 16)] / tensor_clock
+                pv_async_tail_s = queue["pv_retirement_tail_cycles"][d] / tensor_clock
+                if (warp_groups, bn, d) == (2, 128, 128):
+                    first_qk_cohort_s = queue["first_coissued_ss_completion_cycles"][bn, d // 16, 2] / tensor_clock
             if kernel.dtype.lower() == "bf16" and bn == 128:
                 mechanisms = hardware.fa3_mla_mechanisms
                 if mechanisms is None:
@@ -13905,55 +14633,162 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                 # The isolated fence/commit/wait0 batch is a retirement
                 # approximation, not additional Tensor busy time.
                 qk_completion = (mechanisms["wgmma_gemm_cycles"][("ss_n128_kmajor", d // 16, 1)]
-                                 / hardware.nominal_sm_freq_hz)
+                                 / tensor_clock)
+            elif measured_batch_domain:
+                qk_completion = batches["retirement_s"][("ss", bn, d // 16)]
             else:
-                # FP16 and BF16 non-N128 have no matching measured wait0
-                # completion. Neither borrows the BF16 N128 opcode's
-                # latency. Retain the explicit per-WG Tensor-capacity
-                # ready lower bound until independently bound.
+                # Unmeasured instructions retain the explicit Tensor
+                # capacity lower bound rather than borrow another opcode.
                 qk_completion = qk / warp_groups
             # Source scale/exp work keeps its hardware-capacity estimate.
             # Max and local sum are replaced by the measured dependent chains,
             # so their former two scalar operations/score are removed here.
             scale_exp = (64 * bn / per_sm_capacity("compute_sfu")
                          + (2 * 64 * bn + 256) / per_sm_capacity("compute_fma"))
+            online_s = (registers["online"] + scale_exp
+                        + 256 / per_sm_capacity("compute_sfu")
+                        + 3 * 256 / per_sm_capacity("compute_fma"))
+            conversion_s = bn / per_sm_capacity("warp_issue")
+            # mask.h applies a column predicate and two row selections per
+            # column on the first panel, including full-size KV panels.
+            # Causal predicates differ for the two rows. One WG has four
+            # warps, two rows and N/4 columns per thread. Count source work
+            # at existing integer/issue capacity; row-index/divmod setup and
+            # predicate dependency latency remain explicit approximations.
+            causal_mask = kernel.attributes["causal"] and max(q_lens) > 1
+            comparisons = (2 if causal_mask else 1) * bn
+            # The BF16 causal source checks runtime CP even for CP=1:
+            # 4 warps * 2 rows * N/4 = 2N source guard instructions.
+            # Retained programs have 62 repeated BRA and two guards lowered
+            # to predicated work. Keep the coarse source projection rather
+            # than claim an exact native issue count. Independent branch
+            # packet latency did not validate composition across active warps;
+            # neither that latency nor the skipped CP>1 body is priced here.
+            mask_guard_issue_work = 0
+            if (kernel.dtype.lower() == "bf16" and causal_mask
+                    and _fa3_gqa_compiled_online_key(kernel, work)
+                    in hardware.fa3_gqa_compiled_dependencies):
+                mask_guard_issue_work = 2 * bn
+            first_mask_s = max(32 * comparisons / per_sm_capacity("compute_alu"),
+                              (comparisons + 2 * bn + mask_guard_issue_work)
+                              / per_sm_capacity("warp_issue"))
+            causal_mask_s = max(64 * bn / per_sm_capacity("compute_alu"),
+                               (4 * bn + mask_guard_issue_work)
+                               / per_sm_capacity("warp_issue"))
+            if measured_batch_domain:
+                conversion = hardware.packed_bf16_conversion
+                if conversion is None:
+                    raise NotImplementedError("BF16 GQA packed conversion requires independent capacity evidence")
+                if (bn // 4 not in conversion["pairs_per_thread"]
+                        or d // 4 not in conversion["pairs_per_thread"]
+                        or warp_groups not in conversion["active_warpgroups"]):
+                    raise NotImplementedError("BF16 GQA packed conversion geometry is unbound")
+                # Each thread packs N/4 pairs; four warps issue N packed
+                # instructions per WG. Integer feedback from the primitive
+                # was removed by independent width/control differencing.
+                # Retain the issue floor and use the existing core clock;
+                # this is capacity work, not a full primitive/loop latency.
+                conversion_s = max(conversion_s,
+                    bn * conversion["cycles_per_warp_instruction"] / tensor_clock)
+            ex2_prefix_fraction = sum_prefix_fraction = 0.0
+            if kernel.dtype.lower() == "bf16":
+                phases = hardware.fa3_gqa_compiled_online_prefix
+                if phases is None:
+                    raise NotImplementedError("FA3 BF16 online work requires static phase evidence")
+                phase_key = _fa3_gqa_compiled_online_key(kernel, work)
+                if phase_key in hardware.fa3_gqa_compiled_dependencies and phase_key not in phases:
+                    raise NotImplementedError("FA3 bound online program lacks its static phase work")
+                if phase_key in phases:
+                    # Keep the same measured/capacity services and total
+                    # work. Static counts only locate their guaranteed prefix
+                    # before wait0. No duration or stall fraction is a weight.
+                    services_by_op = {
+                        "FMNMX": registers["online_max"],
+                        "FADD": registers["online_sum"],
+                        "EX2": (64 * bn + 256) / per_sm_capacity("compute_sfu"),
+                        "FFMA": (2 * 64 * bn + 4 * 256) / per_sm_capacity("compute_fma")}
+                    prefix_work = sum(services_by_op[op]
+                        * (phases[phase_key][op][0] / phases[phase_key][op][1])
+                        for op in services_by_op)
+                    # Normalize the decomposition back to the unchanged full
+                    # online service. Complete/empty prefixes remain exactly
+                    # within [0,online],including floating-point endpoints.
+                    online_prefix_s = online_s * (prefix_work / sum(services_by_op.values()))
+                    if compiled_wait0_before_online:
+                        online_prefix_s = 0.0
+                    else:
+                        ex2_prefix_fraction = phases[phase_key]["EX2"][0] / phases[phase_key]["EX2"][1]
+                        sum_prefix_fraction = phases[phase_key]["FADD"][0] / phases[phase_key]["FADD"][1]
+            ss_ex2_sharing = None
+            causal_loop_setup_s = 0.0
+            if causal_mask:
+                integer = hardware.warp_integer_dependencies
+                if integer is None:
+                    raise NotImplementedError(
+                        "FA3 causal-loop bound requires independent signed32 division evidence")
+                causal_loop_setup_s = integer["signed_divide_cycles"] / tensor_clock
+            ss_ex2_sharing_domain = (kernel.dtype.lower() == "bf16"
+                and (warp_groups, d, bn) == (2, 128, 128))
+            if ss_ex2_sharing_domain:
+                sharing = hardware.ss_ex2_busy_sharing
+                if sharing is None:
+                    raise NotImplementedError("BF16 two-WG N128 requires independent SS/EX2 sharing evidence")
+                # Only busy EX2 work loses capacity. Max/sum dependencies,
+                # FFMA, RCP/log and conversion keep their existing services.
+                # Static phase counts locate EX2 within the same aggregate
+                # source phases; their fine interleaving remains approximate.
+                online_ex2_s = (64 * bn + 256) / per_sm_capacity("compute_sfu")
+                ss_ex2_sharing = dict(loss_fraction=sharing["loss_fraction"], cycle_s=1 / tensor_clock,
+                    first_sfu_s=64 * bn / per_sm_capacity("compute_sfu"),
+                    first_post_s=registers["first_sum"], online_sfu_s=online_ex2_s,
+                    online_post_s=registers["online_sum"],
+                    prefix_sfu_s=online_ex2_s * ex2_prefix_fraction,
+                    prefix_post_s=registers["online_sum"] * sum_prefix_fraction)
+            final_row = _fa3_final_row_services(d, registers["quad_sum"], per_sm_capacity)
             services = dict(qk=qk / warp_groups, pv=pv / warp_groups,
+                ss_ex2_sharing=ss_ex2_sharing,
+                causal_loop_setup_s=causal_loop_setup_s,
                 kv_tma=kv_tma, full_kv_tiles=full_kv_tiles,
                 warp_groups=warp_groups, head_dim=d, block_n=bn,
-                online_after_pv_wait=compiled_wait0_before_online,
+                online_after_pv_wait=(compiled_wait0_before_online or observed_wait0 is True),
+                online_before_pv_wait_s=online_prefix_s,
                 qk_completion=qk_completion,
+                pv_retirement_s=pv_retirement_s,
+                qk_enqueue_s=qk_enqueue_s, pv_enqueue_s=pv_enqueue_s, pv_async_tail_s=pv_async_tail_s,
+                first_qk_cohort_s=first_qk_cohort_s,
+                kv_full_handoff_s=full_handoff_s, kv_empty_handoff_s=empty_handoff_s,
                 first_online=registers["first_online"] + scale_exp,
                 # Four lanes each retain the two row states. Steady online
                 # max rescaling adds exp2 plus three arithmetic operations
                 # per lane-local row. No fused exp/local-sum service is added.
-                online=(registers["online"] + scale_exp
-                        + 256 / per_sm_capacity("compute_sfu")
-                        + 3 * 256 / per_sm_capacity("compute_fma")),
-                conversion=bn / per_sm_capacity("warp_issue"),
+                online=online_s,
+                conversion=conversion_s,
+                first_mask_s=first_mask_s,
+                causal_mask_s=causal_mask_s,
                 # One FP32 FMUL per O value cannot consume the two-FLOP FMA
                 # peak as if each multiply also performed an addition. Each
                 # warp instruction updates32 values: retain its issue floor.
-                rescale=max(64 * d / per_sm_capacity("compute_fma"),
-                            2 * d / per_sm_capacity("warp_issue")),
-                finalize=(registers["quad_sum"]
-                          + 2 * 256 / per_sm_capacity("compute_sfu")
-                          + 3 * 256 / per_sm_capacity("compute_fma")),
+                rescale=final_row["rescale"],
+                finalize=final_row["finalize"],
                 copy_bps=per_sm_capacity("l2_cache"),
+                # Requests with multiple M tiles retain KV's existing L2
+                # reuse assumption. Q starts at the old L2 port ceiling;
+                # its single-reader cold override is applied per task below.
+                kv_copy_bps=kv_ingress_bps,
                 smem_bps=per_sm_capacity("smem"),
                 latency=hardware.l2_latency_ns * 1e-9,
-                # half_t forces kBlockH=1. In the packed D128 source domain
-                # Q therefore uses128 producer threads/cp.async. Each live
-                # four-row group issues2LDGSTS. The2SHFL per four tile rows
+                kv_latency=hardware.l2_latency_ns * 1e-9,
+                # The bound packed D128 cp.async source uses128 producer
+                # threads. Each live four-row group issues2LDGSTS.
+                # The2SHFL per four tile rows
                 # precede the live-row predicate even on a Q tail; all4
                 # producer warps execute QueryEmpty sync, cpasync barrier
                 # arrive and Q arrive.
-                # This is an issue floor, not a borrowed BF16/TMA completion.
+                # This is an issue floor; async completion remains unbound.
                 q_copy_issue_per_four_rows=(2 / per_sm_capacity("warp_issue")
-                    if kernel.dtype.lower() == "fp16" and d == 128
-                        and kernel.shape["num_query_heads"] > kernel.shape["num_kv_heads"] else 0.0),
+                    if q_cp_async_issue_domain else 0.0),
                 q_copy_fixed_issue=((bm // 2 + 12) / per_sm_capacity("warp_issue")
-                    if kernel.dtype.lower() == "fp16" and d == 128
-                        and kernel.shape["num_query_heads"] > kernel.shape["num_kv_heads"] else 0.0),
+                    if q_cp_async_issue_domain else 0.0),
                 # PagedKVManager uses eight threads/row,16 rows/producer
                 # group and N/16 row pointers per thread. Each row needs
                 # two pointer SHFL and d/64 vector LDGSTS instructions.
@@ -13973,28 +14808,126 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                 page_lookup=(0.0 if kernel.attributes["kv_layout"] == "contiguous" else
                     hardware.l2_latency_ns * 1e-9
                     + (1 if kv_tma else 4) / per_sm_capacity("warp_issue")))
-            for task in _fa3_gqa_source_tasks(q_lens, kv_lens,
+            cold_services = {**services,
+                "kv_copy_bps": cold_kv_ingress_bps,
+                "kv_latency": hardware.dram_latency_ns * 1e-9}
+            cold_prefix_s = (hardware.dram_latency_ns - hardware.l2_latency_ns) * 1e-9
+            if cold_prefix_s < 0:
+                raise ValueError("FA3 cold DRAM latency must include its L2-ready prefix")
+            first_read_prefix_costs = []
+            q_suffix = tuple(reversed(tuple(itertools.accumulate(reversed(q_lens)))))
+            kv_suffix = tuple(reversed(tuple(itertools.accumulate(reversed(kv_lens)))))
+            source_tasks = _fa3_gqa_source_tasks(q_lens, kv_lens,
                     heads=kernel.shape["num_query_heads"], kv_heads=kernel.shape["num_kv_heads"],
                     block_m=bm, block_n=bn, head_dim=d, splits=work["splits"],
-                    causal=kernel.attributes["causal"] and max(q_lens) > 1):
+                    causal=kernel.attributes["causal"] and max(q_lens) > 1)
+            first_wave_tasks = tuple(itertools.islice(source_tasks, active))
+            first_wave_q_producers = sum(task.panel_count > 0 and work["splits"][task.batch_index] == 1
+                                         for task in first_wave_tasks)
+            for task_index, task in enumerate(itertools.chain(first_wave_tasks, source_tasks)):
                 output_dtype_bytes = 4 if work["splits"][task.batch_index] > 1 else 2
+                task_is_unique = unique_kv_by_request[task.batch_index]
+                # Without a runtime K split this Q tile has one reader;
+                # retain the existing cold-operand assumption on its own
+                # ready dependency,not only in a launch-wide byte floor.
+                q_is_unique = work["splits"][task.batch_index] == 1
+                first_q_ready_s = 0.0
+                if q_is_unique and task_index < active and task.panel_count:
+                    first_q_ready_s = hardware.cold_async_copy_ready_s(
+                        first_wave_q_producers, "tma" if q_tma else "cp_async",
+                        task.packed_q_rows * d * 2)
+                    initial_q_ready_s = max(initial_q_ready_s, first_q_ready_s)
+                first_k_ready_s = 0.0
+                if task_is_unique and task_index < active and task.panel_count:
+                    # Only the first resident wave's initial K burst uses
+                    # the finite-copy readiness service. Later panels use
+                    # the existing stream capacity and two-slot overlap.
+                    payload = (bn if full_kv_tiles else task.first_panel_kv_rows) * d * 2
+                    first_k_ready_s = hardware.cold_async_copy_ready_s(
+                        first_wave_producers, "tma" if kv_tma else "cp_async", payload)
+                    initial_k_ready_s = max(initial_k_ready_s, first_k_ready_s)
                 key = (task.panel_count, task.packed_q_rows, task.first_panel_kv_rows,
-                       output_dtype_bytes)
+                       output_dtype_bytes, first_k_ready_s)
+                # The first descending panel always has Seqlenk_mask=true.
+                # Subsequent causal-mask panels stop at the first Q row's
+                # boundary (mainloop_fwd_sm90_tma_gmma_ws.hpp). Empty splits
+                # and noncausal requests do not acquire extra mask rounds.
+                remaining_masks = 0
+                if causal_mask and task.panel_count:
+                    row_start = task.packed_q_start // ratio
+                    mask_min = max(task.kv_block_start,
+                        (row_start + kv_lens[task.batch_index]
+                         - q_lens[task.batch_index]) // bn)
+                    remaining_masks = max(0, task.kv_block_stop - 1 - mask_min)
+                # BlockMN divides the tile-local N extent by the runtime
+                # split count before checking whether this split is empty.
+                # A compiled Split with dynamic count1 still executes it;
+                # only a zero pre-split N extent bypasses the quotient.
+                range_setup_s = 0.0
+                if (kernel.launch.algorithm in (
+                        _FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM)
+                        and task.kv_block_stop > 0):
+                    range_setup_s = _fa3_split_range_setup_s(hardware, tensor_clock)
+                q_extra, k_extra = _fa3_gqa_root_extra_rows(task,
+                    block_m=bm, block_n=bn, query_tma=q_tma,
+                    paged_tma=full_kv_tiles, contiguous_kv=kernel.attributes["kv_layout"] == "contiguous",
+                    q_suffix=q_suffix, kv_suffix=kv_suffix, ratio=ratio)
+                key += (remaining_masks, task_is_unique, range_setup_s, q_is_unique, first_q_ready_s,
+                        q_extra, k_extra)
                 if key not in memo:
+                    task_services = cold_services if task_is_unique else services
+                    if q_is_unique:
+                        task_services = {**task_services,
+                            "q_copy_bps": min(services["copy_bps"], cold_kv_ingress_bps),
+                            "q_latency": hardware.dram_latency_ns * 1e-9}
                     memo[key] = _fa3_gqa_capacity_task_cost(*key[:3],
-                        output_dtype_bytes=output_dtype_bytes, **services)
-                costs.append(memo[key])
+                        output_dtype_bytes=output_dtype_bytes,
+                        first_k_ready_s=first_k_ready_s,
+                        first_q_ready_s=first_q_ready_s,
+                        causal_masked_panels=remaining_masks,
+                        range_setup_s=range_setup_s,
+                        q_extra_l2_rows=q_extra, first_kv_extra_l2_rows=k_extra,
+                        **task_services)
+                metadata_s = 0.0
+                if task_index < active:
+                    # Initial scheduler lookup precedes any Q/K request.
+                    # Later work is prefetched by the producer while the
+                    # current task runs; retain ideal overlap thereafter.
+                    metadata_s = _fa3_gqa_initial_metadata_s(
+                        task.batch_index, work["splits"][task.batch_index],
+                        lpt=scheduler_lpt, hardware=hardware, clock_hz=tensor_clock,
+                        split_template=kernel.launch.algorithm in (
+                            _FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM))
+                    initial_metadata_s = max(initial_metadata_s, metadata_s)
+                # A worker's first actual read carries one cold prefix for
+                # a warm-reuse request. Unique-reader tasks already carry
+                # DRAM readiness. Empty splits neither prime data nor consume
+                # the worker's startup prefix; the scheduler attaches it to
+                # the first subsequent nonempty task on that same worker.
+                # K precedes Q in the same queue. Cold Q therefore covers
+                # the first-K DRAM delta,except for any K notification not
+                # hidden by Q's byte service. Keep that residual bounded by
+                # the old delta;ignoring Q issue's extra hiding is conservative.
+                prefix_s = cold_prefix_s
+                if q_is_unique:
+                    q_rate = min(services["copy_bps"], cold_kv_ingress_bps)
+                    prefix_s = min(cold_prefix_s, max(0.0,
+                        full_handoff_s - task.packed_q_rows * d * 2 / q_rate))
+                first_read_prefix_costs.append(None if not task.panel_count else
+                    0.0 if task_is_unique else prefix_s)
+                costs.append(memo[key] + metadata_s)
         else:
             costs = [_fa3_gqa_task_stage_cost(panels, qk, pv, softmax)
                      for panels in work["blocks"]]
-        cta_loads = _fa3_list_schedule(costs, active)
+        cta_loads = _fa3_list_schedule(costs, active,
+            first_read_prefix_costs=first_read_prefix_costs if capacity_schedule else None)
         chain_s = max(load for load, _ in cta_loads)
         l2_s = work["logical_l2_read_bytes"] / capacity("l2_cache", active)
         dram_s = (work["minimum_physical_read_bytes"] + work["write_bytes"]) / capacity("dram", active)
-        # The new schedule already includes the L2-ready latency. Retain only
-        # the additional cold-start latency, rather than charge that part twice.
-        cold_ns = (hardware.dram_latency_ns - hardware.l2_latency_ns
-                   if capacity_schedule else hardware.dram_latency_ns)
+        # Capacity schedules already carry cold startup per initial worker
+        # and DRAM dependencies for each unique-reader request. Byte-only
+        # schedules retain the original launch-wide cold prefix.
+        cold_ns = 0.0 if capacity_schedule else hardware.dram_latency_ns
         if cold_ns < 0:
             raise ValueError("FA3 cold DRAM latency must include its L2-ready prefix")
         # Only the CTA chain includes an L2-ready prefix already. Byte-only
@@ -14005,9 +14938,60 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
         groups = {"fa3_gqa_stage_chain": chain_s,
                   "fa3_gqa_l2_tile_reads": l2_s,
                   "fa3_gqa_compulsory_dram": dram_s}
-    dispatch_s = hardware.cta_dispatch_cost_ns(kernel.launch.grid_size) * 1e-9
-    floor_s = small_kernel_span_floor_s(
-        hardware, kernel.launch.grid_size, kernel.variant, graph_replayed_launch(kernel))
+        if kv_tma and not kernel.l2_execution_context.same_program_operand_replays:
+            # Only compulsory live K/V (and physical paged tails), never Q or
+            # outputs. Requests without Q issue no K/V reads. Normalize unique
+            # bytes over active producers optimistically; no observed hit claim.
+            kv_rows = sum((math.ceil(kv / bn) * bn if full_kv_tiles else kv)
+                for q, kv in zip(q_lens, kv_lens) if q > 0)
+            kv_read_bytes = kernel.shape["num_kv_heads"] * kv_rows * d * 4
+            # A persistent launch includes idle/empty CTAs. Even an ideal
+            # assignment cannot have more read producers than nonempty tasks;
+            # use that optimistic bound,not the descriptor grid by itself.
+            read_producers = min(active, sum(panels > 0 for panels in work["blocks"]))
+            if kv_read_bytes and read_producers:
+                finite_tma_s = hardware.tma_balanced_finite_read_completion_s(
+                    threads_per_cta=kernel.launch.block_size, a_bytes=bn * d * 2,
+                    b_bytes=bn * d * 2, slots_per_operand=2,
+                    producers=read_producers, read_bytes=kv_read_bytes)
+            if finite_tma_s is not None:
+                execution_s = max(execution_s, finite_tma_s)
+                groups["fa3_gqa_finite_tma_unique_read_completion"] = finite_tma_s
+        if capacity_schedule:
+            groups["fa3_gqa_initial_K_ready"] = initial_k_ready_s
+            groups["fa3_gqa_initial_Q_ready"] = initial_q_ready_s
+            groups["fa3_gqa_initial_metadata"] = initial_metadata_s
+            if first_qk_cohort_s:
+                groups["fa3_gqa_per_task_first_QK_cohort"] = first_qk_cohort_s
+            groups["fa3_gqa_per_WG_first_panel_mask"] = first_mask_s
+            groups["fa3_gqa_per_task_causal_loop_setup"] = causal_loop_setup_s
+            if online_prefix_s is not None:
+                groups["fa3_gqa_per_panel_online_before_PV_wait"] = online_prefix_s
+            if notification_domain:
+                groups["fa3_gqa_per_KV_full_notification"] = full_handoff_s
+                groups["fa3_gqa_per_KV_empty_notification"] = empty_handoff_s
+    parameter_limitations = ("fa3_gqa_combine_parameter_read_service_unbound",)
+    if combine:
+        parameter_s = _fa3_gqa_parameter_read_service(kernel, hardware, work, active)
+        if parameter_s is not None:
+            groups["fa3_gqa_parameter_read_service"] = parameter_s
+            execution_s += parameter_s
+            parameter_limitations = (
+                "fa3_gqa_combine_static_argument_regions_at_independent_service",
+                "fa3_gqa_combine_small_footprint_linear_transfer_and_overlap_approximation")
+    else:
+        parameter_s = _fa3_gqa_parameter_read_service(kernel, hardware, work, active)
+        if parameter_s is None:
+            parameter_limitations = ("fa3_gqa_parameter_reads_unbound_for_dtype_tile_or_graph_state",)
+        else:
+            groups["fa3_gqa_parameter_read_service"] = parameter_s
+            execution_s += parameter_s
+            parameter_limitations = (
+                "fa3_gqa_parameter_reads_common_static_17_region_superset_approximation",
+                "fa3_gqa_parameter_reads_increment_above_two_region_control_once_per_initial_cohort",
+                "fa3_gqa_parameter_reads_blocking_control_aggregation_stage_overlap_unbound",
+                "fa3_gqa_parameter_address_region_is_not_observed_cache_residency")
+    dispatch_s, floor_s = _fa3_launch_timing(kernel, hardware)
     bottleneck = max(groups, key=groups.__getitem__)
     groups["cta_dispatch"] = dispatch_s
     groups["launch_span_floor"] = floor_s
@@ -14023,24 +15007,133 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                 "fa3_gqa_physical_l1_tma_reuse_unbound",
                 "fa3_gqa_unique_operands_assumed_dram_cold",
                 "fa3_gqa_cta_barrier_and_instruction_latency_unbound") + (
+                    ("fa3_gqa_combine_all_launched_metadata_includes_dynamic_one_and_padding",
+                     "fa3_gqa_combine_metadata_slot_bound_at_observed_compiled_resources",
+                     "fa3_gqa_combine_metadata_L2_hit_scan_transfer_and_CTA_arbitration_approximate")
+                    if combine and "fa3_gqa_combine_launched_metadata_slot_capacity" in groups
+                    else ()) + (
+                    ("fa3_gqa_source_valid_TMA_root_overreads_at_L2_lower_bound",
+                     "fa3_gqa_TMA_extra_row_cache_residency_and_local_port_sharing_unbound")
+                    if not combine and capacity_schedule else ()) + (
+                    ("fa3_gqa_balanced_TMA_finite_unique_read_quiescent_start_approximation",
+                     "fa3_gqa_finite_TMA_includes_fill_drain_composed_by_max",
+                     "fa3_gqa_unique_KV_byte_cohort_normalization_address_order_partial")
+                    if finite_tma_s is not None else ()) + (
+                    ("fa3_gqa_finite_TMA_profile_unbound_for_source_cohort_or_packet",)
+                    if not combine and kv_tma and finite_tma_s is None else ()) + parameter_limitations + (
+                    ("fa3_gqa_prologue_first_coissued_WG_completion_from_independent_SS_batches",
+                     "fa3_gqa_coarrival_and_conservative_marker_removal_transfer_is_partial",
+                     "fa3_gqa_first_completion_is_not_a_full_cohort_barrier_or_Tensor_busy_cost")
+                    if not combine and capacity_schedule and first_qk_cohort_s else ()) + (
+                    ("fa3_gqa_causal_mask_loop_runtime_CP_quotient_after_first_panel",
+                     "fa3_gqa_causal_loop_quotient_native_scheduling_and_warp_throughput_partial")
+                    if not combine and capacity_schedule and causal_mask else ()) + (
+                    ("fa3_gqa_online_work_split_at_static_PV_wait0_boundary",
+                     "fa3_gqa_minimum_static_prefix_over_all_retained_regions",
+                     "fa3_gqa_register_dependency_and_row_state_FMA_apportionment_is_aggregate")
+                    if online_prefix_s is not None else ()) + (
+                    ("fa3_gqa_SS_busy_competes_at_public_SI_and_independent_core_cycle_capacity",
+                     "fa3_gqa_SS_capacity_positive_data_native_phase_and_arbitration_transfer_partial")
+                    if ss_busy_capacity_domain else ()) + (
+                    ("fa3_gqa_combine_shared_weights_then_weighted_O_at_local_capacity",
+                     "fa3_gqa_combine_LSE_normalization_at_padded_split_and_row_capacity",
+                     "fa3_gqa_combine_butterfly_work_and_replicated_RCP_log_lane_state_counted",
+                     "fa3_gqa_combine_warp_reduction_dependency_latency_unbound",
+                     "fa3_gqa_combine_weighted_O_shared_and_FMA_pipeline_is_an_aggregate_bound",
+                     "fa3_gqa_combine_four_slot_O_copy_queue_at_existing_per_SM_L2_capacity",
+                     "fa3_gqa_combine_invalid_prefetch_contention_and_uneven_row_tails_partial",
+                     "fa3_gqa_combine_CTA_residency_and_other_integer_setup_remain_unbound")
+                    if combine else ()) + (
+                    ("fa3_gqa_combine_linearized_batch_scan_at_independent_warp_cycles",
+                     "fa3_gqa_combine_last_batch_cohort_and_stage_composition_aggregate")
+                    if combine and batch_scan_s else ()) + (
+                    ("fa3_gqa_compiled_wait0_before_EX2_observed_online_prefix_aggregation_partial",
+                     "fa3_gqa_compiled_dependency_transfer_is_not_a_new_PV_price")
+                    if observed_wait0 is True else
+                    ("fa3_gqa_compiled_mixed_or_post_EX2_wait_retains_source_overlap",)
+                    if observed_wait0 is False else
+                    ("fa3_gqa_compiler_wait_order_unbound",)) + (
+                    ("fa3_gqa_public_Tensor_FLOPs_capacity_retains_its_original_normalization",
+                     "fa3_gqa_core_cycle_services_at_independently_validated_mixed_clock",
+                     "fa3_gqa_fixed_SI_services_keep_their_original_normalization",
+                     "fa3_gqa_common_core_clock_is_not_a_whole_operator_time_multiplier")
+                    if measured_tensor_clock else ()) + (
+                    ("fa3_gqa_BF16_N128_QK_retirement_at_independent_active_clock",)
+                    if measured_tensor_clock and work["block_n"] == 128 else ()) + (
+                    ("fa3_gqa_typed_SS_RS_batch_retirement_isolated_approximation",
+                     "fa3_gqa_packed_BF16_conversion_at_independent_capacity",
+                     "fa3_gqa_conversion_feedback_removed_mixed_pipeline_arbitration_partial",
+                     "fa3_gqa_finite_RS_enqueue_from_independent_retirement_suffix",
+                     "fa3_gqa_SS_enqueue_floor_only_shared_queue_order_remains_partial")
+                    if measured_batch_domain else ()) + (
+                    ("fa3_gqa_cp_async_full_empty_notification_at_independent_cycles",
+                     "fa3_gqa_isolated_notification_transfer_and_polling_phase_approximation")
+                    if notification_domain else ()) + (
+                    ("fa3_gqa_SS_N128_EX2_asymmetric_busy_capacity_from_independent_queued_primitives",
+                     "fa3_gqa_EX2_only_sharing_RS_RCP_log_and_other_scalar_work_unchanged",
+                     "fa3_gqa_SS_busy_and_EX2_source_phase_placement_is_a_coarse_approximation",
+                     "fa3_gqa_delayed_arrival_transfer_and_native_instruction_interleaving_unverified")
+                    if ss_ex2_sharing_domain else ()) + (
                     ("fa3_gqa_page_table_L2_hit_assumed_not_observed",
                      "fa3_gqa_tail_copy_uses_full_panel_issue_budget",
                      "fa3_gqa_full_tile_output_shared_staging_at_capacity",
+                     "fa3_gqa_KV_L2_equal_share_uses_initial_nonempty_cohort_approximation",
+                     "fa3_gqa_KV_shared_ingress_at_local_capacity_lower_bound",
+                     "fa3_gqa_Q_and_global_output_keep_existing_per_SM_L2_port_ceiling",
+                     "fa3_gqa_first_nonempty_read_carries_worker_cold_prefix_once",
                      "fa3_gqa_producer_consumer_warp_issue_contention_unbound",
-                     ("fa3_gqa_QK_retirement_uses_isolated_batch_approximation_PV_unbound"
+                     "fa3_gqa_score_mask_compare_and_select_at_existing_ALU_and_issue_capacity",
+                     "fa3_gqa_mask_then_reduction_is_a_coarse_source_stage_not_compiler_schedule",
+                     "fa3_gqa_mask_row_index_setup_and_predicate_latency_unbound",
+                     "fa3_gqa_initial_prepared_metadata_and_sequence_arrays_assumed_L2_hit",
+                     "fa3_gqa_initial_scheduler_scan_and_divide_at_independent_warp_dependency_cycles",
+                     "fa3_gqa_scheduler_primitive_composition_and_native_compiler_transfer_approximation",
+                     "fa3_gqa_later_scheduler_metadata_ideally_prefetched_not_native_certified",
+                     ("fa3_gqa_QK_and_PV_retirement_use_isolated_batch_approximations"
+                      if measured_batch_domain else
+                      "fa3_gqa_QK_retirement_uses_isolated_batch_approximation_PV_unbound"
                       if kernel.dtype.lower() == "bf16" and work["block_n"] == 128 else
                       "fa3_gqa_QK_ready_at_Tensor_capacity_lower_bound_PV_unbound"),
                      "fa3_gqa_producer_address_ALU_and_next_task_prefetch_unpriced")
                     if not combine and capacity_schedule else ()) + (
-                    ("fa3_gqa_nonN128_register_chains_at_issue_capacity_lower_bound",
-                     "fa3_gqa_nonN128_native_dependency_and_retirement_unbound")
+                    ("fa3_gqa_empty_tile_publishes_LSE_and_runtime_unsplit_zero_O_at_local_L2_capacity",
+                     "fa3_gqa_empty_tile_scheduler_and_output_address_dependencies_partial",
+                     "fa3_gqa_empty_tile_output_completion_at_serial_task_boundary_approximation")
+                    if not combine and capacity_schedule and 0 in work["blocks"] else ()) + (
+                    ("fa3_gqa_causal_CP1_forward_guards_at_generic_warp_issue_capacity",
+                     "fa3_gqa_branch_dependency_and_concurrent_completion_latency_unbound")
+                    if not combine and capacity_schedule and mask_guard_issue_work else ()) + (
+                    ("fa3_gqa_unsplit_unique_Q_assumed_DRAM_cold_at_ready_dependency",
+                     "fa3_gqa_Q_split_reuse_and_physical_cache_state_remain_assumptions",
+                     "fa3_gqa_cold_Q_credits_first_K_startup_except_unhidden_notification",
+                     "fa3_gqa_initial_unique_Q_cold_burst_at_independent_producer_capacity",
+                     "fa3_gqa_Q_copy_live_byte_and_compiled_path_transfer_approximation")
+                    if not combine and capacity_schedule and 1 in work["splits"] else ()) + (
+                    ("fa3_gqa_compiled_Split_tile_range_quotient_at_independent_signed32_dependency_cycles",
+                     "fa3_gqa_split_range_concurrent_producer_consumer_composition_partial")
+                    if not combine and capacity_schedule and kernel.launch.algorithm in (
+                        _FA3_GQA_OBSERVED_SPLIT_030_ALGORITHM, _FA3_GQA_TMA_SPLIT_030_ALGORITHM)
+                    else ()) + (
+                    ("fa3_gqa_packed_D128_Q_cp_async_load_shuffle_and_control_issue_lower_bound",
+                     "fa3_gqa_Q_cp_async_address_and_barrier_completion_latency_unbound")
+                    if q_cp_async_issue_domain else ()) + (
+                    ("fa3_gqa_unique_KV_panels_assumed_cold_at_each_ready_dependency",)
+                    + ("fa3_gqa_unique_cold_KV_ready_path_reserves_DRAM_and_L2_capacity",
+                       "fa3_gqa_unique_reader_KV_is_classified_per_request_in_mixed_batches",
+                       "fa3_gqa_DRAM_equal_share_uses_initial_nonempty_cohort_approximation")
+                    if not combine and capacity_schedule and unique_kv_panels else ()) + (
+                    ("fa3_gqa_initial_K_cold_burst_at_independent_producer_capacity",
+                     "fa3_gqa_initial_copy_address_order_and_cache_state_approximation")
+                    if not combine and capacity_schedule and unique_kv_panels else ()) + (
+                    ("fa3_gqa_nonN128_independent_register_chain_compiler_composition_approximation",
+                     "fa3_gqa_nonN128_native_retirement_unbound")
                     if not combine and capacity_schedule and work["block_n"] != 128 else ()) + (
                     ("fa3_gqa_P_shared_single_partition_per_WG_waits_own_PV_retirement",
                      "fa3_gqa_P_shared_STSM_warp_fence_without_global_P_barrier",
                      "fa3_gqa_P_shared_read_write_at_local_and_aggregate_capacity_lower_bound")
                     if not combine and capacity_schedule and work["head_dim"] == 64
                         and work["block_m"] == 192 and work["block_n"] in (160, 192) else ()) + (
-                    ("fa3_gqa_D256_N80_register_chains_at_issue_capacity_lower_bound",
+                    ("fa3_gqa_D256_N80_independent_register_chain_composition_approximation",
                      "fa3_gqa_D256_O_rescale_before_PV_without_WG_scheduler_token",
                      "fa3_gqa_D256_native_retirement_and_compiler_latency_unbound")
                     if not combine and capacity_schedule and work["head_dim"] == 256 else ()) + (
@@ -14051,8 +15144,7 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
                     ("fa3_gqa_FP16_QK_ready_at_Tensor_capacity_lower_bound",
                      *( ("fa3_gqa_FP16_Q_cp_async_load_shuffle_and_control_issue_lower_bound",
                          "fa3_gqa_FP16_Q_address_and_barrier_completion_latency_unbound")
-                        if work["head_dim"] == 128
-                            and kernel.shape["num_query_heads"] > kernel.shape["num_kv_heads"] else
+                        if q_cp_async_issue_domain else
                         ("fa3_gqa_FP16_Q_cp_async_issue_address_and_sync_unbound",)),
                      "fa3_gqa_FP16_packed_conversion_latency_and_numeric_validation_unbound",
                      "fa3_gqa_FP16_native_WGMMA_completion_and_compiler_schedule_unbound")
@@ -14071,28 +15163,67 @@ def _fa3_gqa_observed_prediction(kernel: KernelSpec, hardware, *,
 
 
 
-def _fa3_list_schedule(tile_costs, workers: int):
-    """Hand tiles in order to the earliest-free persistent CTA."""
+def _fa3_list_schedule(tile_costs, workers: int, *, first_read_prefix_costs=None):
+    """Hand tiles to the earliest-free CTA, retaining its first-read state.
+
+    Optional prefix entries use None for a task without a read; zero means
+    its existing cost already includes cold readiness. This is modeled
+    progress state, not a cache-hit observation or a cross-request reuse claim.
+    """
+
+    if first_read_prefix_costs is not None:
+        if (len(first_read_prefix_costs) != len(tile_costs)
+                or any(value is not None and (isinstance(value, bool)
+                    or not isinstance(value, (int, float)) or not math.isfinite(value)
+                    or value < 0) for value in first_read_prefix_costs)):
+            raise ValueError("FA3 first-read prefix costs must match tasks and be finite nonnegative")
 
     heap = []
     loads = [[0.0, 0] for _ in range(workers)]
+    has_read = [False] * workers
     for index, cost in enumerate(tile_costs):
         if index < workers:
             worker = index
         else:
             _, worker = heapq.heappop(heap)
+        if first_read_prefix_costs is not None:
+            prefix = first_read_prefix_costs[index]
+            if prefix is not None and not has_read[worker]:
+                cost += prefix
+                has_read[worker] = True
         loads[worker][0] += cost
         loads[worker][1] += 1
         heapq.heappush(heap, (loads[worker][0], worker))
     return loads
 
 
+def _fa3_launch_timing(kernel: KernelSpec, hardware):
+    """Order task submission before the body, with scheduler tail as a floor.
+
+    This is the same hardware scheduler composition used by the common
+    formula for source pipelines. The empty-task geometry tail can overlap
+    the body; the independently measured submit prefix cannot. A CTA-count
+    dispatch table does not replace that prefix when the table is absent.
+    """
+    dispatch_s = hardware.cta_dispatch_cost_ns(kernel.launch.grid_size) * 1e-9
+    model = hardware.launch_latency_model
+    if model is not None:
+        if model["model"] not in ("isolated_empty_task_scheduler_v1",
+                                  "isolated_nonempty_task_scheduler_v1"):
+            raise ValueError("FA3 requires a decomposed task scheduler")
+        dispatch_s += model["submit_ns"] * 1e-9
+    floor_s = max(
+        small_kernel_span_floor_s(hardware, kernel.launch.grid_size,
+                                 kernel.variant, graph_replayed_launch(kernel)),
+        hardware.empty_kernel_duration_for_launch(
+            kernel.launch.grid_size, kernel.launch.block_size,
+            kernel.launch.grid, kernel.launch.block) * 1e-9)
+    return dispatch_s, floor_s
+
+
 def _fa3_kernel_prediction(kernel: KernelSpec, hardware, execution_s: float,
                            groups: dict, bottleneck: str) -> KernelPrediction:
-    dispatch_s = hardware.cta_dispatch_cost_ns(kernel.launch.grid_size) * 1e-9
-    floor_s = small_kernel_span_floor_s(
-        hardware, kernel.launch.grid_size, kernel.variant,
-        graph_replayed_launch(kernel))
+    dispatch_s, floor_s = _fa3_launch_timing(kernel, hardware)
     total_s = dispatch_s + execution_s
     if floor_s > total_s:
         total_s = floor_s
@@ -14315,8 +15446,8 @@ def _fa3_decode_chain_cycles(mechanisms) -> float:
             + wgmma[("rs_n256_mnmajor", 4, 2)])
 
 
-def _fa3_decode_tile_blocks(kernel: KernelSpec, hardware, *, program=None):
-    """KV panels per real packed-Q task, including multiple M tiles.
+def _fa3_decode_source_tasks(kernel: KernelSpec, hardware, *, program=None):
+    """Shared packed-Q geometry for the legacy absorbed-MLA scheduler.
 
     Public memory bindings still establish the request extents. The source
     scheduler then partitions each M tile and dynamic K split separately;
@@ -14334,20 +15465,17 @@ def _fa3_decode_tile_blocks(kernel: KernelSpec, hardware, *, program=None):
     bm, bn = tile.tile_shape["q"], tile.tile_shape["kv"]
     splits = _fa3_decode_splits(q_lens, kv_lens, heads,
                                tile.num_kv_splits, int(hardware.num_compute_units))
-    tasks = []
     causal = kernel.attributes["causal"] and max(q_lens) > 1
-    for q, kv, split in zip(q_lens, kv_lens, splits):
-        num_n = math.ceil(kv / bn)
-        per_split = math.ceil(num_n / split)
-        num_m = math.ceil(q * heads / bm)
-        m_order = range(num_m - 1, -1, -1) if causal else range(num_m)
-        for s in range(split):
-            for m in m_order:
-                last_q = (min((m + 1) * bm, q * heads) - 1) // heads
-                upper = (min(num_n, math.ceil((last_q + 1 + kv - q) / bn))
-                         if causal else num_n)
-                tasks.append(max(0, min((s + 1) * per_split, upper) - s * per_split))
-    return tuple(tasks)
+    return tuple(_fa3_gqa_source_tasks(q_lens, kv_lens,
+        heads=heads, kv_heads=1, block_m=bm, block_n=bn,
+        head_dim=tile.tile_shape["qk_head"], value_head_dim=tile.tile_shape["value_head"],
+        splits=splits, causal=causal))
+
+
+def _fa3_decode_tile_blocks(kernel: KernelSpec, hardware, *, program=None):
+    """KV panels per real packed-Q task, including multiple M tiles."""
+    return tuple(task.panel_count for task in
+        _fa3_decode_source_tasks(kernel, hardware, program=program))
 
 
 def _fa3_sparse_mla_work(kernel: KernelSpec, hardware):
@@ -14519,25 +15647,98 @@ def _fa3_decode_prediction(kernel: KernelSpec, hardware) -> KernelPrediction:
     workers = kernel.launch.grid[0]
     from src.kernel.memory_access_builder import logical_interface_memory_access_program
     program=logical_interface_memory_access_program(kernel,hardware)
-    tiles = [blocks for blocks in _fa3_decode_tile_blocks(kernel, hardware, program=program)
-             if blocks > 0]
-    active = min(workers, len(tiles))
+    tasks = tuple(task for task in _fa3_decode_source_tasks(kernel, hardware, program=program)
+                  if task.panel_count > 0)
+    active = min(workers, len(tasks))
     ring = mechanisms["decode_ring_by_grid"]
     first_full, ii = ring[active]
-    loads = _fa3_list_schedule([blocks * ii for blocks in tiles], workers)
-    critical_blocks = max(
-        load / ii for load, count in loads if count > 0)
-    critical_cycles = first_full + (critical_blocks - 1) * ii + chain
-    execution_s = critical_cycles / clock_hz
+    q_lens, kv_lens = _fa3_lengths(kernel)
+    splits = _fa3_decode_splits(q_lens, kv_lens, kernel.shape["num_query_heads"],
+        kernel.launch.tiling.num_kv_splits, int(hardware.num_compute_units))
+    def capacity(role):
+        return hardware.resource_by_role(role).effective_capacity(active,
+            sm_freq_hz=hardware.nominal_sm_freq_hz,
+            dram_freq_hz=hardware.nominal_dram_freq_hz)
+    l2_share = capacity("l2_cache") / active
+    shared_resource = hardware.resource_by_role("smem")
+    shared_bps = shared_resource.effective_capacity(1,
+        sm_freq_hz=hardware.nominal_sm_freq_hz,
+        dram_freq_hz=hardware.nominal_dram_freq_hz)
+    if shared_resource.scope == "shared":
+        shared_bps /= hardware.num_compute_units
+    # The measured KV ring contains no Q/Qv, metadata or output. Keep its
+    # first-full/II unchanged and add only these missing source boundaries.
+    metadata_s = max(_fa3_gqa_initial_metadata_s(t.batch_index, splits[t.batch_index],
+        lpt=kernel.attributes["causal"] and max(q_lens) > 1, hardware=hardware,
+        split_template=kernel.launch.tiling.num_kv_splits > 1)
+        for t in tasks[:active])
+    # The legacy BlockMN uses the same runtime signed32 split quotient as
+    # GQA. Its initial range follows sequence metadata and precedes Q/K
+    # ingress. The independent KV ring contains neither metadata nor range
+    # control. Producer
+    # and consumers compute it concurrently, even for dynamic count1.
+    # Later tasks retain ideal range/metadata prefetch overlap; do not
+    # serialize a new quotient charge across every persistent task.
+    initial_range_s = (_fa3_split_range_setup_s(hardware, hardware.nominal_sm_freq_hz)
+        if kernel.launch.tiling.num_kv_splits > 1 else 0.0)
+    query_bytes = max(t.packed_q_rows for t in tasks[:active]) * kernel.shape["qk_head_dim"] * 2
+    kv_panel_bytes = tile["kv"] * kernel.shape["qk_head_dim"] * 2
+    first_input_s = max(first_full / clock_hz,
+        hardware.l2_latency_ns * 1e-9
+        + (query_bytes + kv_panel_bytes) / min(l2_share, shared_bps))
+    staging_bytes = tile["q"] * tile["value_head"] * 2
+    # Varlen always stages BF16 O. Final O reloads it; split partials come
+    # from FP32 registers. The ring's synthetic consumer does neither.
+    staging = [staging_bytes / shared_bps * (2 if splits[t.batch_index] == 1 else 1)
+               for t in tasks]
+    # The ring's consumer hold covers the recurrent softmax/P conversion
+    # and O rescale, not final row normalization or output conversion.
+    # QK WG0 produces the row scales; both output WGs own256 value columns.
+    # Keep a coarse serial output tail per task, without changing the hold
+    # or transferring a new II from a differently composed consumer.
+    final_row = _fa3_final_row_services(256,
+        _fa3_gqa_register_services(hardware)["quad_sum"],
+        lambda role: capacity(role) / active)
+    final_output_s = (final_row["finalize"]
+        + 2 * (final_row["rescale"] + 256 / (capacity("warp_issue") / active)))
+    costs = [t.panel_count * ii / clock_hz + final_output_s + store
+             for t, store in zip(tasks, staging)]
+    critical_s = max(load for load, count in _fa3_list_schedule(costs, workers) if count > 0)
+    output_bytes = max(t.packed_q_rows * (tile["value_head"]
+        * (4 if splits[t.batch_index] > 1 else 2) + 4) for t in tasks)
+    # Earlier global stores may overlap subsequent work. Retain one final
+    # drain, rather than imposing a global-memory completion per task.
+    output_s = output_bytes / l2_share + hardware.l2_latency_ns * 1e-9
+    execution_s = (metadata_s + initial_range_s + first_input_s - ii / clock_hz
+                   + chain / clock_hz + critical_s + output_s)
+    critical_blocks = max(load / ii for load, count in _fa3_list_schedule(
+        [t.panel_count * ii for t in tasks], workers) if count > 0)
     groups = {
-        "fa3_decode_first_block": first_full / clock_hz,
+        "fa3_decode_first_block": first_input_s,
         "fa3_decode_ring_ii": (critical_blocks - 1) * ii / clock_hz,
         "fa3_decode_consumer_chain": critical_blocks * chain / clock_hz,
+        "fa3_decode_initial_metadata": metadata_s,
+        "fa3_decode_initial_split_range": initial_range_s,
+        "fa3_decode_output_finalize": max(load for load, _ in _fa3_list_schedule(
+            [final_output_s] * len(tasks), workers)),
+        "fa3_decode_output_staging": max(load for load, _ in _fa3_list_schedule(staging, workers)),
+        "fa3_decode_output_drain": output_s,
+        "fa3_decode_stage_chain": execution_s,
     }
-    bottleneck = ("fa3_decode_ring_ii" if ii > chain
-                  else "fa3_decode_consumer_chain")
-    return _fa3_kernel_prediction(
-        kernel, hardware, execution_s, groups, bottleneck)
+    prediction = _fa3_kernel_prediction(kernel, hardware, execution_s, groups,
+        "fa3_decode_stage_chain")
+    return dataclasses.replace(prediction, diagnostics=dataclasses.replace(
+        prediction.diagnostics, limitations=prediction.diagnostics.limitations + (
+            "fa3_decode_metadata_and_Q_KV_startup_at_existing_capacity_bounds",
+            "fa3_decode_per_task_output_staging_and_one_final_global_drain",
+            "fa3_decode_final_row_quad_sum_at_existing_two_row_service",
+            "fa3_decode_final_O_rescale_and_packed_conversion_at_capacity",
+            "fa3_decode_output_tail_serial_composition_and_last_WG_overlap_partial",
+            "fa3_decode_Q_and_output_L2_residency_and_initial_cohort_share_assumed",
+            "fa3_decode_initial_split_range_at_independent_signed32_quotient_latency",
+            "fa3_decode_later_split_range_prefetch_overlap_idealized",
+            "fa3_decode_later_metadata_Q_prefetch_and_task_boundary_overlap_partial",
+            "fa3_mla_parameter_pipe_composition_unbound_no_GQA_region_price_transfer")))
 
 
 def _fa3_combine_prediction(kernel: KernelSpec, hardware) -> KernelPrediction:
@@ -14546,32 +15747,81 @@ def _fa3_combine_prediction(kernel: KernelSpec, hardware) -> KernelPrediction:
     if work is None:
         work=fa3_combine_prediction_work(kernel,hardware)
     active,max_splits=work['active_ctas'],work['max_splits']
-    if active == 0:
-        return _fa3_kernel_prediction(
-            kernel, hardware, 0.0, {"fa3_combine_rounds": 0.0},
-            "fa3_combine_rounds")
     static_splits = kernel.launch.tiling.num_kv_splits
-    smem_bytes = (tile["rows"] * tile["value_head"] * 4 * _FA3_COMBINE_STAGES
-                  + static_splits * tile["rows"] * 4 + tile["rows"] * 4)
-    warps = _FA3_COMBINE_THREADS // 32
-    unit = hardware.register_allocation_unit_per_warp
-    registers = warps * (
-        math.ceil(_FA3_COMBINE_REGISTERS_PER_THREAD * 32 / unit) * unit)
-    resident = min(
-        hardware.max_threads_per_unit // _FA3_COMBINE_THREADS,
-        hardware.max_blocks_per_unit,
-        hardware.max_regs_per_unit // registers,
-        hardware.max_smem_per_unit_bytes // smem_bytes)
+    compiled_splits = 1 << max(5, (static_splits - 1).bit_length())
+    resident = _fa3_combine_resident_ctas(kernel, hardware, compiled_splits)
+    metadata_critical_s, metadata_capacity_s = _fa3_combine_metadata_residency_s(
+        kernel, hardware, resident)
+    metadata_groups = {"fa3_combine_launched_metadata_chain": metadata_critical_s,
+                       "fa3_combine_launched_metadata_slot_capacity": metadata_capacity_s}
+    metadata_limits = (
+        "fa3_combine_all_launched_CTA_metadata_includes_dynamic_one_and_padding",
+        "fa3_combine_metadata_slot_bound_keeps_existing_L2_hit_and_scan_transfer_assumptions")
+    if active == 0:
+        groups = {"fa3_combine_rounds": 0.0, **metadata_groups}
+        bottleneck = max(metadata_groups, key=metadata_groups.__getitem__)
+        prediction = _fa3_kernel_prediction(kernel, hardware, metadata_groups[bottleneck], groups, bottleneck)
+        return dataclasses.replace(prediction, diagnostics=dataclasses.replace(
+            prediction.diagnostics, limitations=prediction.diagnostics.limitations + metadata_limits))
     waves = math.ceil(active / (hardware.num_compute_units * resident))
-    # Dependent L2 rounds per CTA: the dynamic split count, then the LSE
-    # loads together with the first kStages-1 O-partial stages, then one
-    # round per further kStages-1 splits (cp.async ring of kStages).
-    prefetch = _FA3_COMBINE_STAGES - 1
-    rounds = 2 + math.ceil(max(max_splits - prefetch, 0) / prefetch)
-    cta_s = rounds * hardware.l2_latency_ns * 1e-9
-    groups = {"fa3_combine_rounds": waves * cta_s}
-    return _fa3_kernel_prediction(
-        kernel, hardware, waves * cta_s, groups, "fa3_combine_rounds")
+    active_sms = min(active, int(hardware.num_compute_units))
+    def capacity(role):
+        return hardware.resource_by_role(role).effective_capacity(active_sms,
+            sm_freq_hz=hardware.nominal_sm_freq_hz,
+            dram_freq_hz=hardware.nominal_dram_freq_hz)
+    def per_sm_capacity(role):
+        resource = hardware.resource_by_role(role)
+        rate = resource.effective_capacity(1, sm_freq_hz=hardware.nominal_sm_freq_hz,
+            dram_freq_hz=hardware.nominal_dram_freq_hz)
+        return rate / hardware.num_compute_units if resource.scope == "shared" else rate
+
+    rows, columns = tile["rows"], tile["value_head"]
+    row_span = min(128, rows & -rows)
+    reduction_lanes = _FA3_COMBINE_THREADS // row_span
+    latency = hardware.l2_latency_ns * 1e-9
+    local = _fa3_combine_local_services(rows=rows, columns=columns,
+        compiled_splits=compiled_splits, reduction_lanes=reduction_lanes,
+        valid_splits=max_splits, latency_s=latency, per_sm_capacity=per_sm_capacity)
+    # The legacy and GQA varlen combine headers are byte-identical. Reuse
+    # the same coordinate-scan dependency; do not borrow GQA parameter-pipe
+    # service or extend the empty-body envelope to unknown control work.
+    metadata_s, batch_scan_s = _fa3_varlen_combine_metadata_services(
+        kernel.attributes["q_lens"], rows, hardware)
+    # Retain the existing slot-residency bound.
+    # A slot remains occupied through normalization and the final O store;
+    # the former byte-only rounds omitted those mandatory source stages.
+    cta_s = (metadata_s + local["first_partial"] + local["normalization"]
+        + local["weight_shared_exchange"] + local["post_normalization"] + local["output_ready"])
+    totals = work["totals"]
+    # O_tail is a declared full-split projection when max-valid READ values
+    # are unknown. Do not turn that projection into observed valid scales.
+    partial_o = totals["O_preload"] + totals["O_tail"]
+    payload = (partial_o + totals["partial_lse"] + totals["output"]
+        + totals["lse"] + totals["semaphore_reset"])
+    normalization_rows = active * rows
+    normalization_flops = 4 * compiled_splits + 2 * reduction_lanes * (reduction_lanes.bit_length() - 1)
+    scalar_s = ((2 * (partial_o // 4) + normalization_rows * normalization_flops)
+        / capacity("compute_fma")
+        + normalization_rows * (compiled_splits + 2 * reduction_lanes) / capacity("compute_sfu"))
+    groups = {**metadata_groups,
+        "fa3_combine_rounds": waves * (metadata_s + local["partial_rounds"]),
+        "fa3_combine_metadata": waves * metadata_s,
+        "fa3_combine_batch_scan_dependency": waves * batch_scan_s,
+        "fa3_combine_stage_chain": waves * cta_s,
+        "fa3_combine_l2_payload": payload / capacity("l2_cache"),
+        "fa3_combine_scalar": scalar_s}
+    bottleneck = max(groups, key=groups.__getitem__)
+    prediction = _fa3_kernel_prediction(kernel, hardware, groups[bottleneck], groups, bottleneck)
+    return dataclasses.replace(prediction, diagnostics=dataclasses.replace(
+        prediction.diagnostics, limitations=prediction.diagnostics.limitations + metadata_limits + (
+            "fa3_combine_source_normalization_shared_weights_and_weighted_O_at_existing_capacity",
+            "fa3_combine_padded_issued_rows_and_replicated_column_LSE_reads",
+            "fa3_combine_full_split_partial_O_projection_not_observed_max_valid_scales",
+            "fa3_combine_L2_reuse_and_resident_slot_lifetime_are_aggregate_assumptions",
+            "fa3_combine_four_slot_O_copy_queue_at_existing_per_SM_L2_capacity",
+            "fa3_combine_varlen_coordinate_metadata_at_shared_source_scan_dependency",
+            "fa3_combine_invalid_prefetch_contention_and_uneven_row_tails_partial",
+            "fa3_combine_warp_reduction_barrier_and_other_integer_dependency_latency_unbound")))
 
 
 
@@ -15240,6 +16490,9 @@ def mla_prefill_mathematical_work(kernel: KernelSpec):
 
 class FlashAttentionPredictor(KernelPredictor):
     def analytical_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if ("mathematical_program" in kernel.attributes
                 or kernel.variant == "kimi_k3_nope_context_attention"):
             prediction = self.roofline_without_launch(kernel, hardware)
@@ -15247,6 +16500,9 @@ class FlashAttentionPredictor(KernelPredictor):
         return super().analytical_without_launch(kernel, hardware)
 
     def roofline_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if "mathematical_program" in kernel.attributes:
             program = kernel.attributes["mathematical_program"]
             if program in ("gqa_softmax_v1", "ascend_0_18_full_fia_softmax_v1"):

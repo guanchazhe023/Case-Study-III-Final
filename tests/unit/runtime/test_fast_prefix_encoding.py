@@ -2,8 +2,8 @@
 import unittest
 from types import SimpleNamespace
 
-from astermind.engine.compute.fast_mode.prefix import incremental_hasher
-from astermind.engine.compute.fast_mode.symbolic import TokenRuns
+from astermind.engine.compute.offline.prefix import incremental_hasher
+from astermind.engine.compute.offline.symbolic import TokenRuns
 
 
 def collect(keys, block_size):

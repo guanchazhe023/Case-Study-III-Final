@@ -17,7 +17,7 @@
   "composition": "maximum_with_same_source_chain_memory_capacity_time",
   "source_chain": {
     "reference": "microbench/ascend_910b/references/reshape_cache_equal_chain_completion_cann_8_5_1.json",
-    "reference_sha256": "5a5d15367cc7206a2185203fb37bd395500f6b4ffc273a4dd8772b4ea10f5931",
+    "reference_sha256": "a10e93d43570466506666286947c9e5b0fe8bc7de71bfe4a3622bd17cc03e292",
     "conclusion": "CANN 8.5.1 ProcessKVEqual reuses one tokenBuf_ and completes K CopyIn, K CopyOut, V CopyIn, and V CopyOut through hard-event waits before the next token reuses that buffer. The exact maximum-worker repeat count is therefore a source-defined serial-chain dimension."
   },
   "request_contract": {
@@ -31,18 +31,18 @@
     "hard_event_edges_per_copy_chain": 2
   },
   "device": {
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 7,
     "logical_device_id": 0,
     "model": "910B2",
     "pci_bus_id": "0000:42:00.0"
   },
   "capture": {
-    "owner": "kernel-accuracy-vector",
+    "owner": "capture-owner-4c0f2645f650",
     "started_at": "2026-09-08T00:39:00+08:00",
     "completed_at": "2026-09-08T00:48:29+08:00",
-    "source_snapshot_path": "/gpfs/midlayer_yxh/source_snapshots/reshape_cache_equal_repeated_chain_1024_cf3b5148_20260908",
+    "source_snapshot_path": "/capture-workspace/source_snapshots/reshape_cache_equal_repeated_chain_1024_cf3b5148_20260908",
     "build_command": "source /usr/local/Ascend/ascend-toolkit/set_env.sh; cmake -S <snapshot>/source -B <snapshot>/build -DASCEND_HOME_PATH=/usr/local/Ascend/cann-8.5.1 -DSOC_VERSION=Ascend910B2; cmake --build <snapshot>/build -j1",
     "runner_command": "python3 <snapshot>/source/reshape_cache_equal_repeated_chain_runner.py --binary <snapshot>/build/reshape_cache_equal_repeated_chain --device-id 7 --payload-bytes 1024 --run-id <kvcache-repeat1024-cf3b5148-r1|r2|r3>",
     "report_command": "python3 <snapshot>/source/reshape_cache_equal_repeated_chain_report.py --payload-bytes 1024 <run1.csv> <run2.csv> <run3.csv>",
@@ -76,7 +76,7 @@
     "reshape_cache_equal_repeated_chain_kernel.cpp": "4ca1c806a885ad4435dc8e547c1874c21e51d1ee3d68c044311d2d5143ee367f",
     "reshape_cache_equal_repeated_chain_main.cpp": "942f6af7cc500e578e6a279c0e5d7318d91150905f7153fee6f5cc37a85af354",
     "reshape_cache_equal_repeated_chain_report.py": "53ec2758fe605aeb099f913fc415d667450904c6ca03f6236f4146e716b4862b",
-    "reshape_cache_equal_repeated_chain_runner.py": "b8dacdb64ccb2795e529f0b4c35d4475b167f7c2aaa4cd795a09f769cd81747b"
+    "reshape_cache_equal_repeated_chain_runner.py": "b79aacc0491386484e07abb6cbd0da1fdeb0a7abeb091689f0ee86521bdaf235"
   },
   "raw_artifacts": [
     {"path": "profiler_output/microbench/ascend_910b/reshape_cache_equal_repeated_chain_1024_cf3b5148_20260908_d7/run/run1.csv", "sha256": "ff8f821ea0bda1d1f8a10df021d0f3b1f45487a509b7d574391ae4e0533e292b", "runner_log_sha256": "ae1a8e3352cc14fbc8f94c76ad9dedde5adf011eb15a098364a87b4d8ede66a4"},

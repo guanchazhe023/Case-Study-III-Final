@@ -313,3 +313,46 @@ def build_fused_moe_physical_specs(
         raise AssertionError(
             "typed moe_reduce invocation count did not conserve")
     return tuple(specs)
+
+
+def build_bound_fp8_expert_stage_specs(kernel, source_launches):
+    """Materialize the already selected physical FP8 recipe for prediction."""
+    from src.kernel.kernel_spec import KernelKind
+
+    if (kernel.kind is not KernelKind.FUSED_MOE or kernel.variant != "routed_experts"
+            or kernel.attributes["routed_weight_dtype"] != "fp8"
+            or kernel.attributes["mathematical_program"] != "block_fp8_swiglu_v1"
+            or kernel.attributes["expert_parallel_size"] != 1):
+        raise ValueError("bound FP8 stages require the EP-off block-FP8 logical expert")
+    tokens, topk = kernel.shape["tokens"], kernel.shape["topk"]
+    hidden, intermediate = kernel.shape["hidden"], kernel.shape["intermediate"]
+    main_attributes = {name: value for name, value in kernel.attributes.items()
+        if name not in ("mathematical_program", "swiglu_limit")}
+    specs = []
+    for role, launch in source_launches:
+        if role in ("w1", "w2"):
+            spec = KernelSpec(KernelKind.FUSED_MOE, kernel.hardware_id,
+                shape=kernel.shape, dtype=kernel.dtype, variant=role,
+                launch=launch, attributes=main_attributes)
+        elif role in ("input_fp8_quant", "intermediate_fp8_quant", "moe_silu_fp8_quant"):
+            rows, columns = ((tokens, hidden) if role == "input_fp8_quant"
+                else (tokens * topk, intermediate))
+            spec = KernelSpec(KernelKind.VECTOR, kernel.hardware_id,
+                shape={"element_count": rows * columns, "dtype_bytes": 2,
+                    "rows": rows, "columns": columns},
+                dtype=kernel.dtype, variant="fp8_group_quant", launch=launch,
+                attributes={"group_size": 128})
+        elif role in ("moe_align", "moe_align_small_batch", "moe_count_and_sort",
+                "moe_act_and_mul", "moe_sum"):
+            attributes = ({"work_fraction": 1.0} if role == "moe_sum" else {})
+            spec = KernelSpec(KernelKind.VECTOR, kernel.hardware_id,
+                shape=kernel.shape, dtype=kernel.dtype, variant=role,
+                launch=launch, attributes=attributes)
+        elif role == "moe_fill":
+            spec = KernelSpec(KernelKind.VECTOR, kernel.hardware_id,
+                shape=kernel.shape, dtype=kernel.dtype, variant=role,
+                launch=launch, attributes={"fill_role": "num_tokens_post_padded"})
+        else:
+            raise NotImplementedError(f"bound FP8 expert stage is not priced: {role}")
+        specs.append((role, spec))
+    return tuple(specs)

@@ -28,7 +28,7 @@ from src.kernel.launch_config.tiling_spec import (
 from src.kernel.launch_config import hardware_skeleton as _skeleton
 
 
-# The canonical evidence artifact is the FA binary in ``yxh_c500_profile``.
+# The canonical evidence artifact is the captured MACA FlashAttention binary.
 # It is built against MACA 3.7.2 and has SHA256
 # ``2a6f8a312dc8380c7435b4da1c4610030dcf49c7ee0a99b35ae47a423d643727``.
 # ``get_hdim(int)`` in that binary resolves the source dispatch domain to

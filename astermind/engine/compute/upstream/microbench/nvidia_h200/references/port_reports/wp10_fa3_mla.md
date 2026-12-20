@@ -2,7 +2,7 @@
 
 Status: **checkpoint (Goal not completed)**. G1, G2, G4 and G5 pass. G3 passes for the FA3 main kernels (prefill and decode) and the split combine, which carry 99.95% of the real attention-family time in scope; the per-call `prepare_varlen_num_blocks` setup kernel has a derived launch but no priced KernelSpec, because emitting one needs changes to the serving lowering and KernelSpec contract, which are outside this package's owner list (decision requested below).
 
-Branch `h200-port-wp10_fa3_mla`, baseline `89f80345b`. Source: vllm-flash-attention `803020a8fa15407871341d41eba4919ade2ee1ee` (the `GIT_TAG` in vLLM v0.24.0 `cmake/external_projects/vllm_flash_attn.cmake`). The `hopper/` files are copied to `/mnt/public/yangxinhao/src/vllm-flash-attention-803020a8/` (with `PROVENANCE.txt`, `SHA256SUMS`, and the v0.24.0 cmake file beside it). github.com was unreachable from h200-aicoder at fetch time, so the files were fetched on the local host and copied over.
+Branch `h200-port-wp10_fa3_mla`, baseline `89f80345b`. Source: vllm-flash-attention `803020a8fa15407871341d41eba4919ade2ee1ee` (the `GIT_TAG` in vLLM v0.24.0 `cmake/external_projects/vllm_flash_attn.cmake`). The `hopper/` files are copied to `<public-root>/src/vllm-flash-attention-803020a8/` (with `PROVENANCE.txt`, `SHA256SUMS`, and the v0.24.0 cmake file beside it). github.com was unreachable from the capture environment at fetch time, so the files were fetched on the local host and copied over.
 
 ## Gate table
 
@@ -10,7 +10,7 @@ Branch `h200-port-wp10_fa3_mla`, baseline `89f80345b`. Source: vllm-flash-attent
 |---|---|---|---|
 | G1 | source-derived launch | Every distinct FA3 geometry in the 4 pure-decode windows and the prefill window matches: kernel template (every template argument), tile, stages, grid, block, cluster and registers (168). Decode smem matches 0.232 MB. The combine grids (4,4,1)/(20,4,1)/(80,4,1)/(320,4,1) are derived from the varlen tile scheduler. The prepare launch (32/128 threads) is derived. Not derived: prefill smem (the source sum is 213.4 kB against the recorded 0.216 MB; 2.6 kB is unexplained) and the combine/prepare register counts (compiler facts, used as recorded) | Pass |
 | G2 | zero-fit provenance | New HWSpec section `scheduling.fa3_mla_mechanisms`, built only from three independent H200 probes (WGMMA gemm service, online-softmax step, paged cp.async two-stage ring). All are clock-gated: 12 accepted captures, 0 rejected, every busy sample at 1980 MHz. The remaining inputs are static source or deployment facts, or H200 references that already existed. No FA duration is used | Pass |
-| G3 | serving path | Step dumps (`sim_by_algorithm_us`) show `FLASH_ATTN/mla_decode/vllm_fa3_sm90_mla_decode`, `FLASH_ATTN/combine/vllm_fa3_sm90_combine` and `FLASH_ATTN/mla_prefill/vllm_fa3_sm90_mla_prefill`; no A800 algorithm is left for these kernels. `prepare_varlen_num_blocks` is not priced (0.02-0.04% of the real step): waived by the main agent under the AGENTS.md benefit rule | Pass (waiver) |
+| G3 | serving path | Step dumps (`sim_by_algorithm_us`) show `FLASH_ATTN/mla_decode/vllm_fa3_sm90_mla_decode`, `FLASH_ATTN/combine/vllm_fa3_sm90_combine` and `FLASH_ATTN/mla_prefill/vllm_fa3_sm90_mla_prefill`; no A800 algorithm is left for these kernels. `prepare_varlen_num_blocks` is not priced (0.02-0.04% of the real step): waived by the maintainer under the documented low-impact approximation boundary | Pass (waiver) |
 | G4 | evaluation reported | Per-geometry and family tables before and after are below. Extraction: `scripts/evaluation/serving/extract_h200_attention_kernel_calls.py` and `compare_h200_fa3_geometries.py` | Pass |
 | G5 | A800 unchanged + tests | 9 A800 FLASH_ATTN kernel-dataset cases (3 MLA, 2 decode, 2 prefill, 2 mixed) predict bit-identically before and after, re-checked after the graph-fact follow-up. `python scripts/run_tests.py` on the follow-up (merged onto paper-plot 31490dad4): 4132 passed | Pass |
 
@@ -60,7 +60,7 @@ Every other request, including chunked-context prefill and non-MLA FLASH_ATTN, k
 | Full CUDA graphs + capture size 256 | deployment fact | real server log `.../dsv3l32_tp4_pure_decode_uniform_r2/server.log` (non-duration) |
 | Combine 46 regs/thread | launch observation | recorded Reg/Trd (non-duration) |
 
-Clock gate: busy nvidia-smi samples (50 ms) >= 1980 MHz. Captures `mech_r1` (7 accepted / 0 rejected, 917 busy samples), `mech_k36` (1/0) and `mech_ring3073` (4/0); every busy sample reads 1980 MHz. Runner: `operators/flash_attn/fa3_mechanism_runner.py` (plans `base`, `decode_chain`, `decode_ring`). Derivation: `fa3_mechanism_reference.py`. Remote raw data: `/mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/{mech_r1,mech_k36,mech_ring3073}`.
+Clock gate: busy nvidia-smi samples (50 ms) >= 1980 MHz. Captures `mech_r1` (7 accepted / 0 rejected, 917 busy samples), `mech_k36` (1/0) and `mech_ring3073` (4/0); every busy sample reads 1980 MHz. Runner: `operators/flash_attn/fa3_mechanism_runner.py` (plans `base`, `decode_chain`, `decode_ring`). Derivation: `fa3_mechanism_reference.py`. Remote raw data: `<public-root>/h200_microbench/wp10_fa3_mla/{mech_r1,mech_k36,mech_ring3073}`.
 
 The prefill template was checked against its mechanisms. II = 1535.8 + max(1024.1, 1782.6) = 3318 cycles. The L2 K/V bound is 132 x 80 KiB / 4454.6 B per cycle = 2427 cycles, which does not bind. Pure tensor time would be 2560 cycles.
 
@@ -214,7 +214,7 @@ Mechanism candidates for a future probe:
 
 No isolated production-kernel run sets any parameter.
 
-## Decisions needed from the main agent
+## Decisions needed from the maintainer
 
 1. prepare_varlen: waived (ruling 1).
 2. Target-model graph padding: implemented (ruling on option a). The remaining target-model kinds without a padded contract (DSA indexer, int4 routed experts, MTP) fail loud.
@@ -230,11 +230,11 @@ No isolated production-kernel run sets any parameter.
 - `scripts/evaluation/serving/extract_h200_attention_kernel_calls.py`, `compare_h200_fa3_geometries.py`, `compare_h200_decode_kernel_families.py`
 - `tests/kernel/launch_config/test_nvidia_h200_fa3_mla_launch.py`
 - Evaluation records (gitignored `experiment_logs/`): `experiment_logs/h200_dsv3_l32_alignment/wp10_fa3_mla/` (extracted real calls, geometry table, before/after family JSONs, A800 spot check and its script, isolated-run scripts and JSONs)
-- Remote: `/mnt/public/yangxinhao/h200_microbench/wp10_fa3_mla/` (`mech_r1`, `mech_k36`, `mech_ring3073`, `eval/`), `/mnt/public/yangxinhao/src/vllm-flash-attention-803020a8/`
+- Remote: `<public-root>/h200_microbench/wp10_fa3_mla/` (`mech_r1`, `mech_k36`, `mech_ring3073`, `eval/`), `<public-root>/src/vllm-flash-attention-803020a8/`
 
 ## Commands
 
 - Tests: `python scripts/run_tests.py` -> 4098 passed (82 s).
 - G3/G4: `PYTHONHASHSEED=0 PYTHONPATH=. python scripts/evaluation/serving/compare_h200_decode_kernel_families.py --real-summary .../nsys_pure_decode_uniform_r2/decode_summary.json --batch {1,4,16,64} --prompt-tokens 7373 --method midlayer --phase decode --real-key C={n} --output ...`, and `--phase prefill --batch 4 --real-key prefill --real-summary .../nsys_prefill_uniform/decode_summary.json`.
-- Real per-call extraction (on h200-tmp): `python3 extract_h200_attention_kernel_calls.py --device 0 --output attention_calls_r2_prefill.json C=1:<r2>/window_1_cuda_gpu_trace.csv ... prefill:<prefill>/window_1_cuda_gpu_trace.csv`, then `PYTHONPATH=. python scripts/evaluation/serving/compare_h200_fa3_geometries.py --real-calls ... --output ...`.
+- Real per-call extraction (on the capture host): `python3 extract_h200_attention_kernel_calls.py --device 0 --output attention_calls_r2_prefill.json C=1:<r2>/window_1_cuda_gpu_trace.csv ... prefill:<prefill>/window_1_cuda_gpu_trace.csv`, then `PYTHONPATH=. python scripts/evaluation/serving/compare_h200_fa3_geometries.py --real-calls ... --output ...`.
 - G5: `experiment_logs/.../wp10_fa3_mla/a800_spot.py` run with `PYTHONPATH` set to the baseline export and to this branch; 9/9 identical.

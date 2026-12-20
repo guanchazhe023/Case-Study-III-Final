@@ -1,6 +1,6 @@
 # WP6 H200 report: FA2 dependency / combine / spill / Oaccum parameters
 
-Package `wp6_fa2dep`, branch `h200-port-wp6_fa2dep`, baseline `8e7ae7db1`. All captures ran on h200-tmp GPU 2 (NVIDIA H200, 132 SMs, driver 575.57.08) from probe sources at commit `7b6b4c46aaeb8173a44677a8ee48c9105f901f52`. Remote run root: `/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/<run_id>/` (raw CSVs stay there; local copies of the small derived files are under `profiler_output/microbench/nvidia_h200/<run_id>/`, gitignored).
+Package `wp6_fa2dep`, branch `h200-port-wp6_fa2dep`, baseline `8e7ae7db1`. All captures ran on the capture host GPU 2 (NVIDIA H200, 132 SMs, driver 575.57.08) from probe sources at commit `7b6b4c46aaeb8173a44677a8ee48c9105f901f52`. Remote run root: `<public-root>/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/<run_id>/` (raw CSVs stay there; local copies of the small derived files are under `profiler_output/microbench/nvidia_h200/<run_id>/`, gitignored).
 
 Every probe is an owner copy of the A800 probe under `microbench/nvidia_h200/<same subpath>` and still models the FA2 2.8.3 **sm80 source program** (option A: identical model, H200 data). Note: the H200 vLLM 0.24 deployment actually runs FA3 for MLA attention; these parameters describe the FA2 program only.
 
@@ -108,7 +108,7 @@ Out of probe scope (bounded): D128 splits 33..128 (kMaxSplits 64/128) and D64 sp
 
 ## Remote runs (GPU 2 only)
 
-Driver: `repo/run_all.sh <commit>` (steps scalar, resident, spill64, spill128, oaccum, combine, combext), logs `/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/runs/run_scalar_r2.log` and `run_rest_r2.log`. Run ids: `h200_fa2_scalar_dependency_20260925_r1`, `h200_fa2_resident_dependency_20260925_r1`, `h200_local_spill_d64_chunked_20260925_r1`, `h200_local_spill_d128_causal_20260925_r1`, `h200_fa2_oaccum_ldg128_load_use_20260925_r1`, `h200_fa2_combine_dependency_a800set_20260925_r1`, `h200_fa2_combine_dependency_h200ext_20260925_r1`. A first launch (`run_all_r1.log`) failed before any cell because `nvidia-smi -f` block-buffers its log; the gate was switched to a line-buffered logger (commit `7b6b4c4`) and all captures were redone. No processes remain on GPU 2.
+Driver: `repo/run_all.sh <commit>` (steps scalar, resident, spill64, spill128, oaccum, combine, combext), logs `<public-root>/h200_microbench/wp6_fa2dep/runs/run_scalar_r2.log` and `run_rest_r2.log`. Run ids: `h200_fa2_scalar_dependency_20260925_r1`, `h200_fa2_resident_dependency_20260925_r1`, `h200_local_spill_d64_chunked_20260925_r1`, `h200_local_spill_d128_causal_20260925_r1`, `h200_fa2_oaccum_ldg128_load_use_20260925_r1`, `h200_fa2_combine_dependency_a800set_20260925_r1`, `h200_fa2_combine_dependency_h200ext_20260925_r1`. A first launch (`run_all_r1.log`) failed before any cell because `nvidia-smi -f` block-buffers its log; the gate was switched to a line-buffered logger (commit `7b6b4c4`) and all captures were redone. No processes remain on GPU 2.
 
 ## Verification
 

@@ -1312,7 +1312,8 @@ class SymbolicDSAQuery(SymbolicOperator):
         return index_fp8, weights_fp32, mqa_q
 
 
-def _dsa_source_phase(q_lens, kv_lens, phases, prefill_source, num_speculative_tokens=0):
+def _dsa_source_phase(q_lens, kv_lens, phases, prefill_source, num_speculative_tokens=0,
+                      *, flattened_decode=False):
     if type(num_speculative_tokens) is not int or num_speculative_tokens < 0:
         raise NotImplementedError("DSA source requires an explicit nonnegative integer speculation depth")
     threshold = num_speculative_tokens + 1
@@ -1329,7 +1330,7 @@ def _dsa_source_phase(q_lens, kv_lens, phases, prefill_source, num_speculative_t
     if prefill_source not in (None, "force_sparse_mqa", "dense_mha_fresh"):
         raise NotImplementedError("unknown DSA prefill attention source")
     decode_lengths = tuple(q for q, phase in zip(q_lens, phases) if phase == "decode")
-    if num_speculative_tokens > 0 and len(set(decode_lengths)) > 1:
+    if num_speculative_tokens > 0 and len(set(decode_lengths)) > 1 and not flattened_decode:
         raise NotImplementedError("DSA speculative mathematical source requires uniform decode query lengths")
     if prefill_source == "dense_mha_fresh" and ("prefill" not in phases
             or any(q != kv for q, kv, phase in zip(q_lens, kv_lens, phases, strict=True) if phase == "prefill")):
@@ -1337,6 +1338,36 @@ def _dsa_source_phase(q_lens, kv_lens, phases, prefill_source, num_speculative_t
     if "prefill" in phases and prefill_source not in ("force_sparse_mqa", "dense_mha_fresh"):
         raise NotImplementedError("DSA all-decode source needs explicit force_sparse_mqa for prefill/mixed")
     return "mixed" if len(set(phases)) == 2 else phases[0]
+
+
+def _dsa_sm90_k5_flattening(model, num_speculative_tokens):
+    # Pinned vLLM0.30 deep_gemm.native_next_n_supported on SM90 is {1,2,4}.
+    # next_n=6 therefore always takes IndexerMetadataBuilder._use_flattening,
+    # not pack_seq padding or a rectangular native six-query invocation.
+    return (model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
+        and num_speculative_tokens == 5)
+
+
+def _dsa_flattened_decode_metadata(model, q_lens, kv_lens, phases, num_speculative_tokens):
+    decode = tuple(q for q, phase in zip(q_lens, phases, strict=True) if phase == "decode")
+    if len(set(decode)) <= 1:
+        return q_lens, kv_lens, phases, {}
+    if not _dsa_sm90_k5_flattening(model, num_speculative_tokens):
+        raise NotImplementedError("DSA heterogeneous decode metadata requires the pinned SM90 FP8 K5 flattening source")
+    # _prepare_decode_tensors repeats each real request's block-table row,
+    # then expands seq_len-q + [1..q]. Q and top-k remain flat in the original
+    # row order. This changes metadata, never the target/draft row extents,
+    # cache arena, packing order, or output layout; no padded rows are made.
+    queries, lengths, physical_phases = [], [], []
+    for q, kv, phase in zip(q_lens, kv_lens, phases, strict=True):
+        queries.extend((1,) * q if phase == "decode" else (q,))
+        lengths.extend(range(kv - q + 1, kv + 1) if phase == "decode" else (kv,))
+        physical_phases.extend((phase,) * q if phase == "decode" else (phase,))
+    return tuple(queries), tuple(lengths), tuple(physical_phases), {
+        "source_decode_metadata_program": "vllm_0_30_sm90_k5_flattened_decode",
+        "source_logical_q_lens": q_lens, "source_logical_kv_lens": kv_lens,
+        "source_logical_request_phases": phases,
+        "source_metadata_scope": "prepared per-query context/block-table inputs; metadata producer internals remain outside the existing DSA stage boundary"}
 
 
 def _fp8_indexer_gather_workspace(trace, workspace, name, *, max_model_len, head_dim, compress_ratio):
@@ -1358,6 +1389,78 @@ def _fp8_indexer_gather_workspace(trace, workspace, name, *, max_model_len, head
     return (values, scale_bytes), scale_fp32, request
 
 
+def _glm53_indexer_decode_source_fields(model, phase, spec_decode, max_model_len):
+    if model.weight_dtype != "fp8" or phase != "decode":
+        return {}
+    if max_model_len is None:
+        raise NotImplementedError("GLM FP8 DSA decode source pricing requires explicit maximum context metadata")
+    fields = {"model_execution_version": "vllm_0_30_0", "source_deepgemm_snapshot": "vllm_0_30_cmake_pin",
+        "source_q_scale": "none_folded_into_fp32_weights", "source_input_layout": "contiguous_aligned_16",
+        "clean_logits": False, "source_num_sms": 132, "source_context_lens_layout": "contiguous_int32_2d",
+        "source_indices": "none", "source_kv_cache_layout": "paged_fp8_128_plus_fp32_scale",
+        "source_block_table_inner_stride": 1, "source_schedule_shape": (133, 2),
+        "source_schedule_metadata": "provided_current_context",
+        "source_indexer_input_stage": "quantized_q_weights_and_cache_ready",
+        "source_decode_layout": "native_contiguous", "source_candidate_blocks": "none",
+        "source_parallel_mode": "pcp1_dcp1", "source_dense_mha_metadata_layer": "none",
+        "source_topk_clear_state": "upstream_fused_norm_rope_ready", "source_prefill_chunks": (),
+        "indexer_topk_backend": "auto", "source_block_size": 64, "source_max_model_len": max_model_len,
+        "source_cost_model": "vllm_0_30_bounded_stage_roofline_v1",
+        "source_tie_refinement_policy": "capacity_bound", "source_sm_budget": "h200_132_sm_declared_v1"}
+    if spec_decode:
+        # Verify windows keep the declared speculative depth; launch-owned
+        # layout facts (native contiguous decode body, upstream clear state)
+        # are unchanged by the verify window itself.
+        fields["source_decode_layout"] = "native_contiguous"
+    return fields
+
+
+def _glm53_indexer_prefill_source_fields(model, phase, spec_decode, max_model_len,
+        q_lens, kv_lens, request_phases):
+    if model.weight_dtype != "fp8" or phase == "decode" or spec_decode or max_model_len is None:
+        return {}
+    common = _glm53_indexer_decode_source_fields(model, "decode", False, max_model_len)
+    cursor = sum(q for q, item in zip(q_lens, request_phases, strict=True) if item == "decode")
+    chunks = []
+    for q, kv, item in zip(q_lens, kv_lens, request_phases, strict=True):
+        if item != "prefill":
+            continue
+        chunks.append({"token_start": cursor, "token_end": cursor + q, "kv_rows": kv,
+            "skip_kv_gather": False, "gather_input_state": "not_materialized"})
+        cursor += q
+    return {**common, "source_parallel_mode": "pcp1_dcp1", "source_dense_mha_metadata_layer": "none",
+        "source_topk_clear_state": "upstream_fused_norm_rope_ready",
+        "source_prefill_chunks": tuple(chunks), "source_chunk_policy": "one_request_per_chunk_analytical"}
+
+
+def _glm53_sparse_source_fields(model, query):
+    if model.weight_dtype != "fp8":
+        return {}
+    fields = {"model_execution_version": "vllm_0_30_0", "source_flashmla_snapshot": "vllm_0_30_cmake_pin",
+        "source_attention_backend": "flashmla_sparse",
+        "source_kv_cache_layout": "paged_bf16_rows_576", "source_index_inputs_layout": "contiguous_int32",
+        "source_metadata_layout": "contiguous_int32_request_ids_and_block_table", "source_attn_sink": "none",
+        "source_extra_cache": "none", "source_hisparse": False, "source_parallel_mode": "pcp1_dcp1",
+        "tensor_iterator_source": "pytorch_2_13_sm90", "source_q_input_layout": "contiguous_unpadded",
+        "source_q_backing_heads": 64, "source_index_remap_state": "build_current_indices",
+        "source_index_remap_stream": "caller_stream", "source_block_size": 64, "source_block_stride_rows": 64,
+        "source_cost_model": "vllm_0_30_bounded_stage_roofline_v1",
+        "source_tie_refinement_policy": "capacity_bound"}
+    # Read the actual caller view: ordinary q1/prefill may use the same
+    # padded q_concat_buffer as a verify window, especially at TP8.
+    _, heads, dim = query.shape
+    padded = -(-heads // 64) * 64
+    strides = query.view.strides_bytes
+    if strides == (heads * dim * 2, dim * 2, 2):
+        fields["source_q_backing_heads"] = heads
+    elif strides == (padded * dim * 2, dim * 2, 2):
+        fields["source_q_input_layout"] = "caller_padded_head_backing"
+        fields["source_q_backing_heads"] = padded
+    else:
+        raise ValueError("DSA sparse source query has unsupported physical view strides")
+    return fields
+
+
 class SymbolicDSAIndexer(SymbolicOperator):
     """Unpadded CP1 useful indexer, with clear/cache insertion owned upstream."""
 
@@ -1365,7 +1468,9 @@ class SymbolicDSAIndexer(SymbolicOperator):
                  cache, topk_buffer, selection_source, prefill_attention_source=None,
                  workspace=None, source_max_model_len=None, num_speculative_tokens=0):
         super().__init__(trace, name, pool_name)
-        self.phase = _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens)
+        self.phase = _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens,
+            flattened_decode=_dsa_sm90_k5_flattening(model, num_speculative_tokens))
+        self.num_speculative_tokens = num_speculative_tokens
         self.spec_decode = any(q > 1 for q, phase in zip(q_lens, request_phases) if phase == "decode")
         if selection_source != "declared_causal_topk":
             raise NotImplementedError("DSA symbolic indexer needs an explicit causal top-k cardinality declaration")
@@ -1403,23 +1508,31 @@ class SymbolicDSAIndexer(SymbolicOperator):
             gather_views, scale_fp32, gather_request = _fp8_indexer_gather_workspace(
                 self.trace, self.workspace, self.name, max_model_len=self.max_model_len,
                 head_dim=model.index_head_dim, compress_ratio=1)
-        node = self.node(WorkloadKind.EAGER_ATTN, {"batch": len(self.q_lens), "q_len": max(self.q_lens),
-            "kv_len": max(self.kv_lens), "num_query_heads": model.index_n_heads,
-            "head_dim": model.index_head_dim, "topk": min(model.index_topk, max(self.kv_lens))},
+        q_lens, kv_lens, phases, flattening = _dsa_flattened_decode_metadata(
+            model, self.q_lens, self.kv_lens, self.phases, self.num_speculative_tokens)
+        spec_decode = self.spec_decode and not flattening
+        node = self.node(WorkloadKind.EAGER_ATTN, {"batch": len(q_lens), "q_len": max(q_lens),
+            "kv_len": max(kv_lens), "num_query_heads": model.index_n_heads,
+            "head_dim": model.index_head_dim, "topk": min(model.index_topk, max(kv_lens))},
             "int32", "dsa_indexer_" + self.phase, {"source_component": "vllm_0_30_symbolic_dsa_indexer",
                 "causal": True, "score_accumulator_dtype": "fp32", "score_function": "weighted_dot_product_topk",
                 "cache_layout": "paged_mla_indexer", "cache_quantization": "fp8_e4m3_with_ue8m0_scale",
-                "q_lens": self.q_lens, "kv_lens": self.kv_lens, "request_phases": self.phases,
+                "q_lens": q_lens, "kv_lens": kv_lens, "request_phases": phases,
                 "topk_capacity": model.index_topk, "topk_index_dtype": "int32", "topk_sentinel": -1,
-                "mathematical_program": ("dsa_weighted_relu_specdecode_v1" if self.spec_decode else
+                "mathematical_program": ("dsa_weighted_relu_specdecode_v1" if spec_decode else
                     "dsa_weighted_relu_topk_v1" if self.phase == "decode" else
                     "dsa_weighted_relu_dense_mha_v1" if self.prefill_attention_source == "dense_mha_fresh" else
                     "dsa_weighted_relu_force_mqa_v1"),
                 "prefill_attention_source": self.prefill_attention_source, "context_parallel_size": 1,
-                **({"num_speculative_tokens": 2, "decode_threshold": 3} if self.spec_decode else {}),
+                **({"num_speculative_tokens": self.num_speculative_tokens,
+                    "decode_threshold": self.num_speculative_tokens + 1} if spec_decode else {}),
                 "skip_topk_buffer_clear": True, "selection_cardinality_source": "declared_causal_topk",
                 "symbolic_prefill_gather_workspace": gather_request,
-                "symbolic_workspace_complete": False, "score_backing_bound": False})
+                **_glm53_indexer_decode_source_fields(model, self.phase, spec_decode, self.max_model_len),
+                **_glm53_indexer_prefill_source_fields(model, self.phase, spec_decode, self.max_model_len,
+                    q_lens, kv_lens, phases), **flattening,
+                "symbolic_workspace_complete": False,
+                "score_backing_bound": model.weight_dtype == "fp8" and not spec_decode})
         active = self.topk_buffer if self.topk_buffer.shape[0] == rows else self.topk_buffer.narrow(0, 0, rows)
         return self.trace.call(node, (query, weights, self.cache), shape=active.shape, dtype="int32",
             out=active, writes=gather_views)
@@ -1655,7 +1768,9 @@ class SymbolicDSASparseAttention(SymbolicOperator):
                  cache, topk_buffer, indexer_type, selection_source, prefill_attention_source=None,
                  num_speculative_tokens=0, reused_selection_kv_lens=None, pcp_source=False):
         super().__init__(trace, name, pool_name)
-        self.phase = _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens)
+        self.phase = _dsa_source_phase(q_lens, kv_lens, request_phases, prefill_attention_source, num_speculative_tokens,
+            flattened_decode=_dsa_sm90_k5_flattening(model, num_speculative_tokens))
+        self.num_speculative_tokens = num_speculative_tokens
         self.phases = request_phases
         self.spec_decode = any(q > 1 for q, phase in zip(q_lens, request_phases) if phase == "decode")
         if reused_selection_kv_lens is not None and (indexer_type != "shared" or self.phase != "decode"
@@ -1712,6 +1827,8 @@ class SymbolicDSASparseAttention(SymbolicOperator):
 
     def _group(self, query, q_lens, kv_lens, phase, output=None, lse=None, *, offset=0):
         model, rows = self.model, sum(q_lens)
+        q_lens, kv_lens, _, flattening = _dsa_flattened_decode_metadata(
+            model, q_lens, kv_lens, (phase,) * len(q_lens), self.num_speculative_tokens)
         width = model.kv_lora_rank + model.qk_rope_head_dim
         spec_decode = phase == "decode" and any(q > 1 for q in q_lens)
         selected = tuple(min(model.index_topk, length) for length in (
@@ -1727,13 +1844,16 @@ class SymbolicDSASparseAttention(SymbolicOperator):
                 "selected_kv_lens": selected,
                 "topk_capacity": model.index_topk, "topk_index_dtype": "int32",
                 "selection_cardinality_source": "declared_causal_topk", "symbolic_workspace_complete": False,
-                **({"mathematical_program": "bf16_latent_specdecode_v1", "num_speculative_tokens": 2, "decode_threshold": 3}
+                **({"mathematical_program": "bf16_latent_specdecode_v1", "num_speculative_tokens": self.num_speculative_tokens,
+                    "decode_threshold": self.num_speculative_tokens + 1}
                     if spec_decode else
                     {"mathematical_program": "bf16_latent_reused_topk_v1", "reused_selection_kv_lens": self.reused_selection_kv_lens}
                     if self.reused_selection_kv_lens is not None else
                     {"mathematical_program": "bf16_latent_force_mqa_v1", "prefill_attention_source": self.prefill_attention_source}
                     if phase != "decode" else {}),
-                "backend_index_conversion_bound": False, "backend_ignored_return_bound": False})
+                **_glm53_sparse_source_fields(model, query), **flattening,
+                "backend_index_conversion_bound": model.weight_dtype == "fp8" and not spec_decode,
+                "backend_ignored_return_bound": model.weight_dtype == "fp8" and not spec_decode})
         topk = self.topk_buffer if self.topk_buffer.shape[0] == rows and offset == 0 else self.topk_buffer.narrow(0, offset, rows)
         node = node.with_attributes({**node.attributes,
             "source_topk_allocation_id": topk.view.allocation_id,

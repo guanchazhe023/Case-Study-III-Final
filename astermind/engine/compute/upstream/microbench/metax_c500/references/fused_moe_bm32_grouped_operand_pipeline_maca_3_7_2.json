@@ -438,14 +438,14 @@
     "capture_baseline_commit": "9db13e822c4b47ab39f0ff0a1d90dcbbbc34d2be",
     "capture_command": "MACA_VISIBLE_DEVICES=1 driver.sh (bm32 round sweep, 20 cells x 3 captures)",
     "physical_device_id": 1,
-    "owner": "wt-c500-moe-mechanism worker",
-    "remote_snapshot": "/mnt/disk2/yxh/midlayer_hw_model/profiler_output/microbench/metax_c500/bm32_round_sweep_d5f00a50565c_20260917_r1",
+    "owner": "capture-owner-2",
+    "remote_snapshot": "/capture-workspace/midlayer_hw_model/profiler_output/microbench/metax_c500/bm32_round_sweep_d5f00a50565c_20260917_r1",
     "recorded_pids": [
       462,
       5031
     ],
-    "container": "yxh_c500_profile",
-    "worktree": "/share_data/yangxinhao/chip_modeling/wt-c500-moe-mechanism",
+    "container": "capture-container-1",
+    "worktree": "/capture-workspace/wt-c500-moe-mechanism",
     "branch": "wt-c500-moe-mechanism"
   },
   "allowed_conclusion": "The BF16 BM32/BN64/BK128/GSM1 grouped-MoE source program on C500 pays a per-useful-CTA fixed span of fixed_span_ns plus a per-complete-K-round service of max(local_k_round_interval_ns, analytic DRAM round service), serialized at one resident CTA per AP, with empty grid CTAs adding empty_wave_slot_ns per 104-CTA slot wave. Established for complete K tiles (K %% 128 == 0), 5..20 K tiles, 23..25 N tiles, 8..128 populated experts, 40-88% active density; no production or evaluation duration was consumed or fitted.",

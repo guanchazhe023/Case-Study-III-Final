@@ -9,11 +9,11 @@
   "custom_all_reduce_max_bytes": 8388608,
   "production_or_evaluation_duration_consumed": false,
   "runner": {
-    "path": "/share_data/yangxinhao/chip_modeling/paper-plot/microbench/nvidia_a800/communication/custom_allreduce/custom_allreduce_latency_runner.py",
+    "path": "/capture-workspace/paper-plot/microbench/nvidia_a800/communication/custom_allreduce/custom_allreduce_latency_runner.py",
     "sha256": "70b338bc29b19da5e51ac6a44d72bb760ea2e8108a5872ae8d221ff26ba02232",
     "git_commit": "57f98f78a78e2203464fb2cbb584a8d3c72f041c"
   },
-  "command": "/home/yangxinhao/miniconda3/envs/r2r_qwen3_next/bin/python microbench/nvidia_a800/communication/custom_allreduce/custom_allreduce_latency_runner.py --world-sizes 2 4 --output-dir profiler_output/microbench/nvidia_a800/custom_allreduce_latency_20260924_222632",
+  "command": "/capture-home/miniconda3/envs/capture-python/bin/python microbench/nvidia_a800/communication/custom_allreduce/custom_allreduce_latency_runner.py --world-sizes 2 4 --output-dir profiler_output/microbench/nvidia_a800/custom_allreduce_latency_20260924_222632",
   "environment": {
     "hardware_id": "nvidia_a800",
     "cuda_visible_devices": "4,5,6,7",

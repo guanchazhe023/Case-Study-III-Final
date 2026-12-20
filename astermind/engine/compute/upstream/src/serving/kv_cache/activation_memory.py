@@ -1052,7 +1052,8 @@ def symbolic_glm_startup_activation_peak(model: ModelConfig, parallelism: Parall
         max_requests=max_requests, source_max_model_len=source_max_model_len,
         workspace_initial_capacity_bytes=workspace_initial_capacity_bytes, indexer_max_logits_mb=indexer_max_logits_mb,
         source_profile=source_profile, include_mtp=include_mtp, num_speculative_tokens=num_speculative_tokens)
-    program = "vllm_0_30_glm_no_metadata_target_" + ("mtp2_" if include_mtp else "") + "pytorch_sort_fp32_noise"
+    program = "vllm_0_30_glm_no_metadata_target_" + (
+        f"mtp{num_speculative_tokens}_" if include_mtp else "") + "pytorch_sort_fp32_noise"
     prediction = symbolic_startup_storage_report(source, source_profile=program)
     prediction["source_inputs"] = {"tensor_parallel_size": parallelism.tensor_parallel_size,
         "max_batched_tokens": tokens, "max_requests": max_requests, "max_model_len": source_max_model_len,

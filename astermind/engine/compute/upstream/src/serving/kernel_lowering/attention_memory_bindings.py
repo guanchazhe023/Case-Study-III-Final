@@ -34,7 +34,37 @@ def fa3_gqa_caller_facts(attributes,hardware):
     return facts
 
 
-def fa3_plan_call_groups(calls):
+class _FA3SourceCallContext:
+    """One plan's immutable call references and source-readiness proofs."""
+
+    def __init__(self, calls):
+        self.calls = tuple(calls)
+        self.by_id = {call.call_id: call for call in self.calls}
+        if len(self.by_id) != len(self.calls):
+            raise ValueError("FA3 source frame contains duplicate call identities")
+        self.completions = {call.source_node_ids[0]: call.call_id for call in self.calls
+            if len(call.source_node_ids) == 1}
+        self._entries = None
+        self.validated_writers = {}
+
+    def attention_entries(self):
+        if self._entries is None:
+            entries = {}
+            for call in self.calls:
+                if (call.kernel_spec.kind is not KernelKind.FLASH_ATTN or call.memory_source is None
+                        or "fa3_full_aot_layout" not in call.memory_source.attributes
+                        or any(name in self.by_id and self.by_id[name].memory_source is call.memory_source
+                            for name in call.dependencies)):
+                    continue
+                identity = call.memory_source.node_id
+                if identity in entries:
+                    raise ValueError("FA3 AOT source has multiple attention entry calls")
+                entries[identity] = call
+            self._entries = entries
+        return self._entries
+
+
+def fa3_plan_call_groups(calls, *, source_context=None):
     """Retain explicitly source-bound library groups through deferred pricing."""
     groups = {}
     for call in calls:
@@ -48,8 +78,11 @@ def fa3_plan_call_groups(calls):
         if key not in groups:
             groups[key] = []
         groups[key].append(call)
-    by_id = {call.call_id: call for call in calls}
-    source_completions={call.source_node_ids[0]:call.call_id for call in calls if len(call.source_node_ids)==1}
+    context = _FA3SourceCallContext(calls) if source_context is None else source_context
+    if (type(context) is not _FA3SourceCallContext
+            or source_context is not None and context.calls is not calls):
+        raise ValueError("FA3 source context does not bind this actual call plan")
+    by_id, source_completions = context.by_id, context.completions
     for group in groups.values():
         main = group[0]
         attrs = main.memory_source.attributes
@@ -73,7 +106,7 @@ def fa3_plan_call_groups(calls):
                 raise ValueError("FA3 GQA metadata readiness requires its actual same-rank prepare")
         if "source_program" in attrs and attrs["source_program"] == "vllm_0_30_fa3_gqa_full_decode":
             if "fa3_full_aot_layout" in attrs:
-                _validate_full_fa3_aot_frame(group,by_id,source_completions)
+                _validate_full_fa3_aot_frame(group,by_id,source_completions,context=context)
             producer_id = attrs["fa3_gqa_metadata_prepare_node"]
             if producer_id not in by_id:
                 raise ValueError("FA3 FULL lost its actual metadata producer")
@@ -83,7 +116,7 @@ def fa3_plan_call_groups(calls):
                     or producer.kernel_spec.shape["batch"] != main.kernel_spec.shape["batch"]
                     or producer.rank != main.rank or producer.pool_name != main.pool_name
                     or producer.kernel_spec.hardware_id != main.kernel_spec.hardware_id
-                    or producer_id not in main.dependencies):
+                    or (producer_id not in main.dependencies and "fa3_full_aot_layout" not in attrs)):
                 raise ValueError("FA3 FULL metadata readiness requires its actual same-rank prepare")
     return {call.call_id: tuple(group) for group in groups.values() for call in group}
 
@@ -95,14 +128,14 @@ def _same_fa3_port(actual, role):
         role.dtype, role.element_bytes, role.region())
 
 
-def predict_fa3_plan_call(call, calls, hardware, method, evaluate):
+def predict_fa3_plan_call(call, calls, hardware, method, evaluate, *, source_calls=None):
     """Validate actual parents and enter the library scope before memo lookup.
 
     Only binding identity is projected back to the original source call. The
     plan retains every stage, dependency, allocation and readiness reference.
     """
     if "fa3_gqa_caller_scenario" in call.memory_source.attributes:
-        return _predict_fa3_gqa_plan_call(call, calls, hardware, method, evaluate)
+        return _predict_fa3_gqa_plan_call(call, calls, hardware, method, evaluate, source_calls=source_calls)
     if "fa3_expanded_source_revision" in call.memory_source.attributes:
         return _predict_fa3_expanded_plan_call(call, calls, hardware, method, evaluate)
     if ("source_component" in call.memory_source.attributes
@@ -258,12 +291,19 @@ def _predict_fa3_expanded_plan_call(call, calls, hardware, method, evaluate):
     return prediction
 
 
-def _predict_fa3_gqa_plan_call(call, calls, hardware, method, evaluate):
+def _predict_fa3_gqa_plan_call(call, calls, hardware, method, evaluate, *, source_calls=None):
     """Keep the complete GQA source sequence; unbound native ABI stays partial."""
     from src.kernel.memory_access import Strided
     from src.kernel.memory_access_builder import bound_prediction_memory_program
     source = call.memory_source
     attrs = source.attributes
+    native_aot = "fa3_full_aot_layout" in attrs
+    if native_aot:
+        if source_calls is None:
+            raise ValueError("FA3 native AOT prediction requires its complete source producer frame")
+        context = (source_calls if type(source_calls) is _FA3SourceCallContext
+            else _FA3SourceCallContext(source_calls))
+        _validate_full_fa3_aot_frame(calls, context.by_id, context.completions, context=context)
     facts = fa3_gqa_caller_facts(attrs,hardware)
     if any(type(attrs[name]) is not type(value) or attrs[name] != value for name, value in facts.items()):
         raise ValueError("GQA plan lost its actual source scenario facts")
@@ -271,7 +311,7 @@ def _predict_fa3_gqa_plan_call(call, calls, hardware, method, evaluate):
     if (main.kind is not KernelKind.FLASH_ATTN or main.variant not in ("prefill", "decode")
             or len(source.inputs) != (7 if "fa3_full_aot_layout" in attrs else 4)
             or len(source.outputs) != (2 if "fa3_full_aot_layout" in attrs else 1)
-            or attrs["fa3_gqa_metadata_prepare_node"] not in calls[0].dependencies):
+            or (attrs["fa3_gqa_metadata_prepare_node"] not in calls[0].dependencies and not native_aot)):
         raise ValueError("GQA plan lost public ports or its shared metadata producer")
     expected = hardware.fa3_gqa_forward_specs(main.shape, attrs["fa3_gqa_operand_dtype"], main.attributes,
         page_size=facts["fa3_gqa_page_size"], num_splits=facts["fa3_gqa_num_splits"],
@@ -786,12 +826,18 @@ def bind_attention_memory(call, source):
     return None, "attention_source_family_operand_mapping_unavailable"
 
 
-def _validate_full_fa3_aot_frame(group,by_id,source_completions):
+def _validate_full_fa3_aot_frame(group,by_id,source_completions,*,context=None):
     """Consume the real AOT writer/copy/clear and per-call reset parents."""
     from math import prod
     main=group[0]
     source=main.memory_source
     attrs=source.attributes
+    if context is None:
+        context=_FA3SourceCallContext(tuple(by_id.values()))
+    if any(call.call_id not in by_id or by_id[call.call_id] is not call
+            or call.memory_source is not source or call.rank!=main.rank or call.pool_name!=main.pool_name
+            or call.kernel_spec.hardware_id!=main.kernel_spec.hardware_id for call in group):
+        raise ValueError("FA3 AOT source stages crossed their actual call frame")
     b,r,n,capacity,dynamic,offsets,holes=attrs["fa3_full_aot_layout"]
     if (any(type(value) is not int or value<=0 for value in (b,r,n,capacity)) or type(dynamic) is not bool
             or b!=main.kernel_spec.shape["batch"] or r!=(b+3)//4*4 or n!=(2+int(dynamic))*r+1 or dynamic!=(b<=992)
@@ -811,6 +857,7 @@ def _validate_full_fa3_aot_frame(group,by_id,source_completions):
             raise ValueError("FA3 AOT helper crossed actual source ownership")
         helper=call.memory_source
         if (helper.attributes["fa3_full_aot_component"]!=role or helper.attributes["fa3_full_aot_layout"]!=attrs["fa3_full_aot_layout"]
+                or helper.attributes["fa3_full_aot_group"]!=attrs["fa3_full_aot_group"]
                 or helper.attributes["fa3_full_aot_hole_validity"]!="uninitialized_copied_not_zero"):
             raise ValueError("FA3 AOT helper validity/layout changed")
         if (helper.attributes["fa3_full_aot_head_shape"] != tuple(main.kernel_spec.shape[field]
@@ -822,7 +869,7 @@ def _validate_full_fa3_aot_frame(group,by_id,source_completions):
     p,c,z=(call.memory_source for call in selected)
     if (prepare.kernel_spec.variant!="fa3_prepare_varlen" or prepare.kernel_spec.shape["batch"]!=b
             or prepare.kernel_spec.attributes!={"source_program":"vllm_0_30_fa3_full_aot_prepare",
-                "use_dynamic_split":dynamic,"head_swizzle":True}
+                "use_dynamic_split":dynamic,"head_swizzle":True,"num_splits_static":None}
             or len(p.inputs)!=2 or tuple(view.shape for view in p.inputs)!=((b+1,),(b,))
             or len(p.outputs)!=len(offsets)):
         raise ValueError("FA3 AOT prepare lost its native input/field ABI")
@@ -847,7 +894,7 @@ def _validate_full_fa3_aot_frame(group,by_id,source_completions):
     if len(source.inputs)!=7 or len(source.outputs)!=2 or len(source.input_producers)!=7:
         raise ValueError("FA3 AOT native caller requires seven inputs and two outputs")
     metadata=source.inputs[6]
-    if (metadata.dtype!="int32"
+    if (metadata.allocation_id!=attrs["fa3_full_aot_group"] or metadata.dtype!="int32"
             or metadata.shape!=(n,) or metadata.offset_bytes!=0 or metadata.strides_bytes!=(4,)
             or not _same_fa3_port(metadata,c.outputs[0])
             or not _same_fa3_port(source.inputs[4],p.inputs[0]) or not _same_fa3_port(source.inputs[5],p.inputs[1])
@@ -868,12 +915,35 @@ def _validate_full_fa3_aot_frame(group,by_id,source_completions):
     if producer not in source_completions or source_completions[producer] not in main.dependencies:
         raise ValueError("FA3 AOT metadata was consumed before its real current writer")
     ready_call=by_id[source_completions[producer]]
-    if producer!=z.node_id:
+    entries=context.attention_entries()
+    seen=set()
+    while producer!=z.node_id:
+        if producer in seen:
+            raise ValueError("FA3 AOT semaphore readiness contains a cycle")
+        seen.add(producer)
         previous=ready_call.memory_source
         if (previous is None or "fa3_full_aot_layout" not in previous.attributes
                 or previous.rank!=source.rank or previous.pool_name!=source.pool_name
-                or len(previous.outputs)!=2 or not _same_fa3_port(previous.outputs[1],source.outputs[1])):
+                or ready_call.kernel_spec.hardware_id!=main.kernel_spec.hardware_id
+                or previous.attributes["fa3_full_aot_layout"]!=attrs["fa3_full_aot_layout"]
+                or previous.attributes["fa3_full_aot_group"]!=attrs["fa3_full_aot_group"]
+                or len(previous.inputs)!=7 or len(previous.input_producers)!=7
+                or len(previous.outputs)!=2 or not _same_fa3_port(previous.outputs[1],source.outputs[1])
+                or not _same_fa3_port(previous.inputs[6],metadata)):
             raise ValueError("FA3 AOT readiness requires actual prefix clear or previous same-buffer reset")
+        # A cached prefix proves its ancestors, never this consumer's actual
+        # rank/group/alias relationship to the prefix's completion writer.
+        if producer in context.validated_writers and context.validated_writers[producer] is ready_call:
+            break
+        if producer not in entries:
+            raise ValueError("FA3 AOT semaphore writer lost its attention entry")
+        entry=entries[producer]
+        if entry is not ready_call and entry.call_id not in ready_call.dependencies:
+            raise ValueError("FA3 AOT semaphore writer lost its library completion dependency")
+        producer=previous.input_producers[-1]
+        if producer not in source_completions or source_completions[producer] not in entry.dependencies:
+            raise ValueError("FA3 AOT semaphore readiness lost its actual writer chain")
+        ready_call=by_id[source_completions[producer]]
     main_allocations={item.allocation_id:item for item in source.allocations}
     if main_allocations[metadata.allocation_id]!=allocation or allocation.freed_event is not None:
         raise ValueError("FA3 AOT metadata parent lifetime changed")
@@ -882,3 +952,4 @@ def _validate_full_fa3_aot_frame(group,by_id,source_completions):
         if (main_allocations[port.allocation_id]!=prepared_allocations[port.allocation_id]
                 or main_allocations[port.allocation_id].freed_event is not None):
             raise ValueError("FA3 AOT caller input lifetime changed")
+    context.validated_writers[source.node_id]=by_id[source_completions[source.node_id]]

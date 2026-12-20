@@ -1190,6 +1190,7 @@ _lib.simulate_gemm_tile_program.argtypes = [
     ctypes.c_int32,                   # B element bytes
     ctypes.c_int32,                   # C element bytes
     ctypes.c_int32,                   # K split
+    ctypes.c_int32,                   # uniform rounded K-slice boundaries
     ctypes.c_int32,                   # accumulate in place
     ctypes.c_int32,                   # resident CTA wave width
     ctypes.c_int64,                   # replacement capacity
@@ -1227,6 +1228,7 @@ def simulate_gemm_tile_program(
         split_k: int, accumulate_in_place: bool, wave_size: int,
         capacity_bytes: int,
         residency_profile: tuple[tuple[int, float], ...] = (),
+        uniform_split_k_tiles: bool = False,
         ) -> TileProgramTraffic:
     """Price one dense tile program through the shared L2-to-DRAM miss core.
 
@@ -1260,6 +1262,8 @@ def simulate_gemm_tile_program(
             raise ValueError(f"tile program {name} must be positive")
     if not isinstance(accumulate_in_place, bool):
         raise TypeError("tile program accumulation mode must be a boolean")
+    if not isinstance(uniform_split_k_tiles, bool):
+        raise TypeError("tile program uniform K slices must be a boolean")
     occupancy, fraction = _residency_profile_arrays(residency_profile)
     output = np.zeros(6, dtype=np.int64)
     _lib.simulate_gemm_tile_program(
@@ -1273,6 +1277,7 @@ def simulate_gemm_tile_program(
         ctypes.c_int32(int(b_element_bytes)),
         ctypes.c_int32(int(c_element_bytes)),
         ctypes.c_int32(int(split_k)),
+        ctypes.c_int32(int(uniform_split_k_tiles)),
         ctypes.c_int32(1 if accumulate_in_place else 0),
         ctypes.c_int32(int(wave_size)),
         ctypes.c_int64(int(capacity_bytes)),

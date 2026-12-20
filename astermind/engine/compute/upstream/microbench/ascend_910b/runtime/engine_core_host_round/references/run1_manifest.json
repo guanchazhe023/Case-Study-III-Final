@@ -1,11 +1,11 @@
 {
   "artifacts": {
     "summary": {
-      "path": "/mnt/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/engine_core_host_round/run1_20260924/summary.json",
+      "path": "/capture-workspace/midlayer_capture/profiler_output/microbench/ascend_910b/engine_core_host_round/run1_20260924/summary.json",
       "sha256": "243f3ab2b8ad5b8c919bb8f4dfbb72f7204a18bfa82ca2237bc02ba38e22aabd"
     },
     "trials": {
-      "path": "/mnt/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/engine_core_host_round/run1_20260924/trials.jsonl",
+      "path": "/capture-workspace/midlayer_capture/profiler_output/microbench/ascend_910b/engine_core_host_round/run1_20260924/trials.jsonl",
       "sha256": "e1664137e13e8701ee23534e07c9b2c2706dd24b2927033d5d4644a6e48c407f"
     }
   },
@@ -22,12 +22,12 @@
     "--expected-source-sha256",
     "3ac3a74ba9620ccdc13e98e2d1306f41f94f84562d86c978ba9d211e33d67de0",
     "--container-name",
-    "yxh_midlayer_serving_910b1",
+    "capture-container-2",
     "--model-path",
-    "/mnt/gpfs/models/Qwen3-8B"
+    "/capture-workspace/models/Qwen3-8B"
   ],
   "completed_at_utc": "2026-09-23T21:18:41.336055+00:00",
-  "container_name": "yxh_midlayer_serving_910b1",
+  "container_name": "capture-container-2",
   "contract": {
     "device_stub_durations_are_forward_parameters": false,
     "eager_op_counts": [
@@ -65,8 +65,8 @@
     "warmup_rounds": 30
   },
   "environment": {
-    "hostname": "YNKM-PSC-P2F1-SPOD1-PM-OS01-XLIAN-AI-01",
-    "model_path": "/mnt/gpfs/models/Qwen3-8B",
+    "hostname": "capture-host-71f8bb8f36fd",
+    "model_path": "/capture-workspace/models/Qwen3-8B",
     "platform": "Linux-5.15.0-25-generic-aarch64-with-glibc2.35",
     "python": "3.11.14 (main, Feb 26 2026, 04:49:14) [GCC 11.4.0]",
     "torch": "2.9.0+cpu",
@@ -78,7 +78,7 @@
   "pid": 30863,
   "schema_version": 1,
   "source": {
-    "path": "/mnt/gpfs/midlayer_yxh/microbench/ascend_910b/runtime/engine_core_host_round/engine_core_host_round_runner.py",
+    "path": "/capture-workspace/midlayer_capture/microbench/ascend_910b/runtime/engine_core_host_round/engine_core_host_round_runner.py",
     "sha256": "3ac3a74ba9620ccdc13e98e2d1306f41f94f84562d86c978ba9d211e33d67de0"
   },
   "started_at_utc": "2026-09-23T21:18:22.739010+00:00",

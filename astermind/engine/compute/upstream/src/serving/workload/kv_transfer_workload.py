@@ -30,6 +30,19 @@ def validate_pd_kv_layout(source, destination, attention_layout):
     return layout
 
 
+def pd_transfer_node_nic_ids(source, destination, route, source_rank, destination_rank):
+    if bool(source.node_ids) != bool(destination.node_ids):
+        raise ValueError("node-port transport requires explicit placement at both endpoints")
+    if not source.node_ids:
+        return ()  # Legacy route-scoped contract; no multinode certification.
+    if route.link != "infiniband" or route.backend != "analytical_roofline_v1":
+        raise NotImplementedError("node-port mapping currently supports analytical InfiniBand")
+    if route.kv_transport_scope != "shared_fabric":
+        raise ValueError("single node-port mapping cannot declare independent per-rank links")
+    return (source.node_id_for_physical_rank(source_rank),
+        destination.node_id_for_physical_rank(destination_rank))
+
+
 def build_pd_kv_transfer_workload(
     request_id: str,
     context_tokens: int,
@@ -67,9 +80,6 @@ def build_pd_kv_transfer_workload(
         for endpoint in (source, destination):
             if model.num_attention_heads % endpoint.parallel_plan.config.tensor_parallel_size:
                 raise ValueError("MLA query heads must be divisible by endpoint TP")
-    rank_pairs = pd_kv_transfer_rank_pairs(
-        source, destination, model.num_key_value_heads, source_data_parallel_rank=source_data_parallel_rank,
-        destination_data_parallel_rank=destination_data_parallel_rank, attention_layout=model.attention_layout)
     routes = [
         route for route in deployment.routes
         if route.payload == "kv"
@@ -81,6 +91,9 @@ def build_pd_kv_transfer_workload(
             "request-scoped KV transfer requires exactly one route from "
             f"{source_pool_name!r} to {destination_pool_name!r}")
     route = routes[0]
+    rank_pairs = pd_kv_transfer_rank_pairs(
+        source, destination, model.num_key_value_heads, source_data_parallel_rank=source_data_parallel_rank,
+        destination_data_parallel_rank=destination_data_parallel_rank, attention_layout=model.attention_layout, kv_transport_scope=route.kv_transport_scope)
     if source.hardware_id != destination.hardware_id and (
             route.link != "infiniband"
             or route.backend != "analytical_roofline_v1"):
@@ -136,12 +149,15 @@ def build_pd_kv_transfer_workload(
                 "link": route.link,
                 "topology": route.topology,
                 "participants": (source_rank, destination_rank),
+                **({"participant_nic_ids": pd_transfer_node_nic_ids(
+                    source, destination, route, source_rank, destination_rank)}
+                    if source.node_ids or destination.node_ids else {}),
                 "operation": "send_recv",
                 "source_rank": source_rank,
                 "destination_rank": destination_rank,
                 "ring_order": (),
                 "reduction": None,
-                "resource_id": route.resource_id,
+                "resource_id": route.physical_resource_id(rank_pair.destination_logical_rank),
                 "destination_pool": destination_pool_name,
                 "rank_mapping": "kv_head_overlap" if model.attention_layout == "standard_gqa" else "replicated_mla_cache",
                 "source_logical_rank": rank_pair.source_logical_rank,

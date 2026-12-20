@@ -445,7 +445,8 @@ def select_workload_source_launch_recipe(hardware_id, shape, dtype, variant, att
 
     One logical math operation may have several native submissions. Return
     their existing LaunchConfig descriptors rather than mislabeling an
-    aggregate launch or changing its analytical timing/support declaration.
+    aggregate launch. The logical spec and Roofline stay unchanged; Midlayer
+    may explicitly expand a supported bound recipe into physical predictions.
     """
     canonical_id = _require_launch_hardware(hardware_id)
     if hardware is None:
@@ -507,6 +508,18 @@ def select_workload_source_launch_recipe(hardware_id, shape, dtype, variant, att
         return _launch_function(canonical_id, "flashmla_sparse_launch", "select_dsa_flashmla_attention_recipe")(
             shape, dtype, attributes, hardware)
     raise NotImplementedError("workload source recipe variant is not bound")
+
+
+def dsa_cooperative_topk_cluster(hardware_id, recipe):
+    """Validate the cooperative-only source-cost domain through its launch owner."""
+    canonical_id = _require_launch_hardware(hardware_id)
+    return _launch_function(canonical_id, "dsa_launch", "require_dsa_cooperative_topk_cluster")(recipe)
+
+
+def dsa_decode_topk_source_route(hardware_id, recipe):
+    """Return the launch-bound decode TopK route facts through its launch owner."""
+    canonical_id = _require_launch_hardware(hardware_id)
+    return _launch_function(canonical_id, "dsa_launch", "dsa_decode_topk_source_route")(recipe)
 
 
 def select_flash_attn_copy_launches(

@@ -49,7 +49,8 @@ def select_source_fp8_group_quant_launch(shape, dtype, attributes, hardware):
     scale = "ue8m0" if ue8m0 else "fp32"
     return LaunchConfig(f"vllm_0_30_sm90_group128_fp8_quant_{dtype}_{scale}_g{per_block}_{bounds}_pdl",
         (blocks, 1, 1), (threads, 1, 1),
-        parameters={"dynamic_shared_bytes": float(shared)})
+        parameters={"dynamic_shared_bytes": float(shared)},
+        execution_variant="fp8_group_quant")
 
 
 def select_source_fp8_silu_quant_launch(shape, dtype, attributes, hardware):
@@ -69,7 +70,8 @@ def select_source_fp8_silu_quant_launch(shape, dtype, attributes, hardware):
     # fused_silu_mul_block_quant.cu launches128 scalar threads per
     # (routed row,128-column group), with no dynamic shared memory.
     return LaunchConfig(f"vllm_0_30_sm90_silu_mul_group128_fp8_quant_{dtype}",
-        (rows, columns // group, 1), (128, 1, 1), parameters={"dynamic_shared_bytes": 0.0})
+        (rows, columns // group, 1), (128, 1, 1), parameters={"dynamic_shared_bytes": 0.0},
+        execution_variant="fp8_group_quant")
 
 
 def select_source_fp8_moe_recipe(shape, dtype, attributes, hardware):

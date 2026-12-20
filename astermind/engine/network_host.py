@@ -25,7 +25,6 @@ class DeviceRuntimeHost(_EventEngine):
             physical=physical,
             bindings=config.physical_link_bindings,
             ground_owners=getattr(config, "ground_owners", ()),
-            prune_terminal_checks=getattr(config, "compute_mode", None) == "fast_mode",
             indexed_fast_routes=getattr(config, "fast_orbital_route_frames", None) is not None,
         )
         if getattr(config, "fast_formation_distances_km", None):
@@ -34,12 +33,7 @@ class DeviceRuntimeHost(_EventEngine):
         self.fast_mode = getattr(config, "compute_mode", None) == "fast_mode"
         # One allocator for ingress, egress and every Cell's PP traffic.
         # Offline frame tables explicitly model independent transfers.
-        profiles = getattr(getattr(physical, "spec", None), "link_profiles", {})
-        self.shared_links = self.orbital_frames is None and (
-            not self.fast_mode
-            or any(getattr(c, "fast_link_contention", False) for c in getattr(config, "cells", ()))
-            or any(getattr(link, "islsim_config", None) is not None for link in topology.links)
-            or any(getattr(p, "capacity_model", None) == "islsim" for p in profiles.values()))
+        self.shared_links = self.orbital_frames is None
         if (device_frames := getattr(config, "fast_device_route_frames", None)) is not None:
             from astermind.engine.state.prepared_route_frames import PreparedRouteFrames
 

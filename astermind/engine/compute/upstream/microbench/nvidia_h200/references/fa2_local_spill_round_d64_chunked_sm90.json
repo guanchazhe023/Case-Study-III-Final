@@ -2,7 +2,7 @@
   "allowed_conclusion": "A source-matched local stack with the recorded scalar store/load site geometry adds the measured SM cycles for its single complete 128-thread CTA spill round.",
   "baseline_commit": "7b6b4c46aaeb8173a44677a8ee48c9105f901f52",
   "device_index": 2,
-  "device_uuid": "GPU-d4c48f84-689c-9cf0-3377-1f5906f34447",
+  "device_uuid": "capture-device-077372b98985",
   "excluded_conclusions": [
     "production FlashAttention duration",
     "per-shape latency correction",
@@ -25,7 +25,7 @@
       "rejected_captures_rerun": 0
     },
     "compiler": "CUDA 12.2 nvcc -arch=sm_90 -cudart static -Xptxas=-O0 (same toolchain as the A800 sm_80 capture)",
-    "device": "NVIDIA H200 SXM (h200-tmp GPU 2)",
+    "device": "NVIDIA H200 SXM (h200-capture-host GPU 2)",
     "files": {
       "memory/l1/fa2_local_spill_round.cu": {
         "path": "microbench/nvidia_h200/memory/l1/fa2_local_spill_round.cu",
@@ -46,7 +46,7 @@
       "control": "4f1d5410e0c0f6146d129e0e7038ca971c333df0b047b7ed56ef5d8bf87dafff",
       "local": "b3030732ecfeb5a5a0f54a5a5df70a8d89ae75ad56f659c5ad68826753afedac"
     },
-    "remote_raw_path": "/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_local_spill_d64_chunked_20260925_r1/{local,control}.csv",
+    "remote_raw_path": "/capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_local_spill_d64_chunked_20260925_r1/{local,control}.csv",
     "report_sha256": "1574267acebbeb014477bf4c245703cb4b7a9164646a5bdbcc186a2f04785577",
     "run_id": "h200_local_spill_d64_chunked_20260925_r1",
     "vllm_runtime_note": "these probes model the FA2 (sm80 source) program unchanged; the H200 vLLM 0.24 deployment runs FA3 for MLA attention"
@@ -154,7 +154,7 @@
       "target_sm_clock_mhz": 1980,
       "total_samples": 32
     },
-    "command": "/usr/bin/python3 /mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/microbench/nvidia_h200/memory/l1/fa2_local_spill_round_runner.py capture --output /mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_local_spill_d64_chunked_20260925_r1 --device 2 --baseline-commit 7b6b4c46aaeb8173a44677a8ee48c9105f901f52",
+    "command": "/usr/bin/python3 /capture-public/h200_microbench/wp6_fa2dep/repo/microbench/nvidia_h200/memory/l1/fa2_local_spill_round_runner.py capture --output /capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_local_spill_d64_chunked_20260925_r1 --device 2 --baseline-commit 7b6b4c46aaeb8173a44677a8ee48c9105f901f52",
     "nvcc": "/usr/local/cuda-12.2/bin/nvcc",
     "pid": 82560,
     "runner_sha256": "97cf5a2e7fa02f31e6fd94026b3737530011d1b298d60eb49974706d1a2b10a8"

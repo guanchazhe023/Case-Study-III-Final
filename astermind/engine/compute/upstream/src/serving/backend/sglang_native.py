@@ -176,6 +176,50 @@ def _noop_sender() -> Any:
     return _NoopSender()
 
 
+def _patch_scheduler_process_io(scheduler_cls: Any) -> None:
+    """Use the bridge's in-process endpoints from construction onward.
+
+    The bridge drives batches directly and never runs SGLang's IPC loop.
+    Replacing sockets only after construction leaves ZeroMQ contexts for
+    cyclic GC, whose default infinite linger can block teardown forever.
+    The real server watchdog also assumes GPU forwards and retains the
+    scheduler through an unbounded daemon thread. Neither service belongs
+    to this in-process, virtual-time scheduler.
+    """
+    def _init_process_io(self, server_args, port_args):
+        self.idle_sleeper = None
+        self.recv_from_tokenizer = None
+        self.recv_from_rpc = None
+        self.send_to_tokenizer = _noop_sender()
+        self.send_to_detokenizer = _noop_sender()
+
+    def _watchdog_unused(self):
+        return None
+
+    _push_global_patch(scheduler_cls, "init_sockets", _init_process_io)
+    _push_global_patch(scheduler_cls, "watchdog_thread", _watchdog_unused)
+
+
+def _patch_eagle_cpu_weight_sharing() -> None:
+    """Keep Llama's shared Parameters without CUDA allocator/sync calls.
+
+    SGLang 0.5.4 LlamaForCausalLM.set_embed_and_head assigns these two
+    Parameters, then unconditionally flushes/synchronizes CUDA. The dummy
+    target and draft use CPU tensors, whose assignments are synchronous.
+    """
+    from sglang.srt.models.llama import LlamaForCausalLM
+
+    def _set_embed_and_head_cpu(self, embed, head):
+        if embed.device.type != "cpu" or head.device.type != "cpu":
+            raise ValueError("CPU SGLang bridge requires CPU embedding/head weights")
+        del self.model.embed_tokens.weight
+        del self.lm_head.weight
+        self.model.embed_tokens.weight = embed
+        self.lm_head.weight = head
+
+    _push_global_patch(LlamaForCausalLM, "set_embed_and_head", _set_embed_and_head_cpu)
+
+
 def _patch_schedule_policy_clip() -> None:
     """Keep admission from reserving output budgets the dummy cannot hold.
 
@@ -468,6 +512,7 @@ def build_native_sglang_scheduler(
             _patch_kv_copy_warmup()
             _patch_triton_dispatch()
             _patch_spec_utils_assignment()
+            _patch_eagle_cpu_weight_sharing()
             kwargs.update(
                 speculative_algorithm="EAGLE",
                 speculative_draft_model_path=model_path,
@@ -486,15 +531,36 @@ def build_native_sglang_scheduler(
         port_args = PortArgs.init_new(server_args)
         from sglang.srt.managers.scheduler import Scheduler
 
-        scheduler = Scheduler(
-            server_args,
-            port_args,
-            gpu_id=0,
-            tp_rank=0,
-            moe_ep_rank=0,
-            pp_rank=0,
-            dp_rank=None,
+        _patch_scheduler_process_io(Scheduler)
+        # SGLang borrows vLLM custom-op classes while loading its CPU dummy
+        # model. Give those classes an explicit CPU/native configuration
+        # instead of their default GPU-device autodetection. The public
+        # context restores any caller-owned vLLM configuration on both paths.
+        from vllm.config import (
+            CompilationConfig,
+            DeviceConfig,
+            VllmConfig,
+            get_cached_compilation_config,
+            set_current_vllm_config,
         )
+
+        cpu_config = VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            compilation_config=CompilationConfig(custom_ops=["none"]),
+        )
+        with set_current_vllm_config(cpu_config):
+            # vLLM 0.11 clears this cache on context exit, not entry; a
+            # caller may already have cached its own compilation config.
+            get_cached_compilation_config.cache_clear()
+            scheduler = Scheduler(
+                server_args,
+                port_args,
+                gpu_id=0,
+                tp_rank=0,
+                moe_ep_rank=0,
+                pp_rank=0,
+                dp_rank=None,
+            )
         if mtp_num_speculative_tokens > 0:
             _patch_eagle_draft_worker(scheduler.draft_worker)
             _patch_eagle_draft_alloc_len(scheduler)

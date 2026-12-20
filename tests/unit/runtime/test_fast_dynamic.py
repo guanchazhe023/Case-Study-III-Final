@@ -14,7 +14,7 @@ from astermind.engine.events import _EventEngine
 from astermind.engine.timeline import GlobalTimeline
 from astermind.engine.comm.legacy_orbital_routes import OrbitalHopTimes
 from astermind.engine.compute.cell_storage import SessionHistoryStore, history_block_hashes
-from astermind.engine.compute.fast_mode.continuation import AdmissionFence
+from astermind.engine.compute.offline.continuation import AdmissionFence
 from astermind.engine.compute.native_cell_storage import _single_decode
 from astermind.engine.policies.admission import legacy_cell_history
 from astermind.engine.state.device_network import DeviceNetworkState
@@ -174,7 +174,7 @@ class FastDynamicTests(TestCase):
             DeviceNetworkState.bind_formation_distances(net,cfg,topo)
 
     def test_offline_stream_matches_unsorted_and_equal_time(self):
-        from astermind.engine.compute.fast_mode.summary import _CountOnly
+        from astermind.engine.compute.offline.summary import _CountOnly
         def run(stream):
             host = _EventEngine(NS(time_horizon_s=None), NS(network=NS(), time={"end_s": None}))
             loop = GlobalTimeline(host=host)
@@ -218,7 +218,7 @@ class FastDynamicTests(TestCase):
 
     def test_replica_tag_does_not_rewrite_kv_or_mtp(self):
         from dataclasses import replace
-        from astermind.engine.compute.fast_mode.dp_session import SessionDataParallel
+        from astermind.engine.compute.offline.dp_session import SessionDataParallel
         rows = [_single_decode("a", 37), ScheduledRequest("b", "prefill", 16, 0, computed_tokens=64,
                 trace_prefix_hit_tokens=64, scheduler_prefix_hit_tokens=32)]
         for old in rows:
@@ -284,7 +284,7 @@ class FastDynamicTests(TestCase):
         from unittest.mock import patch
         from astermind.engine.comm.target_network import TargetRoutes
         from astermind.engine.state.route_cache import PathRouteCache
-        from astermind.engine.compute.fast_mode import quote
+        from astermind.engine.comm import static_quote as quote
         a = ({"path": ("a", "b")}, 8)
         b = ({"path": ("b", "a")}, 8)
         c = ({"path": ("a", "b")}, 9)
@@ -328,30 +328,10 @@ class FastDynamicTests(TestCase):
             self.assertEqual(list(cache.entries),[("b","a"),("a","b")][-capacity:])
 
 
-    def test_estimate_cache_preserves_order_and_all_scheduler_inputs(self):
-        from astermind.engine.compute.fast_mode.executor import FastModeExecutor
-        ex = object.__new__(FastModeExecutor)
-        ex.predictor = NS(estimate=Mock(side_effect=lambda rows: rows))
-        ex.enable_estimate_cache()
-        def get(rows, lengths):
-            return ex.prepare_batch(NS(schedule=NS(requests=tuple(rows))), lengths)
-        a = NS(phase="prefill", scheduled_tokens=2, computed_tokens=3, data_parallel_rank=0)
-        b = NS(phase="decode", scheduled_tokens=1, computed_tokens=8, data_parallel_rank=1)
-        orig = get([a, b], [5, 8])
-        self.assertIs(get([a, b], [5, 8]), orig)
-        self.assertNotEqual(get([b, a], [8, 5]), orig)
-        self.assertNotEqual(get([a, b], [6, 8]), orig)
-        for change in (dict(phase="decode"), dict(scheduled_tokens=3),
-                       dict(computed_tokens=4), dict(data_parallel_rank=1)):
-            x = NS(**{**vars(a), **change})
-            self.assertNotEqual(get([x, b], [5, 8]), orig)
-        info = ex._small_batch_cache.cache_info()
-        self.assertEqual((info.hits, info.misses), (1, 7))
-        for _ in range(2):
-            get([a] * 13, [5] * 13)
-        self.assertEqual(info, ex._small_batch_cache.cache_info())
-        self.assertEqual(ex.predictor.estimate.call_count, 9)
-
+    def test_retired_batch_cache_cannot_override_detail(self):
+        from astermind.engine.compute.offline.summary import FastSummary
+        with self.assertRaisesRegex(ValueError, "removed"):
+            FastSummary.for_offline(NS(), cache_estimates=True)
 
     def test_compact_queue_does_not_infer_membership_from_count(self):
         from astermind.engine.compute.serving import ServingScheduler

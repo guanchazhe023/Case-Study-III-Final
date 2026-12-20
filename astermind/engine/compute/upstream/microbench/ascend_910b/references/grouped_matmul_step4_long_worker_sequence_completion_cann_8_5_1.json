@@ -5,7 +5,7 @@
   "mechanism_id": "aic_grouped_matmul_step4_long_worker_sequence_completion_v1",
   "duration_unit": "ns_per_completed_worker_sequence",
   "base_reference_path": "microbench/ascend_910b/references/grouped_matmul_step4_worker_sequence_completion_cann_8_5_1.json",
-  "base_reference_sha256": "89c701a9a63eb5afa90ca5e15a6676ef774dc9eaa88022c58a98ee99dffb7b0b",
+  "base_reference_sha256": "04b3189555f09f4002d1ef79b613a2ead63f460c98b1a0efc972c8101e7341a6",
   "publication_scope": {
     "dtype": "bf16",
     "active_aic_groups": 24,
@@ -69,17 +69,17 @@
     "measurement_baseline_commit": "68a1210325ec05a00b78da512911d9f4d150f28f",
     "raw_root": "profiler_output/microbench/ascend_910b/grouped_matmul_step4_long_sequence_68a12103_20260909_r1",
     "run_plan_sha256": "c848269b2c899ba0aab236c63676d178d1a16f2534e049ac735d19d1efffb079",
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 2,
     "logical_device_id": 0,
     "owner": "kernel-accuracy-fusedmoe",
-    "initial_source_snapshot_path": "/gpfs/midlayer_yxh/execution_snapshots/grouped_matmul_step4_worker_sequence_4be298d2_20260909_r2/source",
+    "initial_source_snapshot_path": "/capture-workspace/execution_snapshots/grouped_matmul_step4_worker_sequence_4be298d2_20260909_r2/source",
     "initial_binary_sha256": {
       "w1": "2290c472ba143294a2f7de2c2e4049132da2c9de31592fa7020abab82db40a6b",
       "w2": "ffe38f73a7a82ce2ad4fcf903abc4eca984e46b6cecae98bffcf83d0d9525710"
     },
-    "extended_source_snapshot_path": "/gpfs/midlayer_yxh/execution_snapshots/grouped_matmul_step4_long_sequence_68a12103_20260909_r1/source",
+    "extended_source_snapshot_path": "/capture-workspace/execution_snapshots/grouped_matmul_step4_long_sequence_68a12103_20260909_r1/source",
     "extended_source_sha256": {
       "CMakeLists.txt": "98dcbf19b3578e6f99cc420e3dbd3ef33c0cb4536d874d3558340c762c9f8ad2",
       "README.md": "53fd1dbcbf455d183d47c6f1f3cbfff9c43bec8237aa85392d8ac2f57d8b3d19",

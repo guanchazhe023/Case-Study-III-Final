@@ -29,7 +29,7 @@ import re
 from typing import Mapping, Tuple
 
 from src.kernel.kernel_spec import KernelKind
-from src.serving.host_timing import RuntimePrepareEvent
+from src.serving.host_timing import RuntimePrepareEvent, WorkerRequestState, WORKER_REQUEST_STATE_UNITS
 from src.serving.compiled_fx import (
     ascend_910b_compiled_fx_dense_metadata_events,
     ascend_910b_compiled_fx_rotary_events,
@@ -1173,6 +1173,31 @@ def _dense_node_dispatch_events(
 
 
 VLLM030_V2_INPUT_PREPARE = "vllm030_v2_input_prepare"
+WORKER_REQUEST_STATE_MECHANISMS = frozenset(WORKER_REQUEST_STATE_UNITS)
+
+
+def worker_request_state_prepare_events(plan, state, *, enabled_mechanisms):
+    """Source counts before V2 input preparation, once on every worker lane."""
+    enabled = frozenset(enabled_mechanisms) & WORKER_REQUEST_STATE_MECHANISMS
+    if not enabled:
+        return {}
+    if enabled != WORKER_REQUEST_STATE_MECHANISMS:
+        raise ValueError("worker request state profile requires its complete service group")
+    if not isinstance(state, WorkerRequestState):
+        raise ValueError("worker request state profile requires native non-duration source counts")
+    if (state.max_requests, state.max_model_len, state.kv_block_size_tokens) != (256, 8192, 16):
+        raise ValueError("worker request state mechanism requires measured256 slots/8192 context/block16")
+    entries = [("fixed", 1), ("cached_request", state.cached_requests)]
+    if state.finished_requests:
+        entries.extend((("finish_nonempty", 1), ("finished_request", state.finished_requests)))
+    if state.admitted_requests:
+        entries.extend((("admit_nonempty", 1), ("admitted_request", state.admitted_requests),
+            ("admitted_token", state.admitted_token_ids)))
+    events = tuple(RuntimePrepareEvent("vllm030_v2_state_" + name, count,
+        graph_capturable=False) for name, count in entries if count)
+    # The existing input primitive follows state mutation in execute_model.
+    # These anchors describe one outer call per rank, not one call per layer.
+    return {key: events for key in _vllm030_v2_input_prepare_events(plan)}
 
 
 def _model_execution_versions(plan: KernelPlan):
@@ -1229,6 +1254,7 @@ def runtime_prepare_events(
     *,
     enabled_mechanisms: Tuple[str, ...],
     ascend_compilation_mode: str | None = None,
+    worker_request_state: WorkerRequestState | None = None,
 ) -> Mapping[tuple[str, int, str, int], tuple[RuntimePrepareEvent, ...]]:
     """Map source-declared runtime mechanisms to concrete Host-lane events.
 
@@ -1410,4 +1436,8 @@ def runtime_prepare_events(
         _merge_runtime_prepare_events(events, outer_events)
     if VLLM030_V2_INPUT_PREPARE in enabled:
         _merge_runtime_prepare_events(events, _vllm030_v2_input_prepare_events(plan))
+    state_events = worker_request_state_prepare_events(plan, worker_request_state,
+        enabled_mechanisms=enabled)
+    for key, mechanisms in state_events.items():
+        events[key] = mechanisms + (events[key] if key in events else ())
     return events

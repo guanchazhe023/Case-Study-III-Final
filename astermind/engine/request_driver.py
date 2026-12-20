@@ -25,7 +25,7 @@ def select_request_paths(sim):
             or any(not hasattr(c, "supports_cell_compute") or not c.supports_cell_compute()
                    or c.batch_executor._on_batch_complete for c in sim.cells.values())):
         reason = "requires offline colocated DP1 vLLM 0.30 without batch observers or migrations"
-    elif cfg.compute_mode == "detail_mode" and cfg.communication.task_timeout_s is not None:
+    elif cfg.communication.task_timeout_s is not None:
         reason = "requires local communication without Engine task deadlines"
     else:
         from .compute.cell_network import private_paths
@@ -33,7 +33,7 @@ def select_request_paths(sim):
                  for key, cell in sim.cells.items()}
         if all(paths.values()):
             return paths
-        reason = "requires private, fixed intra-satellite GPU paths"
+        reason = "requires offline placements without device faults"
     if cfg.timeline_granularity == "request" or getattr(cfg, "output_delivery", None) == "on_completion":
         raise ValueError("request timeline " + reason)
     return None
@@ -43,8 +43,7 @@ class RequestDriver:
     """A request heap and the network heap use one clock and one tie breaker."""
     def __init__(self, sim):
         self.sim, self.host = sim, sim.host
-        self.deliver_on_completion = (sim.config.compute_mode == "fast_mode" or
-                                      sim.config.output_delivery == "on_completion")
+        self.deliver_on_completion = sim.config.output_delivery == "on_completion"
         self.heap = []
         self.ready = {}
         self.arrivals, self.replies = defaultdict(list), defaultdict(list)

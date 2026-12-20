@@ -244,6 +244,16 @@ def worker_role_operator_group(role: str) -> Optional[str]:
     return _WORKER_ROLE_OPERATOR_GROUPS[normalized]
 
 
+def normalize_worker_node_ids(values, worker_count):
+    if not isinstance(values, (tuple, list)):
+        raise TypeError("worker node_ids must be an explicit list or tuple")
+    nodes = tuple(values)
+    if nodes and (len(nodes) != worker_count
+            or any(type(node) is not str or not node or node != node.strip() for node in nodes)):
+        raise ValueError("worker node_ids requires one nonempty node identity per placed GPU")
+    return nodes
+
+
 @dataclass(frozen=True)
 class WorkerPoolConfig:
     name: str
@@ -258,6 +268,9 @@ class WorkerPoolConfig:
     # None retains the legacy same-hardware logical payload contract only.
     kv_transfer_layout: Optional[str] = None
     pipeline_layer_partition: Optional[Tuple[int, ...]] = None
+    # In logical placement order. Empty means unknown, never rank//8 or
+    # pool-name inference. Equal IDs share one physical node's TX/RX ports.
+    node_ids: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.kv_transfer_layout not in (None, "BLHNC", "BLNHC", "LBHNC"):
@@ -271,6 +284,8 @@ class WorkerPoolConfig:
         object.__setattr__(self, "hardware_id", canonical_hardware_id(self.hardware_id))
         if not isinstance(self.parallelism, ParallelConfig):
             raise TypeError("worker pool parallelism must be a ParallelConfig")
+        object.__setattr__(self, "node_ids", normalize_worker_node_ids(
+            self.node_ids, self.parallelism.worker_count))
         if self.pipeline_layer_partition is not None:
             partition = self.pipeline_layer_partition
             if (not isinstance(partition, tuple) or len(partition) != self.parallelism.pipeline_parallel_size
@@ -333,8 +348,11 @@ class RouteConfig:
     resource_id: Optional[str] = None
     backend: Optional[str] = None
     backend_config_sha256: Optional[str] = None
+    kv_transport_scope: str = "shared_fabric"
 
     def __post_init__(self) -> None:
+        if self.kv_transport_scope not in ("shared_fabric", "tp_rank_paired_links"):
+            raise ValueError("unknown KV transport scope")
         for field_name in (
                 "source_pool", "destination_pool", "payload", "algorithm",
                 "link", "topology"):
@@ -382,6 +400,10 @@ class RouteConfig:
                     "ProtoBridge route requires a backend config SHA256")
         else:
             raise ValueError(f"unknown route backend: {self.backend!r}")
+        if self.kv_transport_scope == "tp_rank_paired_links" and (
+                self.payload != "kv" or self.link != "infiniband"
+                or self.backend != "analytical_roofline_v1"):
+            raise ValueError("rank-paired KV links require analytical InfiniBand KV transport")
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 # WP12 report: H200 FP8 block-scaled dense GEMMs (DeepGEMM / TRT-LLM FP8 blockscale)
 
-Worktree `/share_data/yangxinhao/chip_modeling/h200_port/wp12_deepgemm_fp8`, branch `h200-port-wp12_deepgemm_fp8`, baseline `89f80345b`. GPU 1 on h200-tmp only. Every real duration below is evaluation only; no production or serving duration sets, selects or tunes any parameter.
+Worktree `<project-workspace>/h200_port/wp12_deepgemm_fp8`, branch `h200-port-wp12_deepgemm_fp8`, baseline `89f80345b`. GPU 1 on the capture host only. Every real duration below is evaluation only; no production or serving duration sets, selects or tunes any parameter.
 
 ## Gate table
 
@@ -54,9 +54,9 @@ The full 52-row table (one row per window/shape/M, appendix A) is generated from
 | launch span floors | existing | `small_kernel_span_floor` / `cuda_graph_small_node_span` (not new) |
 | tile/stage/cluster/threads/smem, `scale_1x128` grid/threads, M<32 switch, N%64/K%128 eligibility | - | vLLM 0.24.0, FlashInfer 0.6.12 TRT-LLM `jit_utils.cuh` / `fp8_blockscale_gemm_kernel.cuh`, DeepGEMM `891d57b4` `heuristics/sm90.hpp`, `impls/sm90_fp8_gemm_1d2d.hpp` |
 
-Probe capture: runner `microbench/nvidia_h200/operators/gemm/fp8_gemm_mechanisms_runner.py --device 1`, raw `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/fp8_gemm_mechanisms_raw.json` (local copy `profiler_output/microbench/nvidia_h200/wp12_fp8_gemm_mechanisms_run2/`), 272 ring configurations x 120 launches (20 discarded) x 3 trials, nsys kernel durations; source/binary SHA256 in the reference. Fit quality on the probe itself: median |stage error| 3.4 %, max 20.5 % (swap-AB ring at 17 streaming CTAs: measured 141 ns, form 112 ns), max fill deviation 0.72 us.
+Probe capture: runner `microbench/nvidia_h200/operators/gemm/fp8_gemm_mechanisms_runner.py --device 1`, raw `<public-root>/h200_microbench/wp12_deepgemm_fp8/mech_run2/fp8_gemm_mechanisms_raw.json` (local copy `profiler_output/microbench/nvidia_h200/wp12_fp8_gemm_mechanisms_run2/`), 272 ring configurations x 120 launches (20 discarded) x 3 trials, nsys kernel durations; source/binary SHA256 in the reference. Fit quality on the probe itself: median |stage error| 3.4 %, max 20.5 % (swap-AB ring at 17 streaming CTAs: measured 141 ns, form 112 ns), max fill deviation 0.72 us.
 
-Not published: the FP8 wgmma k-block probe (`fp8_wgmma_kblock_issue.cu`). Its isolated shared-memory-operand throughput reached 4.3-5.7 PFLOP/s with a fixed operand buffer and 2.5-3.1 PFLOP/s when the operands rotate over 4-6 stage buffers (smoke variants under `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/smoke/dbg*.cu`, results = correct 128.0 accumulators), i.e. above the public dense FP8 rate (1.98 PFLOP/s) and dependent on operand reuse, so it does not isolate the production tensor mechanism. The template uses the public rate; this is recorded in the reference (`wgmma_probe_not_published`).
+Not published: the FP8 wgmma k-block probe (`fp8_wgmma_kblock_issue.cu`). Its isolated shared-memory-operand throughput reached 4.3-5.7 PFLOP/s with a fixed operand buffer and 2.5-3.1 PFLOP/s when the operands rotate over 4-6 stage buffers (smoke variants under `<public-root>/h200_microbench/wp12_deepgemm_fp8/smoke/dbg*.cu`, results = correct 128.0 accumulators), i.e. above the public dense FP8 rate (1.98 PFLOP/s) and dependent on operand reuse, so it does not isolate the production tensor mechanism. The template uses the public rate; this is recorded in the reference (`wgmma_probe_not_published`).
 
 ## G3 serving path
 
@@ -145,14 +145,14 @@ Prefill step (us): real `gemm` 67,122 / sim before 273,815 / sim after 90,530; s
 4. Prefill long-K shapes -12..-15 %, 6144x1536 -22 %: busiest-CTA tensor time at the public dense FP8 rate (real kernels reach ~1.7 PFLOP/s = 80 % of it); per-k-block promotion/`wgmma.wait` and per-tile epilogue costs are not modeled, and the isolated wgmma probe could not measure them (see G2). 6144x1536 sits where tensor (289 us) and write stream (188 us) overlap imperfectly.
 5. C=64 9216x7168 -14 %: one math warp-group with BLOCK_N=80 promotion; the ring bound alone is reported.
 
-## Remote run directories (h200-tmp, GPU 1)
+## Remote run directories (the capture host, GPU 1)
 
-- `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/` published probe capture (nsys reports, clock logs, raw JSON); `mech_run1/` first capture (superseded coverage; same probes).
-- `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/eval/` real per-call extraction (evaluation only).
-- `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/smoke/` build smoke and wgmma operand-rotation checks.
-- `/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/repo_mb/` probe/runner copy executed on the host.
+- `<public-root>/h200_microbench/wp12_deepgemm_fp8/mech_run2/` published probe capture (nsys reports, clock logs, raw JSON); `mech_run1/` first capture (superseded coverage; same probes).
+- `<public-root>/h200_microbench/wp12_deepgemm_fp8/eval/` real per-call extraction (evaluation only).
+- `<public-root>/h200_microbench/wp12_deepgemm_fp8/smoke/` build smoke and wgmma operand-rotation checks.
+- `<public-root>/h200_microbench/wp12_deepgemm_fp8/repo_mb/` probe/runner copy executed on the host.
 
-## Notes for the main agent
+## Notes for the maintainer
 
 - Merge: `_OWN_PACKAGE_SELECTORS["nvidia_h200"]` gains `("gemm_launch", "select_gemm_launch")`; `_launch_function` is the paper-plot `dd4aee05f` version (reimplemented, not cherry-picked: that commit also touches the wp11 fused-MoE module). `compare_h200_decode_kernel_families.py` = `b332baefc` + `simulate_step` split + per-process scratch dir + `sim_by_kind_algorithm_us`.
 - `configs/hardware/nvidia_h200.yaml` changed, so any policy that pins its SHA (e.g. `configs/runtime_memory_policy/inferencex/deepseek_v3_l32_nvidia_h200_aggregate_tp4_ep1_runtime_memory.json`) needs rebinding after the three packages merge; the compare scripts rebind at runtime.

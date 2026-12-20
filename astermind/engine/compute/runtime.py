@@ -23,7 +23,7 @@ from src.serving.workload.model_config import load_model_config
 from src.serving.workload.runtime_inputs import ExpertRoutingInput, RuntimeInputs
 
 from .factory import create_scheduler, resolve_batch_token_budget
-from .fast_mode.admission import (
+from .offline.admission import (
     KIMI_VENDOR_PROJECTION_HARDWARE, supports_portable_batch_k3, supports_portable_batch_kimi,
     supports_portable_fp8_reference, validate_fast_session_storage,
 )
@@ -60,6 +60,10 @@ def prepare_scheduled_step(execution, step, source_prompt_lengths):
             runtime, symbolic_source_prompt_lengths_by_request=prompt_lengths,
         )
     try:
+        fast = getattr(execution, "fast_plans", None)
+        if fast is not None and execution._lowering_memo is not None:
+            with execution._lowering_memo.step():
+                return execution.prepare_step(step.schedule, kv_cache_events=step.kv_cache_events, **source_inputs)
         return execution.prepare_step(step.schedule, kv_cache_events=step.kv_cache_events, **source_inputs)
     finally:
         execution.runtime_inputs = runtime
@@ -334,12 +338,19 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
         host_profiles = {config.hardware_id: profile}
     execution = ServingExecutionContext(
         model, deployment, {config.hardware_id: hardware}, "analytical_launch",
-        "roofline" if config.compute_mode == "fast_mode" else config.compute_mode,
+        # Fast compiles native Midlayer plans without replacing the predictors.
+        "midlayer" if fast_mode else config.compute_mode,
         _runtime_inputs(config, model, portable_fp8=portable_fp8), host_launch_profiles=host_profiles,
         execution_mode=config.execution_mode,
         # Older explicit snapshots provide eager Host intervals with the device timeline.
         materialize_timeline_details=host_profiles is not None,
     )
+    if fast_mode:
+        from .fast_mode.plans import FastPlans
+        from .fast_mode.lowering import SlotLoweringMemo
+        execution.fast_plans = FastPlans()
+        if execution._lowering_memo is not None:
+            execution._lowering_memo = SlotLoweringMemo(execution.fast_plans.stats)
     if (not vendor_kimi and not portable_k3 and not portable_fp8 and config.fast_glm_dsa_score is None
             and not _uses_glm_batch_expert_program(config, model)
             and not _uses_portable_qwen_program(config, model)):

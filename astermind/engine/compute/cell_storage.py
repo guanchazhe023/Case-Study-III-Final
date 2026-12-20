@@ -31,7 +31,7 @@ class SessionHistoryStore:
         if request.input_tokens < len(previous):
             raise ValueError("linear continuation cannot truncate its parent history")
         if getattr(self, "compact_history", False):
-            from .fast_mode.symbolic import TokenRuns
+            from .offline.symbolic import TokenRuns
             runs = previous if parent is not None else TokenRuns()
             keys = runs.extend(key[1], "input", len(runs), request.input_tokens - len(runs))
         else:

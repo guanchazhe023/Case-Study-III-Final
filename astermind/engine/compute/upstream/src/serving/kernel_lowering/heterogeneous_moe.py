@@ -410,10 +410,13 @@ def lower_flash_fp4_decode_scenario(graph, deployment, hardware_by_id):
         if a["scenario_gpu_hardware_id"] != gpu_id:
             raise ValueError("FP4 source GPU identity differs from its deployment")
         scheme = a["scenario_scheme"]
+        gpu_count = a["scenario_gpu_count"]
         config = pools["decode_gpu"].parallel_plan.config
         if (scheme not in ("tp8_ep8", "dp8_ep8", "dp8_fpga")
                 or (config.tensor_parallel_size, config.data_parallel_size, config.enable_expert_parallel)
-                    != ((8, 1, True) if scheme == "tp8_ep8" else (1, 8, True))
+                    != ((8, 1, True) if scheme == "tp8_ep8" else (1, gpu_count, True))
+                or pools["decode_gpu"].ranks != tuple(range(gpu_count))
+                or (gpu_count != 8 and (gpu_count != 16 or scheme != "dp8_fpga" or a["scenario_gpu_compute_format"] != "fp4"))
                 or ("experts" in pools) != (scheme == "dp8_fpga")):
             raise ValueError("FP4 decode parallel axes and expert placement disagree")
         dependencies = tuple(identifier for n in graph.predecessors(node.node_id) for identifier in node_calls[n])
@@ -456,7 +459,7 @@ def lower_flash_fp4_decode_scenario(graph, deployment, hardware_by_id):
                 matrix, participants = tuple(map(tuple, projected)), tuple(range(10))
                 nic_ids = tuple("pcie-gpu:" + str(r) for r in range(8)) + ("pcie-uplink:0", "pcie-uplink:1")
             else:
-                nic_ids = tuple("gpu-nic:" + str(r // 2) if r < 8 else "fpga-nic:" + str(r - 8)
+                nic_ids = tuple("gpu-nic:" + str(r // 2) if r < gpu_count else "fpga-nic:" + str(r - gpu_count)
                     for r in participants)
             transfer = PhysicalTransferConfig(algorithm="pairwise", bytes=sum(map(sum, matrix)),
                 direction="collective", link="pcie" if pcie else "roce", topology="fully_connected",

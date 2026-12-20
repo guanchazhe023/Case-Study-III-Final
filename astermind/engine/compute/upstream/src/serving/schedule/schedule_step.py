@@ -8,6 +8,7 @@ from numbers import Real
 from typing import Mapping, Tuple
 
 from src.serving.kv_cache.kv_cache_events import KVCacheAction, KVCacheEvent
+from src.serving.host_timing import WorkerRequestState
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class ScheduledRequest:
     mtp_acceptance_source_id: str = "disabled"
     content_prefix_hit_tokens: int = 0
     data_parallel_rank: int = 0
+    mtp_padding_tokens: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_id, str) or not self.request_id:
@@ -49,7 +51,7 @@ class ScheduledRequest:
                 "trace_prefix_hit_tokens", "scheduler_prefix_hit_tokens",
                 "content_prefix_hit_tokens",
                 "raw_model_output_tokens",
-                "mtp_proposed_tokens", "mtp_verified_tokens",
+                "mtp_proposed_tokens", "mtp_verified_tokens", "mtp_padding_tokens",
                 "mtp_accepted_tokens", "mtp_proposer_tokens",
                 "mtp_next_proposed_tokens"):
             value = getattr(self, name)
@@ -68,6 +70,7 @@ class ScheduledRequest:
                 self.raw_model_output_tokens,
                 self.mtp_proposed_tokens,
                 self.mtp_verified_tokens,
+                self.mtp_padding_tokens,
                 self.mtp_accepted_tokens,
                 self.mtp_proposer_tokens,
                 self.mtp_next_proposed_tokens,
@@ -104,7 +107,15 @@ class ScheduledRequest:
             "prefix_scheduler_delta_tokens",
             self.trace_prefix_hit_tokens - self.scheduler_prefix_hit_tokens,
         )
-        if self.mtp_verified_tokens > self.mtp_proposed_tokens:
+        # vLLM0.30 may schedule a full speculative query before any real
+        # proposal exists. Those -1 rows are physically verified and rejected.
+        if self.mtp_padding_tokens and (
+                self.mtp_padding_tokens != self.mtp_verified_tokens
+                or self.mtp_proposed_tokens or self.mtp_accepted_tokens
+                or self.phase != "decode"
+                or self.scheduled_tokens != self.mtp_padding_tokens + 1):
+            raise ValueError("MTP padding requires a decode anchor and only rejected placeholder rows")
+        if self.mtp_verified_tokens > self.mtp_proposed_tokens + self.mtp_padding_tokens:
             raise ValueError(
                 "MTP verified tokens cannot exceed proposed tokens")
         if self.mtp_accepted_tokens > self.mtp_verified_tokens:
@@ -139,6 +150,7 @@ class ScheduledRequest:
             if any((
                     self.mtp_proposed_tokens,
                     self.mtp_verified_tokens,
+                    self.mtp_padding_tokens,
                     self.mtp_accepted_tokens,
                     self.mtp_proposer_tokens,
                     self.mtp_next_proposed_tokens,
@@ -155,7 +167,9 @@ class ScheduledRequest:
                     "enabled MTP requires a non-disabled source ID")
             if (self.mtp_proposed_tokens == 0
                     and self.mtp_proposer_tokens == 0
-                    and self.mtp_next_proposed_tokens == 0):
+                    and self.mtp_next_proposed_tokens == 0
+                    and self.mtp_verified_tokens == 0
+                    and self.mtp_padding_tokens == 0):
                 raise ValueError(
                     "enabled MTP requires current or next proposed tokens")
         else:
@@ -224,16 +238,26 @@ class ScheduleStep:
             "preempted_request_ids",
             tuple(self.preempted_request_ids),
         )
-        if self.preempted_request_ids:
-            if any(not isinstance(rid, str) or not rid for rid in self.preempted_request_ids):
-                raise ValueError("preempted_request_ids must contain non-empty strings")
-            preempted_ids = set(self.preempted_request_ids)
-            if len(preempted_ids) != len(self.preempted_request_ids):
-                raise ValueError("preempted_request_ids must be unique")
-            if not preempted_ids.isdisjoint(self.finished_request_ids):
-                raise ValueError("preempted and finished request IDs must be disjoint")
-            if not preempted_ids.isdisjoint(scheduled_ids):
-                raise ValueError("preempted requests cannot execute in the same schedule step")
+        if any(not isinstance(request_id, str) or not request_id
+               for request_id in self.preempted_request_ids):
+            raise ValueError(
+                "preempted_request_ids must contain non-empty strings")
+        if len(self.preempted_request_ids) != len(
+                set(self.preempted_request_ids)):
+            raise ValueError("preempted_request_ids must be unique")
+        preempted_ids = set(self.preempted_request_ids)
+        # Native empty preemption decisions can be folded into the next
+        # actual executor step. Only an explicit zero-base recompute/resume
+        # may then be both preempted and selected (and possibly finished).
+        folded_resumes = {request.request_id for request in self.requests
+            if request.resumed_from_preemption and request.computed_tokens == 0
+            and request.recomputed_tokens > 0}
+        if (preempted_ids & set(self.finished_request_ids)) - folded_resumes:
+            raise ValueError(
+                "preempted and finished request IDs must be disjoint")
+        if (preempted_ids & scheduled_ids) - folded_resumes:
+            raise ValueError(
+                "preempted requests cannot execute in the same schedule step")
         if self.attention_kv_layout is not None:
             if not isinstance(self.attention_kv_layout, str):
                 raise TypeError(
@@ -269,6 +293,8 @@ def schedule_step_sha256(step: ScheduleStep) -> str:
             del request["content_prefix_hit_tokens"]
         if request["data_parallel_rank"] == 0:
             del request["data_parallel_rank"]
+        if request["mtp_padding_tokens"] == 0:
+            del request["mtp_padding_tokens"]
     payload = {
         "schema_version": 1,
         "schedule_step": normalized,
@@ -295,10 +321,17 @@ class BackendStep:
     embedding_token_source: str | None = None
     # Typed model-source metadata, passed unchanged to the virtual forward.
     model_source_inputs: object | None = None
+    worker_request_state: WorkerRequestState | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.schedule, ScheduleStep):
             raise TypeError("BackendStep requires a ScheduleStep")
+        if self.worker_request_state is not None:
+            if not isinstance(self.worker_request_state, WorkerRequestState):
+                raise TypeError("worker request state must be typed source counts")
+            if (self.worker_request_state.admitted_requests + self.worker_request_state.cached_requests
+                    != len(self.schedule.requests)):
+                raise ValueError("worker request state must cover the exact scheduled requests")
         if self.embedding_token_ids is None:
             if self.embedding_token_source is not None:
                 raise ValueError("embedding token source requires token IDs")
@@ -417,7 +450,10 @@ class BackendStep:
                     raise ValueError("declared source acceptance must match the Scheduler acceptance policy")
             else:
                 depths = {request.mtp_proposer_tokens for request in self.schedule.requests}
-                if (depths != {len(state.draft_input_token_ids)}
+                verify_only = (depths == {0} and any(request.mtp_verified_tokens
+                    for request in self.schedule.requests)
+                    and all(request.mtp_next_proposed_tokens == 0 for request in self.schedule.requests))
+                if ((depths != {len(state.draft_input_token_ids)} and not verify_only)
                         or len(state.draft_input_token_ids[0]) != self.schedule.token_count
                         or any(len(ids) != len(state.request_ids) for ids in state.draft_input_token_ids[1:])
                         or any(request.mtp_proposer_mode != "padded" for request in self.schedule.requests)):
@@ -436,13 +472,25 @@ class BackendStep:
                         for event in self.kv_cache_events)
                     or self.embedding_token_ids is not None
                     or self.model_source_inputs is not None
+                    or self.worker_request_state is not None
                     or self.schedule.finished_request_ids
                     or self.schedule.preempted_request_ids):
                 raise ValueError("transfer-only step requires stores and optional releases")
             if self.generated_tokens:
                 raise ValueError(
                     "transfer-only step cannot emit generated tokens")
-        if type(self.generated_tokens) is not dict and not isinstance(self.generated_tokens, Mapping):
+        folded_resumes = set(self.schedule.preempted_request_ids).intersection(
+            request.request_id for request in self.schedule.requests)
+        for request_id in folded_resumes:
+            allocations = [index for index, event in enumerate(self.kv_cache_events)
+                if event.request_id == request_id and event.action is KVCacheAction.ALLOCATE
+                and event.tier == 'hbm' and event.bytes > 0]
+            if not allocations or not any(index < allocations[0]
+                    and event.request_id == request_id and event.action is KVCacheAction.RELEASE
+                    and event.tier == 'hbm' and event.bytes > 0
+                    for index, event in enumerate(self.kv_cache_events)):
+                raise ValueError('folded native preemption requires HBM RELEASE before ALLOCATE')
+        if not isinstance(self.generated_tokens, Mapping):
             raise TypeError("generated_tokens must be a mapping")
         supplied = self.generated_tokens.copy() if type(self.generated_tokens) is dict else dict(self.generated_tokens)
         requests = self.schedule.requests

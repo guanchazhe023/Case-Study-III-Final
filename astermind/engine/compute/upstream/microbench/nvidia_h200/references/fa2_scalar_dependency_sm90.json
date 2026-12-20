@@ -3203,7 +3203,7 @@
       ]
     },
     "compiler": "CUDA 12.2 nvcc -arch=sm_90 -cudart static (same toolchain as the A800 sm_80 captures)",
-    "device": "NVIDIA H200 SXM (h200-tmp GPU 2)",
+    "device": "NVIDIA H200 SXM (h200-capture-host GPU 2)",
     "files": {
       "operators/flash_attn/fa2_scalar_dependency.cu": {
         "path": "microbench/nvidia_h200/operators/flash_attn/fa2_scalar_dependency.cu",
@@ -3224,7 +3224,7 @@
     "measured_sm_clock_mhz_for_cycle_ns_conversion": 1980,
     "production_or_evaluation_duration_consumed": false,
     "raw_sha256": "15b3821910755199bc13b175db78fa7ba7e10d85c951f469ba056e174b51f1fb",
-    "remote_raw_path": "/mnt/public/yangxinhao/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_scalar_dependency_20260925_r1/raw.csv",
+    "remote_raw_path": "/capture-public/h200_microbench/wp6_fa2dep/repo/profiler_output/microbench/nvidia_h200/h200_fa2_scalar_dependency_20260925_r1/raw.csv",
     "report_sha256": "713289b160fde96f6e5767dca3972743bfe61a01868fb2d765c13aa98a075a0f",
     "run_id": "h200_fa2_scalar_dependency_20260925_r1",
     "vllm_runtime_note": "these probes model the FA2 (sm80 source) program unchanged; the H200 vLLM 0.24 deployment runs FA3 for MLA attention"

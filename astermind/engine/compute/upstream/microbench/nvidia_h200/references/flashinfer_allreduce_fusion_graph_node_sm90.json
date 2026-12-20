@@ -11,11 +11,11 @@
   "max_token_num": 128,
   "production_or_evaluation_duration_consumed": false,
   "runner": {
-    "path": "/mnt/public/yangxinhao/h200_microbench/bin/flashinfer_allreduce_fusion_runner.py",
+    "path": "/capture-public/h200_microbench/bin/flashinfer_allreduce_fusion_runner.py",
     "sha256": "3257a4bb3c2cf27b7be9767bc228f170a3c384dc04d4a30957372a702b8b4314",
     "git_commit": "78f1ec796af2e9ad9d4e3445ee40d1301fad4c69"
   },
-  "command": "/mnt/public/yangxinhao/envs/vllm024/bin/python bin/flashinfer_allreduce_fusion_runner.py --world-sizes 2 4 --output-dir fi_arfusion_20260925_014754 --source-commit 78f1ec796af2e9ad9d4e3445ee40d1301fad4c69",
+  "command": "/capture-public/envs/vllm024/bin/python bin/flashinfer_allreduce_fusion_runner.py --world-sizes 2 4 --output-dir fi_arfusion_20260925_014754 --source-commit 78f1ec796af2e9ad9d4e3445ee40d1301fad4c69",
   "environment": {
     "hardware_id": "nvidia_h200",
     "cuda_visible_devices": "0,1,2,3",

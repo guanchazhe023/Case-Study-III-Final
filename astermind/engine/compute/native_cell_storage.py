@@ -157,13 +157,13 @@ class StorageControlPlane(LatestControlPlane):
             full = history_block_hashes({**identity, "token_keys": keys}, hash_block_size)
             return full[len(request.block_hashes):]
         if getattr(self, "_fast_steps_enabled", False):
-            from .fast_mode.prefix import incremental_hasher
+            from .offline.prefix import incremental_hasher
             hasher = incremental_hasher(history, spec, hash_block_size)
         elif (getattr(self, "_fast_grouped_transport", False)
               and not self.runtime_info.get("incremental_session_hash")):
             # Grouped backends can hash at a smaller granularity than the
             # configured pool. Use the same native span as the full chain.
-            from .fast_mode.prefix import incremental_hasher
+            from .offline.prefix import incremental_hasher
             hasher = incremental_hasher(history, spec, hash_block_size)
         request = Request(spec.request_id, [0] * spec.input_tokens,
                           SamplingParams(max_tokens=spec.output_tokens, ignore_eos=True), None,

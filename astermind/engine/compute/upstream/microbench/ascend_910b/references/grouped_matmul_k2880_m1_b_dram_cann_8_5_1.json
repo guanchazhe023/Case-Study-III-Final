@@ -102,12 +102,12 @@
   },
   "provenance": {
     "capture_commit": "845e09d7",
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 6,
     "owner": "kernel-accuracy-fusedmoe",
     "raw_root": "profiler_output/microbench/ascend_910b/fusedmoe_k2880_m1_b_cold_845e09d7_20260911_r1",
-    "source_snapshot": "/gpfs/midlayer_yxh/execution_snapshots/fusedmoe_m1_nd2nz_845e09d7_20260911_r1/source",
+    "source_snapshot": "/capture-workspace/execution_snapshots/fusedmoe_m1_nd2nz_845e09d7_20260911_r1/source",
     "command_template": "ASCEND_RT_VISIBLE_DEVICES=6 ./aic_mte2_nd2nz_stride --batch 8192 64 256 2880 <0|1> 24 512",
     "source_sha256": {
       "CMakeLists.txt": "d50d0b908a5aed58a55c5976a95c5f067f6d144b5bda3599b4f40ac8231d1a39",

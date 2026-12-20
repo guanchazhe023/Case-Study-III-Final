@@ -169,7 +169,7 @@ def run(fd, source, arch, root):
                         pristine = key, empty
                         template_partition = partition
                         os.environ.pop("VLLM_PP_LAYER_PARTITION", None)
-                        import astermind.engine.compute.fast_mode.prefix
+                        import astermind.engine.compute.offline.prefix
                         gc.collect()
                         gc.freeze()
                     if partition == template_partition and key == pristine[0]:

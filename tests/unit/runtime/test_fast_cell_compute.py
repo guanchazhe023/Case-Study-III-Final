@@ -1,27 +1,15 @@
 """Cell computation must stay behind the native scheduling boundary."""
-import json
 import os
 import pickle
-from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from astermind.common.bootstrap import activate
 activate()
-from astermind.engine.compute.cell_compute import CellCompute
-from astermind.engine.compute.fast_mode.predictor import Predictor, Row
 from astermind.engine.compute.serving import ServingScheduler
 from astermind.engine.simulation import Simulation
 from src.serving.backend import vllm_scheduler_process as rpc
-
-
-def config():
-    root = Path(__file__).resolve().parents[3]
-    model = json.loads((root/"astermind/engine/compute/upstream/configs/model/kimi-k3.json").read_text())
-    layers = model.get("text_config", model)["num_hidden_layers"]
-    return dict(name="kimi-k3", model=model, tp=8, dp=1, ep=1,
-                ranges=((0, layers//2), (layers//2, layers)))
 
 
 def step(index, *, phase="decode", history=9, count=1):
@@ -49,42 +37,6 @@ class CellComputeTests(TestCase):
         worker._receive.assert_called_once_with(rpc._PRODUCTION_TRACE_COMMAND_TIMEOUT_S)
         self.assertEqual(worker.cell_messages, {"advance_requests":1})
         self.assertEqual(worker.cell_batches, 11)
-
-    def test_private_price_distinguishes_order_logits_and_observers(self):
-        from collections import Counter
-        from astermind.engine.compute.fast_mode.comm_reuse import BoundCommunicationPlan, UnsupportedFormation
-        plan = object.__new__(BoundCommunicationPlan)
-        policy = NS(intra_hierarchy=None)
-        plan.routes = NS(frame=NS(revision=7))
-        plan.runtime = NS(_refresh=lambda:plan.routes, active={}, tasks={}, policy=policy,
-                          shared_bandwidth=False, capacities={}, loop=NS(now_s=0))
-        plan.revision, plan.capacities, plan._hierarchy = 7, plan.runtime.capacities, None
-        plan._policy_fields = vars(policy).copy()
-        plan._shape_prices = {}
-        plan.deadline = None
-        plan.inputs = ()
-        plan.boundaries = plan.maxima = ((),)
-        plan.direct = None
-        plan.pricing = NS(program=NS(tp=1, dp=2, experts=(("group",),)),
-                          _expert_seconds=Mock(side_effect=lambda ref, group, b: 2*b.replica_tokens[0]+b.replica_logits[1]))
-        plan.stages = ((),)
-        plan.stats = Counter()
-        plan.private_local, plan._cacheable = True, False
-        batch = NS(replica_tokens=(1,3),replica_logits=(1,1))
-        self.assertEqual(plan.price(batch), plan.price(batch))
-        batch.replica_tokens = (3,1)
-        self.assertEqual(plan.price(batch)[0], 7)
-        batch.replica_logits = (1,0)
-        self.assertEqual(plan.price(batch)[0], 6)
-        self.assertEqual(plan.price(batch, observe=Mock())[0], 6)
-        self.assertEqual(plan.pricing._expert_seconds.call_count, 4)
-        for i in range(140):
-            batch.replica_tokens = (i,1)
-            plan.price(batch)
-        self.assertEqual(len(plan._shape_prices),128)
-        plan.routes.frame.revision += 1
-        with self.assertRaises(UnsupportedFormation):
-            plan.price(batch)
 
     def test_request_and_pp_share_one_live_optical_link(self):
         from astermind.builder.config import SimulationConfig
@@ -122,27 +74,6 @@ class CellComputeTests(TestCase):
         self.assertEqual(done["request"] - done["pp"], Time.from_ns(300))
         self.assertGreater(done["pp"], Time.from_ns(4500))
 
-    def test_prefill_chunk_then_decode_and_runtime_fallback(self):
-        spec = {"r": NS(input_tokens=9)}
-        worker = CellCompute(config(), NS(specs=spec))
-        worker.predictor.estimate = Mock(wraps=worker.predictor.estimate)
-        reference = Predictor(**config())
-        for index, row in enumerate((Row("prefill",4,0,0,0), Row("prefill",5,4,0,1),
-                                     Row("decode",1,9,0,1))):
-            actual = worker.predict(step(index, phase=row.phase, history=row.history, count=row.query))
-            expected = reference.estimate((row,))
-            combined, detail = reference.estimate((row,), with_detail=True)
-            self.assertEqual(combined, expected)
-            self.assertEqual(detail, reference.estimate((row,), runtime_detail=True))
-            self.assertEqual(actual.stage_compute_s, expected.stage_compute_s)
-            self.assertEqual(actual.replica_logits, expected.replica_logits)
-            self.assertEqual(actual.replica_tokens, expected.replica_tokens)
-            self.assertEqual(worker.phase_detail(index), reference.estimate((row,),runtime_detail=True))
-            self.assertIs(worker.phase_detail(index), worker.phase_detail(index))
-            self.assertEqual(worker.predictor.estimate.call_count, index + 1)
-            with self.assertRaises(RuntimeError):
-                worker.phase_detail(index-1)
-
     def test_device_guard_interval_and_shutdown(self):
         pipe = Mock()
         pipe.recv.side_effect = [("has_work",)] * 2049 + [("close",)]
@@ -156,7 +87,7 @@ class CellComputeTests(TestCase):
 
     def test_worker_packages_both_ordinary_and_paired_batches(self):
         commands = [
-            ("bind_cell_compute", ("fast", config(), None)), ("enable_fast_transport",),
+            ("bind_cell_compute", ("detail", NS(), None)), ("enable_fast_transport",),
             ("admit_cell_request", NS(request_id="r"), {"turn":1}),
             ("plan_step", 1), ("complete_for_resume", 0, 2),
             ("complete_step", 1, 3, False, False, False), ("plan_step", 4), ("close",),
@@ -169,13 +100,15 @@ class CellComputeTests(TestCase):
                      complete_step=Mock(return_value=0.), close=Mock(),
                      storage_snapshot=lambda compact: {"waiting_request_ids": [], "referenced_bytes":0})
         with patch.object(rpc, "_verify_no_cuda_context"), patch.object(rpc, "_verify_no_accelerator_access"):
-            rpc._serve_scheduler_commands(pipe, control, frozenset())
+            with patch("astermind.engine.compute.cell_compute.DetailCompute") as compute:
+                compute.return_value.predict.side_effect = lambda s: ("plan", s.schedule.step_id)
+                rpc._serve_scheduler_commands(pipe, control, frozenset())
         control.prepare_history.assert_called_once_with("r", {"turn":1})
         self.assertEqual(pipe.send.call_args_list[0].args[0], ("ok", os.getpid()))
         messages = [pickle.loads(c.args[0])[1] for c in pipe.send_bytes.call_args_list]
         first, second = messages[0][0], messages[1][2]
         self.assertEqual([first[0].schedule.step_id, second[0].schedule.step_id], [0,1])
-        self.assertEqual(first[1].replica_tokens, (1,))
+        self.assertEqual((first[1], second[1]), (("plan", 0), ("plan", 1)))
         self.assertIsNone(messages[-1][0])
         self.assertEqual(control.complete_step.call_count, 2)
 

@@ -23,6 +23,7 @@ from src.kernel.model_contract import (
     AIV_WORKER_START_FILL,
     GPU_SOURCE_PIPELINE_OUTER_ENVELOPE,
     AnalyticalDependencyPath,
+    AnalyticalPhase,
     AnalyticalPhaseLedger,
     AttentionPipelineEnvelopeDemand,
     BarrierPipelineEnvelopeDemand,
@@ -44,6 +45,8 @@ from src.kernel.model_contract import (
     MemoryPathDemand,
     MemorySourceDemand,
     MetaxGroupedOperandPipelineDemand,
+    PhaseComputeDemand,
+    PhaseMemoryDemand,
     PipelineBuffer,
     PipelineStageDemand,
     PipelineTaskDemand,
@@ -1330,20 +1333,67 @@ def merge_operand_read_paths(paths, *, name="operand_read"):
                               else math.fsum(path.initial_transactions for path in paths)))
 
 
+def _attach_matmul_startup_issue_work(inp, hardware, task_count,
+                                      startup_entry_warp_instructions):
+    """Add source entry work once, independently of the scheduling envelope."""
+    if startup_entry_warp_instructions is None:
+        if any(d.resource_role == "warp_issue" for d in inp.compute_demands):
+            if inp.phase_ledger is None:
+                raise ValueError("existing warp issue requires an entry-startup phase contract")
+            entry_work = math.fsum(d.operations
+                for phase in inp.phase_ledger.phases for d in phase.compute_demands
+                if d.resource_role == "warp_issue"
+                and d.operation == "conservative_entry_startup_issue")
+            output_work = math.fsum(d.operations
+                for phase in inp.phase_ledger.phases for d in phase.compute_demands
+                if d.resource_role == "warp_issue"
+                and d.operation == "packed_output_BF16_conversion")
+            issue_work = math.fsum(d.operations for d in inp.compute_demands
+                if d.resource_role == "warp_issue")
+            if entry_work + output_work != issue_work:
+                raise ValueError("existing warp issue requires an entry-startup phase contract")
+        return inp
+    if (isinstance(startup_entry_warp_instructions, bool)
+            or not isinstance(startup_entry_warp_instructions, int)
+            or startup_entry_warp_instructions <= 0):
+        raise ValueError("startup entry issue must be a positive instruction count")
+    if (inp.demand_per_resource["warp_issue"] != 0.0
+            or any(d.resource_role == "warp_issue" for d in inp.compute_demands)):
+        raise ValueError("startup-only issue requires an unassigned warp issue resource")
+    operations = float(startup_entry_warp_instructions * task_count
+        * math.ceil(inp.block_size / hardware.parallel_width))
+    demand = dict(inp.demand_per_resource)
+    demand["warp_issue"] = operations
+    inp = dataclasses.replace(inp, demand_per_resource=demand,
+        compute_demands=inp.compute_demands + (ComputeDemand(
+            resource_role="warp_issue", operations=operations,
+            shape_efficiency=1.0, schedule_efficiency=1.0),))
+    return inp
+
+
 def attach_recurrent_matmul_pipeline(inp, hardware, *, task_count, k_tiles,
                                      buffer_slots, read_path_name, write_path_name,
                                      resident_ctas_per_unit=1, output_relayout_bytes=0.0,
-                                     task_memory_bytes=None):
+                                     output_conversion_warp_instructions=0,
+                                     task_memory_bytes=None,
+                                     startup_entry_warp_instructions=None,
+                                     matrix_preparation_source_work=None):
     """Coarse resident-CTA load/MMA/store schedule using existing services.
 
     The source owner supplies its stage count and populated workgroups. CTA
     assignment is a uniform analytical worker model, not observed placement.
     Concurrent CTA lanes share each unit's capacity equally; multiplying the
     lane count does not multiply any hardware resource capacity.
+    Every read panel is a distinct asynchronous request burst. Its byte-port
+    occupancy and all-return dependency are separate; the finite operand ring
+    determines how much of that return latency can be hidden by other work.
 
     Optional source-ordered (read, write) byte pairs retain masked task tails.
     They partition the existing paths, including their aggregate downstream
     ratios; they do not infer per-task cache hits or change global traffic.
+    A closed post-wait preparation prefix adds its issue work before each
+    matrix stage on the same scheduler resource as entry work. It neither
+    serializes an entire scalar loop nor adds an instruction latency price.
     """
     for name, value in (("task_count", task_count), ("k_tiles", k_tiles),
                         ("buffer_slots", buffer_slots),
@@ -1358,6 +1408,10 @@ def attach_recurrent_matmul_pipeline(inp, hardware, *, task_count, k_tiles,
             or not isinstance(output_relayout_bytes, (int, float))
             or not math.isfinite(output_relayout_bytes) or output_relayout_bytes < 0):
         raise ValueError("output_relayout_bytes must be finite non-negative bytes")
+    if (isinstance(output_conversion_warp_instructions, bool)
+            or not isinstance(output_conversion_warp_instructions, int)
+            or output_conversion_warp_instructions < 0):
+        raise ValueError("output conversion issue work must be a non-negative integer")
     max_read_scale = 1.0
     if task_memory_bytes is not None:
         if (not isinstance(task_memory_bytes, tuple)
@@ -1392,12 +1446,13 @@ def attach_recurrent_matmul_pipeline(inp, hardware, *, task_count, k_tiles,
         shared_bytes = inp.demand_per_resource["smem"]
         if output_relayout_bytes >= shared_bytes:
             raise ValueError("output relayout requires positive shared operand work")
-        if {d.resource_role for d in inp.compute_demands} != {"compute_tensor"}:
-            raise ValueError("shared output relayout requires one Tensor resource")
+        if ({d.resource_role for d in inp.compute_demands} - {"compute_tensor", "warp_issue"}
+                or not any(d.resource_role == "compute_tensor" for d in inp.compute_demands)):
+            raise ValueError("shared output relayout requires Tensor and optional startup issue")
         if {"smem", "compute_tensor"} & set(inp.resource_time_overrides_ns):
             raise ValueError("shared operand dominance cannot use time overrides")
         from src.kernel.formula import PerformanceFormula
-        tensor, = inp.compute_demands
+        tensor, = tuple(d for d in inp.compute_demands if d.resource_role == "compute_tensor")
         tensor_capacity = PerformanceFormula(hardware)._compute_capacity(
             inp, hardware.resource_by_role("compute_tensor"))
         shared_capacity = hardware.resource_by_role("smem").effective_capacity(
@@ -1412,36 +1467,132 @@ def attach_recurrent_matmul_pipeline(inp, hardware, *, task_count, k_tiles,
         # release. The output fraction alone follows matrix completion.
         operand_shared_fraction = operand_bytes / shared_bytes
         output_shared_fraction = output_relayout_bytes / shared_bytes
+    next_task_prior = f"memory:{write_path_name}"
+    inp = _attach_matmul_startup_issue_work(inp, hardware, task_count,
+        startup_entry_warp_instructions)
+    has_startup_issue = any(d.resource_role == "warp_issue" for d in inp.compute_demands)
+    entry_issue_fraction = 1.0 if has_startup_issue else 0.0
+    preparation_issue_fraction = 0.0
+    if matrix_preparation_source_work is not None:
+        if (not isinstance(matrix_preparation_source_work, tuple)
+                or len(matrix_preparation_source_work) != 2
+                or any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+                       for v in matrix_preparation_source_work)):
+            raise ValueError("matrix preparation requires positive source issue work and launch capacity")
+        count, matrix_launch_capacity = matrix_preparation_source_work
+        if "warp_issue" in inp.resource_time_overrides_ns:
+            raise ValueError("matrix preparation cannot use warp issue time overrides")
+        issues = tuple(d for d in inp.compute_demands if d.resource_role == "warp_issue")
+        if len(issues) > 1:
+            raise ValueError("matrix preparation requires one conserved issue resource")
+        entry_operations = issues[0].operations if issues else 0.0
+        if inp.demand_per_resource["warp_issue"] != entry_operations:
+            raise ValueError("matrix preparation must conserve existing entry issue work")
+        preparation_operations = float(count * task_count * k_tiles
+            * math.ceil(inp.block_size / hardware.parallel_width))
+        total_operations = entry_operations + preparation_operations
+        demand = dict(inp.demand_per_resource)
+        demand["warp_issue"] = total_operations
+        if issues:
+            if issues[0].shape_efficiency != 1.0 or issues[0].schedule_efficiency != 1.0:
+                raise ValueError("source issue work requires unmodified scheduler capacity")
+            issue_demand = dataclasses.replace(issues[0], operations=total_operations)
+        else:
+            issue_demand = ComputeDemand("warp_issue", total_operations, 1.0, 1.0)
+        inp = dataclasses.replace(inp, demand_per_resource=demand,
+            compute_demands=tuple(d for d in inp.compute_demands
+                if d.resource_role != "warp_issue") + (issue_demand,),
+            limitations=inp.limitations + (
+                "matmul_post_wait_matrix_preparation_issue_from_source",
+                "matmul_preparation_predicated_work_and_dependency_latency_omitted",))
+        entry_issue_fraction = entry_operations / total_operations
+        preparation_issue_fraction = preparation_operations / total_operations
+    output_issue_fraction = 0.0
+    if output_conversion_warp_instructions:
+        if (inp.phase_ledger is not None
+                and any(phase.name == "output_conversion" for phase in inp.phase_ledger.phases)):
+            raise ValueError("output conversion must be attached exactly once")
+        if "warp_issue" in inp.resource_time_overrides_ns:
+            raise ValueError("output conversion cannot use warp issue time overrides")
+        issues = tuple(d for d in inp.compute_demands if d.resource_role == "warp_issue")
+        if len(issues) > 1:
+            raise ValueError("output conversion requires one conserved issue resource")
+        entry_operations = issues[0].operations if issues else 0.0
+        if inp.demand_per_resource["warp_issue"] != entry_operations:
+            raise ValueError("output conversion must conserve existing issue work")
+        total_operations = entry_operations + output_conversion_warp_instructions
+        retained_fraction = entry_operations / total_operations
+        entry_issue_fraction *= retained_fraction
+        preparation_issue_fraction *= retained_fraction
+        output_issue_fraction = output_conversion_warp_instructions / total_operations
+        demand = dict(inp.demand_per_resource)
+        demand["warp_issue"] = total_operations
+        if issues:
+            issue_demand = dataclasses.replace(issues[0], operations=total_operations)
+        else:
+            issue_demand = ComputeDemand("warp_issue", total_operations, 1.0, 1.0)
+        inp = dataclasses.replace(inp, demand_per_resource=demand,
+            compute_demands=tuple(d for d in inp.compute_demands
+                if d.resource_role != "warp_issue") + (issue_demand,),
+            limitations=inp.limitations + (
+                "matmul_output_packed_conversion_issue_from_compiled_source",
+                "matmul_output_conversion_execution_capacity_remains_unpriced",))
     workers = min(task_count, inp.active_units * resident_ctas_per_unit)
     counts = tuple((task_count - worker + workers - 1) // workers for worker in range(workers))
     def cta_pattern(worker, read_scale=1.0, write_scale=1.0):
-        def tick(name, *, first, repeat=1):
+        def tick(name, *, first, repeat=1, after_preparation=False):
             stages = (
                 PipelineStageDemand("operand_load", f"memory:{read_path_name}",
-                    read_scale / (task_count * k_tiles), include_first_request_latency=first,
-                    prior_resources=(f"memory:{write_path_name}",) if first else ()),
-                PipelineStageDemand("matrix", "compute:compute_tensor", 1.0 / (task_count * k_tiles)),
+                    read_scale / (task_count * k_tiles),
+                    include_first_request_latency=True,
+                    burst_drains_at_path_capacity=True,
+                    prior_resources=(("compute:warp_issue",) if after_preparation
+                        else (next_task_prior,) if first else ())),
             )
+            if preparation_issue_fraction:
+                stages += (PipelineStageDemand("matrix_preparation_issue", "compute:warp_issue",
+                    preparation_issue_fraction / (task_count * k_tiles)),)
+            stages += (PipelineStageDemand("matrix", "compute:compute_tensor",
+                1.0 / (task_count * k_tiles)),)
+            if first and has_startup_issue:
+                stages = (PipelineStageDemand("source_entry_issue", "compute:warp_issue",
+                    entry_issue_fraction / task_count, predecessors=(),
+                    prior_resources=(next_task_prior,)),) + stages
             if operand_shared_fraction:
                 stages += (PipelineStageDemand("operand_shared", "resource:smem",
                     operand_shared_fraction * read_scale / (task_count * k_tiles),
                     predecessors=("operand_load",)),)
             return PipelineTaskDemand(name, worker, stages, repeat_count=repeat)
-        tasks = (tick("first_k_tile", first=True),)
-        if k_tiles > 1:
-            tasks += (tick("remaining_k_tiles", first=False, repeat=k_tiles - 1),)
+        if matrix_preparation_source_work is not None and buffer_slots > 1 and k_tiles >= buffer_slots:
+            tasks = tuple(tick(f"k_{panel}", first=panel == 0,
+                after_preparation=panel == buffer_slots - 1)
+                for panel in range(buffer_slots))
+            if k_tiles > buffer_slots:
+                tasks += (tick("remaining_k_tiles", first=False,
+                    repeat=k_tiles - buffer_slots),)
+        else:
+            tasks = (tick("first_k_tile", first=True),)
+            if k_tiles > 1:
+                tasks += (tick("remaining_k_tiles", first=False, repeat=k_tiles - 1),)
         store_stages = ()
+        if output_issue_fraction:
+            store_stages += (PipelineStageDemand(
+                "output_conversion", "compute:warp_issue",
+                output_issue_fraction / task_count, predecessors=(),
+                prior_resources=("compute:compute_tensor",)),)
         if output_shared_fraction:
             store_stages += (PipelineStageDemand("output_shared", "resource:smem",
-                output_shared_fraction / task_count, predecessors=(),
+                output_shared_fraction / task_count,
+                predecessors=("output_conversion",) if output_issue_fraction else (),
                 prior_resources=("compute:compute_tensor",)),)
         store_stages += (PipelineStageDemand(
             "output_store", f"memory:{write_path_name}", write_scale / task_count,
-            predecessors=("output_shared",) if output_shared_fraction else (),
+            predecessors=("output_shared",) if output_shared_fraction else
+                (("output_conversion",) if output_issue_fraction else ()),
             prior_resources=("compute:compute_tensor",),
             completion_resource_roles=("l2_cache",)),)
         tasks += (PipelineTaskDemand("store", worker, store_stages),)
-        return PipelineTaskSequenceDemand("cta", worker, tasks)
+        return PipelineTaskSequenceDemand("cta", worker, tuple(tasks))
 
     programs = []
     if task_memory_bytes is None:
@@ -1473,21 +1624,640 @@ def attach_recurrent_matmul_pipeline(inp, hardware, *, task_count, k_tiles,
             programs.append(PipelineTaskProgramDemand(f"worker_{worker}_ctas", worker,
                 tuple(patterns), tuple(order), worker_multiplicity=len(physical),
                 physical_workers=tuple(physical)))
-    plan = PipelineWorkPlan(workers, tuple(programs), (
-        PipelineBuffer("operand_ring", "operand_load", "matrix", buffer_slots, "worker"),))
+    buffers = (PipelineBuffer("operand_ring", "operand_load", "matrix", buffer_slots, "worker"),)
+    if preparation_issue_fraction:
+        buffers += (PipelineBuffer("matrix_launch_queue", "matrix_preparation_issue",
+            "matrix", matrix_launch_capacity, "worker"),)
+    plan = PipelineWorkPlan(workers, tuple(programs), buffers)
     return attach_pipeline_work_plan(inp, hardware, plan)
+
+
+
+def attach_recurrent_operand_copy_issue(inp, *, task_count, k_tiles,
+                                       copy_warp_instructions):
+    """Add source-counted copy issue to an existing untyped resident graph.
+
+    This optional transform preserves every existing service and task. Copy
+    starts acquire the original operand ring; transport starts with issue,
+    while preparation/consumption join issue and return. Prologue/tail work
+    included in the supplied count is averaged over useful K panels. This
+    does not claim native enqueue chronology or add a copy latency price.
+    Typed complete-progress and single-panel aggregate envelopes require
+    their own dependency treatment and are deliberately outside this API.
+    """
+    for name, value in (("task_count", task_count), ("k_tiles", k_tiles),
+                        ("copy_warp_instructions", copy_warp_instructions)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    plan = inp.pipeline_plan
+    if (not isinstance(plan, PipelineWorkPlan)
+            or not all(isinstance(p, PipelineTaskProgramDemand) for p in plan.tasks)):
+        raise ValueError("copy issue requires an existing recurrent resident graph")
+    rings = tuple(b for b in plan.buffers if b.name == "operand_ring")
+    if (len(rings) != 1 or rings[0].producer_stage != "operand_load"
+            or rings[0].consumer_stage != "matrix" or rings[0].scope != "worker"):
+        raise ValueError("copy issue requires the original worker operand ring")
+    if any(p.access_class_demands for p in inp.memory_paths):
+        raise ValueError("copy issue cannot reprice a typed complete-progress envelope")
+    issues = tuple(d for d in inp.compute_demands if d.resource_role == "warp_issue")
+    if (len(issues) > 1 or any(d.service_demands or d.exact_request_demands
+            or d.shape_efficiency != 1.0 or d.schedule_efficiency != 1.0 for d in issues)
+            or "warp_issue" in inp.resource_time_overrides_ns):
+        raise ValueError("copy issue requires ordinary unmodified scheduler capacity")
+    old_work = issues[0].operations if issues else 0.0
+    if inp.demand_per_resource["warp_issue"] != old_work:
+        raise ValueError("copy issue requires conserved original scheduler work")
+    ledger = inp.phase_ledger
+    if ledger is None or any(p.name == "operand_copy_issue" for p in ledger.phases):
+        raise ValueError("copy issue requires a unique completed original phase ledger")
+    total_work = old_work + copy_warp_instructions
+    old_fraction = old_work / total_work
+    copy_fraction = copy_warp_instructions / (total_work * task_count * k_tiles)
+    programs = []
+    ctas = 0
+    for program in plan.tasks:
+        patterns = []
+        for pattern_index, sequence in enumerate(program.patterns):
+            panels = sum(task.repeat_count for task in sequence.tasks
+                         if any(s.name == "operand_load" for s in task.stages))
+            if panels != k_tiles:
+                raise ValueError("copy issue K count disagrees with recurrent source graph")
+            occurrences = (program.order.count(pattern_index) * program.repeat_count
+                           + program.tail_order.count(pattern_index))
+            ctas += occurrences * sequence.repeat_count * program.worker_multiplicity
+            tasks = []
+            for task in sequence.tasks:
+                names = tuple(s.name for s in task.stages)
+                if "operand_copy_issue" in names:
+                    raise ValueError("copy issue is already present in recurrent graph")
+                stages = []
+                for index, stage in enumerate(task.stages):
+                    predecessors = stage.predecessors
+                    if predecessors is None:
+                        predecessors = (task.stages[index-1].name,) if index else ()
+                    updated = stage
+                    if stage.service == "compute:warp_issue":
+                        if (stage.work_fraction is None or stage.compute_service_demands
+                                or stage.compute_exact_request_demands):
+                            raise ValueError("copy issue requires fractional old scheduler stages")
+                        updated = dataclasses.replace(stage,
+                            work_fraction=stage.work_fraction * old_fraction)
+                    if stage.name == "operand_load":
+                        if "matrix" not in names:
+                            raise ValueError("copy issue panel has no matrix consumer")
+                        stages.append(PipelineStageDemand("operand_copy_issue",
+                            "compute:warp_issue", copy_fraction, predecessors=predecessors,
+                            start_predecessors=stage.start_predecessors,
+                            prior_resources=stage.prior_resources))
+                        updated = dataclasses.replace(updated, predecessors=predecessors,
+                            start_predecessors=stage.start_predecessors + ("operand_copy_issue",))
+                    elif ("operand_load" in names and (stage.name in
+                            ("matrix_preparation_issue", "matrix", "operand_shared"))):
+                        updated = dataclasses.replace(updated,
+                            predecessors=predecessors + ("operand_copy_issue",))
+                    stages.append(updated)
+                tasks.append(dataclasses.replace(task, stages=tuple(stages)))
+            patterns.append(dataclasses.replace(sequence, tasks=tuple(tasks)))
+        programs.append(dataclasses.replace(program, patterns=tuple(patterns)))
+    if ctas != task_count:
+        raise ValueError("copy issue CTA count disagrees with recurrent source graph")
+    new_plan = dataclasses.replace(plan, tasks=tuple(programs), buffers=tuple(
+        dataclasses.replace(b, producer_stage="operand_copy_issue") if b is rings[0] else b
+        for b in plan.buffers))
+    issue = (dataclasses.replace(issues[0], operations=total_work) if issues
+             else ComputeDemand("warp_issue", total_work, 1.0, 1.0))
+    demands = tuple(issue if d is issues[0] else d for d in inp.compute_demands) if issues else (
+        inp.compute_demands + (issue,))
+    # The ledger records a distinct capacity inventory, not a launch-wide
+    # startup fence. Local issue/transport joins are solely in the work plan.
+    phase = AnalyticalPhase("operand_copy_issue", (),
+        (PhaseComputeDemand("warp_issue", "source_operand_copy_warp_issue",
+                            float(copy_warp_instructions)),), ())
+    ledger = dataclasses.replace(ledger,
+        phases=ledger.phases[:-1] + (phase,) + ledger.phases[-1:])
+    demand = dict(inp.demand_per_resource)
+    demand["warp_issue"] = total_work
+    return dataclasses.replace(inp, pipeline_plan=new_plan, phase_ledger=ledger,
+        demand_per_resource=demand, compute_demands=demands,
+        limitations=inp.limitations + (
+            "source_copy_issue_quantity_added_to_existing_resident_graph",
+            "source_copy_prefill_tail_issue_averaged_over_useful_K_panels",
+            "source_copy_transport_starts_at_issue_and_consumer_joins_completion",))
+
+
+def attach_prefetched_recurrent_operand_copy_issue(inp, *, task_count, k_tiles,
+                                                  prefetch_panels,
+                                                  copy_warp_instructions):
+    """Order one coarse CTA as source prefill, consume/refill, and output.
+
+    Unlike putting copy and preparation in every K task, source prefill
+    issues upcoming panels before reserving the first post-return issue
+    stage. All original services remain; cross-panel dependency edges retain
+    the original storage and matrix-launch capacities. K is expanded only
+    inside a representative CTA, never across all physical CTAs or warps.
+    The supplied count includes prefill plus every loop refill, including
+    zero-source tail copies. Tail issue is retained without inventing global
+    bytes for unused panels or repricing the original shared-byte proxy.
+    """
+    result = attach_recurrent_operand_copy_issue(inp, task_count=task_count,
+        k_tiles=k_tiles, copy_warp_instructions=copy_warp_instructions)
+    plan = inp.pipeline_plan
+    ring, = tuple(b for b in plan.buffers if b.name == "operand_ring")
+    if (isinstance(prefetch_panels, bool) or not isinstance(prefetch_panels, int)
+            or not 1 <= prefetch_panels <= ring.slots):
+        raise ValueError("source prefetch must fit the physical operand ring")
+    queues = tuple(b for b in plan.buffers if b.name == "matrix_launch_queue")
+    if len(queues) > 1 or any(b.name not in ("operand_ring", "matrix_launch_queue")
+                              or b.release != "completion" for b in plan.buffers):
+        raise ValueError("source prefetch requires completion-owned resident queues")
+    total_issue = result.demand_per_resource["warp_issue"]
+    old_fraction = inp.demand_per_resource["warp_issue"] / total_issue
+    copy_fraction = copy_warp_instructions / (
+        total_issue * task_count * (k_tiles + prefetch_panels))
+    programs = []
+    for program in plan.tasks:
+        patterns = []
+        for sequence in program.patterns:
+            first = sequence.tasks[0]
+            steady = sequence.tasks[1] if k_tiles > 1 else first
+            store = sequence.tasks[-1]
+            if len(sequence.tasks) != (3 if k_tiles > 1 else 2):
+                raise ValueError("source prefetch requires first/steady/store CTA patterns")
+            stages = []
+            entries = tuple(s for s in first.stages if s.name == "source_entry_issue")
+            if len(entries) > 1:
+                raise ValueError("source prefetch has ambiguous entry work")
+            entry_names = tuple(s.name for s in entries)
+            stages.extend(dataclasses.replace(s, work_fraction=s.work_fraction * old_fraction)
+                          for s in entries)
+            def produce(panel):
+                load, = tuple(s for s in first.stages if s.name == "operand_load")
+                ready = entry_names
+                if panel >= ring.slots:
+                    ready += (f"matrix_{panel-ring.slots}",)
+                copy_name = f"operand_copy_issue_{panel}"
+                stages.append(PipelineStageDemand(copy_name, "compute:warp_issue",
+                    copy_fraction, predecessors=ready,
+                    prior_resources=load.prior_resources if panel == 0 else ()))
+                if panel < k_tiles:
+                    source_task = first if panel == 0 else steady
+                    load, = tuple(s for s in source_task.stages if s.name == "operand_load")
+                    stages.append(dataclasses.replace(load, name=f"operand_load_{panel}",
+                        predecessors=entry_names, start_predecessors=(copy_name,),
+                        prior_resources=load.prior_resources if panel == 0 else ()))
+            for panel in range(prefetch_panels):
+                produce(panel)
+            for panel in range(k_tiles):
+                task = first if panel == 0 else steady
+                ready = (f"operand_load_{panel}", f"operand_copy_issue_{panel}")
+                preparation = tuple(s for s in task.stages if s.name == "matrix_preparation_issue")
+                if bool(preparation) != bool(queues) or len(preparation) > 1:
+                    raise ValueError("source prefetch preparation queue disagrees with its work")
+                if preparation:
+                    capacity = queues[0].slots
+                    if panel >= capacity:
+                        ready += (f"matrix_{panel-capacity}",)
+                    prep, = preparation
+                    name = f"matrix_preparation_issue_{panel}"
+                    stages.append(dataclasses.replace(prep, name=name, predecessors=ready,
+                        work_fraction=prep.work_fraction * old_fraction))
+                    ready += (name,)
+                matrix, = tuple(s for s in task.stages if s.name == "matrix")
+                stages.append(dataclasses.replace(matrix, name=f"matrix_{panel}", predecessors=ready))
+                shared = tuple(s for s in task.stages if s.name == "operand_shared")
+                stages.extend(dataclasses.replace(s, name=f"operand_shared_{panel}",
+                    predecessors=(f"operand_load_{panel}", f"operand_copy_issue_{panel}"))
+                    for s in shared)
+                expected = {"source_entry_issue", "operand_load", "matrix_preparation_issue",
+                            "matrix", "operand_shared"}
+                if any(s.name not in expected for s in task.stages):
+                    raise ValueError("source prefetch encountered an unknown resident stage")
+                produce(panel + prefetch_panels)
+            output_ready = (f"matrix_{k_tiles-1}",
+                            f"operand_copy_issue_{k_tiles+prefetch_panels-1}")
+            # The old resident envelope already proves operand shared service
+            # finishes within matrix; keep its output work and retirement.
+            for index, stage in enumerate(store.stages):
+                stages.append(dataclasses.replace(stage,
+                    predecessors=output_ready if index == 0 else (store.stages[index-1].name,)))
+            task = PipelineTaskDemand("source_prefetched_cta", sequence.worker, tuple(stages))
+            patterns.append(dataclasses.replace(sequence, tasks=(task,)))
+        programs.append(dataclasses.replace(program, patterns=tuple(patterns)))
+    # The explicit matrix_{i-S} and preparation-capacity edges above encode
+    # the original physical queues, rather than changing their slot counts.
+    plan = dataclasses.replace(plan, tasks=tuple(programs), buffers=())
+    return dataclasses.replace(result, pipeline_plan=plan,
+        limitations=inp.limitations + (
+            "source_prefill_precedes_post_return_scheduler_reservations",
+            "source_explicit_CTA_K_edges_preserve_ring_and_matrix_queue_capacity",
+            "source_zero_source_tail_copy_issue_retained_with_original_byte_budgets",))
+
+
+def attach_recurrent_matmul_scalar_epilogue(inp, *, task_count, read_path,
+                                           scalar_multiplications,
+                                           prefetch_read=False):
+    """Attach a source scalar epilogue with a late or prefetched read.
+
+    The scalar multiply waits for both the matrix result and its weight
+    read, then precedes the original conversion/layout/store work. The
+    default retains the explicit late-read diagnostic endpoint. Prefetch
+    mode issues the independent address read with the first K task; it is an
+    analytical overlap approximation, not an observed native schedule. The
+    caller binds the read's source, dtype, traffic and cache assumptions.
+    """
+    for name, value in (("task_count", task_count),
+                        ("scalar_multiplications", scalar_multiplications)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    if not isinstance(prefetch_read, bool):
+        raise TypeError("scalar epilogue prefetch_read must be boolean")
+    plan = inp.pipeline_plan
+    if (not isinstance(plan, PipelineWorkPlan)
+            or not all(isinstance(p, PipelineTaskProgramDemand) for p in plan.tasks)):
+        raise ValueError("scalar epilogue requires an existing recurrent CTA graph")
+    if (not isinstance(read_path, MemoryPathDemand) or read_path.access_kind != "read"
+            or any(p.name == read_path.name for p in inp.memory_paths)
+            or read_path.access_class_demands):
+        raise ValueError("scalar epilogue requires a distinct ordinary read path")
+    if (any(d.resource_role == "compute_fma" for d in inp.compute_demands)
+            or inp.demand_per_resource["compute_fma"] != 0
+            or "compute_fma" in inp.resource_time_overrides_ns):
+        raise ValueError("scalar epilogue requires an unassigned FP32 resource")
+    ledger = inp.phase_ledger
+    if (ledger is None or ledger.phases[-1].name != "output_writeback"
+            or any(p.name == "source_scalar_epilogue_read" for p in ledger.phases)):
+        raise ValueError("scalar epilogue requires the original output ledger")
+    programs = []; ctas = 0
+    for program in plan.tasks:
+        patterns = []
+        for index, sequence in enumerate(program.patterns):
+            if sequence.tasks[-1].name != "store":
+                raise ValueError("scalar epilogue requires one final CTA store task")
+            ctas += ((program.order.count(index)*program.repeat_count
+                      + program.tail_order.count(index))
+                     * sequence.repeat_count * program.worker_multiplicity)
+            store = sequence.tasks[-1]
+            if prefetch_read:
+                first_task = sequence.tasks[0]
+                if first_task.stages[0].predecessors not in (None, ()):
+                    raise ValueError("scalar read prefetch requires an independent first stage")
+                read_stage = PipelineStageDemand(
+                    "source_scalar_epilogue_read", f"memory:{read_path.name}",
+                    1.0/task_count, predecessors=(),
+                    prior_resources=(store.stages[-1].service,),
+                    include_first_request_latency=True, burst_drains_at_path_capacity=True)
+                original_first = dataclasses.replace(
+                    first_task.stages[0], predecessors=())
+                first_task = dataclasses.replace(
+                    first_task, stages=(read_stage, original_first) + first_task.stages[1:])
+                multiply = PipelineStageDemand(
+                    "source_scalar_epilogue_multiply", "compute:compute_fma",
+                    1.0/task_count, predecessors=(),
+                    prior_resources=(f"memory:{read_path.name}", "compute:compute_tensor"))
+                sequence = dataclasses.replace(sequence, tasks=(first_task,) + sequence.tasks[1:])
+            else:
+                multiply = PipelineStageDemand(
+                    "source_scalar_epilogue_multiply", "compute:compute_fma",
+                    1.0/task_count, predecessors=("source_scalar_epilogue_read",))
+                read_stage = PipelineStageDemand(
+                    "source_scalar_epilogue_read", f"memory:{read_path.name}",
+                    1.0/task_count, predecessors=(),
+                    prior_resources=("compute:compute_tensor",),
+                    include_first_request_latency=True, burst_drains_at_path_capacity=True)
+            prefix = (multiply,) if prefetch_read else (read_stage, multiply)
+            first = dataclasses.replace(store.stages[0],
+                predecessors=("source_scalar_epilogue_multiply",))
+            store = dataclasses.replace(store, stages=prefix+(first,)+store.stages[1:])
+            patterns.append(dataclasses.replace(sequence,tasks=sequence.tasks[:-1]+(store,)))
+        programs.append(dataclasses.replace(program,patterns=tuple(patterns)))
+    if ctas != task_count:
+        raise ValueError("scalar epilogue CTA count disagrees with the source graph")
+    demand = dict(inp.demand_per_resource)
+    demand["compute_fma"] = float(scalar_multiplications)
+    for node in read_path.nodes:
+        demand[node.resource_role] += node.bytes
+    scalar = ComputeDemand("compute_fma",float(scalar_multiplications),0.5,1.0)
+    output = ledger.phases[-1]
+    conversion = (ledger.phases[-2]
+        if len(ledger.phases) >= 2 and ledger.phases[-2].name == "output_conversion" else None)
+    anchor = output if conversion is None else conversion
+    read_predecessors = () if prefetch_read else anchor.predecessors
+    multiply_predecessors = (
+        ("source_scalar_epilogue_read",) + anchor.predecessors
+        if prefetch_read else ("source_scalar_epilogue_read",))
+    read = AnalyticalPhase("source_scalar_epilogue_read",read_predecessors,(),
+        tuple(PhaseMemoryDemand(read_path.name,n.resource_role,n.bytes) for n in read_path.nodes))
+    multiply = AnalyticalPhase("source_scalar_epilogue_multiply",multiply_predecessors,
+        (PhaseComputeDemand("compute_fma","FP32_scalar_row_multiply",
+                            float(scalar_multiplications)),),())
+    if conversion is None:
+        phases = ledger.phases[:-1] + (read, multiply,
+            dataclasses.replace(output, predecessors=(multiply.name,)))
+    else:
+        phases = ledger.phases[:-2] + (read, multiply,
+            dataclasses.replace(conversion, predecessors=(multiply.name,)), output)
+    ledger = dataclasses.replace(ledger, phases=phases)
+    limitations = (
+        "source_scalar_epilogue_prefetched_read_is_analytical_not_native_observation",
+    ) if prefetch_read else (
+        "source_scalar_epilogue_late_read_is_diagnostic_not_native_hoisting_proof",
+    )
+    return dataclasses.replace(inp,demand_per_resource=demand,
+        compute_demands=inp.compute_demands+(scalar,),memory_paths=inp.memory_paths+(read_path,),
+        pipeline_plan=dataclasses.replace(plan,tasks=tuple(programs)),phase_ledger=ledger,
+        limitations=inp.limitations+(
+            "source_scalar_row_epilogue_after_matrix_before_output",) + limitations)
+
+
+def attach_single_panel_prefetched_scalar_epilogue(inp, *, read_path,
+                                                  scalar_multiplications):
+    """Add a prefetched scalar read and post-matrix multiply to one aggregate task."""
+    if (isinstance(scalar_multiplications, bool)
+            or not isinstance(scalar_multiplications, int) or scalar_multiplications <= 0):
+        raise ValueError("scalar_multiplications must be a positive integer")
+    plan = inp.pipeline_plan
+    if not isinstance(plan, PipelineWorkPlan) or len(plan.tasks) != 1:
+        raise ValueError("single-panel scalar epilogue requires one aggregate task")
+    task = plan.tasks[0]
+    if (not isinstance(task, PipelineTaskDemand)
+            or task.name != "single_panel_aggregate" or task.repeat_count != 1):
+        raise ValueError("single-panel scalar epilogue requires one aggregate task")
+    if (not isinstance(read_path, MemoryPathDemand) or read_path.access_kind != "read"
+            or any(path.name == read_path.name for path in inp.memory_paths)
+            or read_path.access_class_demands):
+        raise ValueError("scalar epilogue requires a distinct ordinary read path")
+    if (any(demand.resource_role == "compute_fma" for demand in inp.compute_demands)
+            or inp.demand_per_resource["compute_fma"] != 0
+            or "compute_fma" in inp.resource_time_overrides_ns):
+        raise ValueError("scalar epilogue requires an unassigned FP32 resource")
+    ledger = inp.phase_ledger
+    if (ledger is None or ledger.phases[-1].name != "output_writeback"
+            or any(phase.name == "source_scalar_epilogue_read" for phase in ledger.phases)):
+        raise ValueError("scalar epilogue requires the original output ledger")
+    names = tuple(stage.name for stage in task.stages)
+    if names.count("matrix") != 1 or names.count("output_store") != 1:
+        raise ValueError("single-panel scalar epilogue requires matrix and output_store stages")
+    output_name = ("output_conversion" if "output_conversion" in names else
+                   "output_shared" if "output_shared" in names else "output_store")
+    output_index = names.index(output_name)
+    read_stage = PipelineStageDemand(
+        "source_scalar_epilogue_read", f"memory:{read_path.name}", 1.0,
+        predecessors=(), include_first_request_latency=True,
+        burst_drains_at_path_capacity=True)
+    multiply = PipelineStageDemand(
+        "source_scalar_epilogue_multiply", "compute:compute_fma", 1.0,
+        predecessors=("matrix", "source_scalar_epilogue_read"))
+    output = dataclasses.replace(
+        task.stages[output_index],
+        predecessors=task.stages[output_index].predecessors + (
+            "source_scalar_epilogue_multiply",))
+    stages = ((read_stage,) + task.stages[:output_index]
+              + (multiply, output) + task.stages[output_index + 1:])
+    demand = dict(inp.demand_per_resource)
+    demand["compute_fma"] = float(scalar_multiplications)
+    for node in read_path.nodes:
+        demand[node.resource_role] += node.bytes
+    scalar = ComputeDemand("compute_fma", float(scalar_multiplications), 0.5, 1.0)
+    output = ledger.phases[-1]
+    conversion = (ledger.phases[-2]
+        if len(ledger.phases) >= 2 and ledger.phases[-2].name == "output_conversion" else None)
+    anchor = output if conversion is None else conversion
+    read = AnalyticalPhase("source_scalar_epilogue_read", (), (),
+        tuple(PhaseMemoryDemand(read_path.name, node.resource_role, node.bytes)
+              for node in read_path.nodes))
+    multiply_phase = AnalyticalPhase(
+        "source_scalar_epilogue_multiply",
+        ("source_scalar_epilogue_read",) + anchor.predecessors,
+        (PhaseComputeDemand("compute_fma", "FP32_scalar_row_multiply",
+                            float(scalar_multiplications)),), ())
+    if conversion is None:
+        phases = ledger.phases[:-1] + (read, multiply_phase,
+            dataclasses.replace(output, predecessors=(multiply_phase.name,)))
+    else:
+        phases = ledger.phases[:-2] + (read, multiply_phase,
+            dataclasses.replace(conversion, predecessors=(multiply_phase.name,)), output)
+    ledger = dataclasses.replace(ledger, phases=phases)
+    return dataclasses.replace(
+        inp, demand_per_resource=demand,
+        compute_demands=inp.compute_demands + (scalar,),
+        memory_paths=inp.memory_paths + (read_path,),
+        pipeline_plan=dataclasses.replace(
+            plan, tasks=(dataclasses.replace(task, stages=stages),)),
+        phase_ledger=ledger,
+        limitations=inp.limitations + (
+            "source_scalar_row_epilogue_after_matrix_before_output",
+            "single_panel_scalar_epilogue_prefetched_read_is_analytical_not_native_observation",))
+
+
+def _source_tiled_shared_budget(original_bytes, *, task_count, k_tiles,
+                                panel_bytes, output_bytes, panel_read_bytes=None):
+    """Logical padded operand write/read work, retaining every old byte.
+
+    Runtime masks suppress global reads, but the staged dot operands still
+    represent full A/B tiles. One logical write and read per panel is a
+    coarse transport estimate, not a bank-transaction observation. Explicit
+    panel_read_bytes can retain source-bound register-load work or repeated
+    shared-operand feeds across output warpgroups. Existing larger budgets
+    are retained on the read side; output work is unchanged.
+    """
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (task_count, k_tiles, panel_bytes)):
+        raise ValueError("source tile work requires positive physical counts/bytes")
+    if (any(isinstance(v, bool) or not isinstance(v, (int, float))
+            or not math.isfinite(v) for v in (original_bytes, output_bytes))
+            or original_bytes <= 0 or output_bytes < 0):
+        raise ValueError("source shared/output budgets require finite physical bytes")
+    if panel_read_bytes is None:
+        panel_read_bytes = panel_bytes
+    if (isinstance(panel_read_bytes, bool) or not isinstance(panel_read_bytes, int)
+            or panel_read_bytes <= 0):
+        raise ValueError("source panel reads require positive bound bytes")
+    ingress = task_count * k_tiles * panel_bytes
+    reads = task_count * k_tiles * panel_read_bytes
+    total = max(original_bytes, ingress + reads + output_bytes)
+    return ingress, total - ingress - output_bytes, output_bytes
+
+
+def _single_panel_source_cta_plan(inp, *, task_count, k_tiles,
+        resident_ctas_per_unit, read_path_name, write_path_name,
+        shared_fractions, task_memory_bytes):
+    """Compatibility entry for the source-level one-buffer prototype."""
+    return _source_tiled_cta_plan(inp, task_count=task_count, k_tiles=k_tiles,
+        buffer_slots=1, resident_ctas_per_unit=resident_ctas_per_unit,
+        read_path_name=read_path_name, write_path_name=write_path_name,
+        shared_fractions=shared_fractions, task_memory_bytes=task_memory_bytes)
+
+
+def _source_tiled_cta_plan(inp, *, task_count, k_tiles, buffer_slots,
+        resident_ctas_per_unit, read_path_name, write_path_name,
+        shared_fractions, task_memory_bytes, preparation_fraction=0.0,
+        preparation_slots=None, post_read_path_name=None, post_compute_role=None,
+        copy_issue_fraction=0.0):
+    """Bounded-prefetch K loops within independent output-tile CTAs.
+
+    Source tl.dot accumulation orders each CTA's K steps. Its private operand
+    buffer does not impose a launch-wide load/compute/store barrier. Resident
+    workers retain the existing equal capacity sharing approximation.
+    """
+    if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0
+           for v in (task_count, k_tiles, buffer_slots, resident_ctas_per_unit)):
+        raise ValueError("source requires positive CTA/K/buffer/residency counts")
+    if (not isinstance(shared_fractions, tuple) or len(shared_fractions) != 3
+            or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                   or not math.isfinite(v) or v < 0 for v in shared_fractions)
+            or shared_fractions[0] <= 0 or shared_fractions[1] <= 0
+            or not math.isclose(math.fsum(shared_fractions), 1.0, rel_tol=1e-12)):
+        raise ValueError("source shared phases must conserve one complete shared demand")
+    if task_memory_bytes is None:
+        task_memory_bytes = ((1.0, 1.0),) * task_count
+    if (not isinstance(task_memory_bytes, tuple) or len(task_memory_bytes) != task_count
+            or any(not isinstance(pair, tuple) or len(pair) != 2
+                   or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                          or not math.isfinite(value) or value <= 0 for value in pair)
+                   for pair in task_memory_bytes)):
+        raise ValueError("single-panel tasks require positive source read/write pairs")
+    read_mean = math.fsum(pair[0] for pair in task_memory_bytes) / task_count
+    write_mean = math.fsum(pair[1] for pair in task_memory_bytes) / task_count
+    workers = min(task_count, int(inp.active_units) * resident_ctas_per_unit)
+    ingress, reads, output = shared_fractions
+    startup = any(d.resource_role == "warp_issue" for d in inp.compute_demands)
+    if (isinstance(preparation_fraction, bool)
+            or not isinstance(preparation_fraction, (int, float))
+            or not math.isfinite(preparation_fraction) or not 0 <= preparation_fraction <= 1):
+        raise ValueError("source preparation fraction must lie within issue work")
+    if (isinstance(copy_issue_fraction,bool) or not isinstance(copy_issue_fraction,(int,float))
+            or not math.isfinite(copy_issue_fraction) or not 0<=copy_issue_fraction<=1
+            or preparation_fraction+copy_issue_fraction>1):
+        raise ValueError("source copy/preparation fractions must conserve issue work")
+    if copy_issue_fraction and not startup:
+        raise ValueError("source copy issue requires explicit warp-issue work")
+    if preparation_fraction:
+        if (not startup or isinstance(preparation_slots, bool)
+                or not isinstance(preparation_slots, int) or preparation_slots <= 0):
+            raise ValueError("source preparation requires issue work and bounded queue")
+    elif preparation_slots is not None:
+        raise ValueError("source preparation queue has no corresponding work")
+    if (post_read_path_name is None) != (post_compute_role is None):
+        raise ValueError("source post-matmul read and compute must be bound together")
+    if post_read_path_name is not None:
+        if (not isinstance(post_read_path_name, str)
+                or post_read_path_name in (read_path_name, write_path_name)
+                or sum(p.name == post_read_path_name and p.access_kind == "read"
+                       for p in inp.memory_paths) != 1
+                or sum(d.resource_role == post_compute_role and d.operations > 0
+                       for d in inp.compute_demands) != 1):
+            raise ValueError("source post-matmul work requires distinct bound services")
+
+    def cta(worker, pair, name, repeats):
+        read_scale, write_scale = pair[0] / read_mean, pair[1] / write_mean
+        def tick(first):
+            stages = ()
+            if first and startup and preparation_fraction+copy_issue_fraction < 1:
+                stages += (PipelineStageDemand("source_entry_issue", "compute:warp_issue",
+                    (1.0 - preparation_fraction - copy_issue_fraction) / task_count, predecessors=(),
+                    prior_resources=(f"memory:{write_path_name}",)),)
+            if copy_issue_fraction:
+                stages += (PipelineStageDemand("operand_copy_issue","compute:warp_issue",
+                    copy_issue_fraction/(task_count*k_tiles),predecessors=()),)
+            stages += (
+                PipelineStageDemand("operand_load", f"memory:{read_path_name}",
+                    read_scale / (task_count * k_tiles),
+                    predecessors=() if copy_issue_fraction else None,
+                    start_predecessors=("operand_copy_issue",) if copy_issue_fraction else (),
+                    include_first_request_latency=True, burst_drains_at_path_capacity=True,
+                    prior_resources=(f"memory:{write_path_name}",) if first else ()),
+                PipelineStageDemand("operand_shared_ingress_bound", "resource:smem",
+                    ingress / (task_count * k_tiles), predecessors=(),
+                    start_predecessors=("operand_load",)),
+            )
+            ready = ("operand_load", "operand_shared_ingress_bound")
+            if copy_issue_fraction:ready+=("operand_copy_issue",)
+            matrix_ready = ready
+            if preparation_fraction:
+                stages += (PipelineStageDemand("matrix_preparation_issue", "compute:warp_issue",
+                    preparation_fraction / (task_count * k_tiles), predecessors=(
+                        ("operand_load","operand_copy_issue") if copy_issue_fraction else ("operand_load",))),)
+                matrix_ready += ("matrix_preparation_issue",)
+            stages += (
+                PipelineStageDemand("matrix", "compute:compute_tensor",
+                    1.0 / (task_count * k_tiles), predecessors=matrix_ready),
+                PipelineStageDemand("operand_shared_read", "resource:smem",
+                    reads / (task_count * k_tiles), predecessors=ready),
+            )
+            return PipelineTaskDemand("first_k_tile" if first else "remaining_k_tiles",
+                worker, stages, repeat_count=1 if first else k_tiles - 1)
+        tasks = (tick(True),)
+        if k_tiles > 1:
+            tasks += (tick(False),)
+        stages = ()
+        if post_read_path_name is not None:
+            # Uniform per-CTA read share is an explicit aggregate approximation;
+            # it does not reconstruct the valid row count of each router load.
+            stages += (
+                PipelineStageDemand("source_post_read", f"memory:{post_read_path_name}",
+                    1.0 / task_count, predecessors=(),
+                    include_first_request_latency=True, burst_drains_at_path_capacity=True,
+                    prior_resources=("compute:compute_tensor", "resource:smem")),
+                PipelineStageDemand("source_post_compute", f"compute:{post_compute_role}",
+                    1.0 / task_count, predecessors=("source_post_read",)),
+            )
+        if output:
+            stages += (PipelineStageDemand("output_shared", "resource:smem",
+                output / task_count,
+                predecessors=("source_post_compute",) if post_read_path_name is not None else (),
+                prior_resources=("compute:compute_tensor", "resource:smem")),)
+        stages += (PipelineStageDemand("output_store", f"memory:{write_path_name}",
+            write_scale / task_count, predecessors=(("output_shared",) if output else
+                ("source_post_compute",) if post_read_path_name is not None else ()),
+            prior_resources=("compute:compute_tensor", "resource:smem"),
+            completion_resource_roles=("l2_cache",)),)
+        tasks += (PipelineTaskDemand("store", worker, stages),)
+        return PipelineTaskSequenceDemand(name, worker, tasks, repeat_count=repeats)
+
+    profiles = {}
+    for worker in range(workers):
+        profile = task_memory_bytes[worker::workers]
+        if profile not in profiles:
+            profiles[profile] = []
+        profiles[profile].append(worker)
+    programs = []
+    for profile, physical in profiles.items():
+        worker = physical[0]; patterns, order, indices = [], [], {}
+        for pair, grouped in itertools.groupby(profile):
+            repeats = sum(1 for _ in grouped); key = pair, repeats
+            if key not in indices:
+                indices[key] = len(patterns)
+                patterns.append(cta(worker, pair, f"cta_{len(patterns)}", repeats))
+            order.append(indices[key])
+        programs.append(PipelineTaskProgramDemand(f"worker_{worker}_ctas", worker,
+            tuple(patterns), tuple(order), worker_multiplicity=len(physical),
+            physical_workers=tuple(physical)))
+    buffers = (
+        PipelineBuffer("operand_ring", "operand_load", "matrix", buffer_slots, "worker"),
+        PipelineBuffer("operand_read_reuse", "operand_load", "operand_shared_read", buffer_slots, "worker"),
+    )
+    if preparation_fraction:
+        buffers += (PipelineBuffer("matrix_launch_queue", "matrix_preparation_issue",
+            "matrix", preparation_slots, "worker"),)
+    return PipelineWorkPlan(workers, tuple(programs), buffers)
 
 
 def attach_single_panel_matmul_pipeline(inp, hardware, *, task_count, dtype,
                                         tile_m, tile_k, panel_bytes,
                                         resident_ctas_per_unit, row_stride_bytes,
-                                        read_path_name, write_path_name):
+                                        read_path_name, write_path_name,
+                                        startup_entry_warp_instructions=None,
+                                        source_shared_work=None,
+                                        output_conversion_warp_instructions=0):
     """Aggregate a measured single-panel class with reclaimable shared service.
 
     The byte-only partial-cohort evidence admits work conservation instead of
     permanently reserving bandwidth for completed CTA lanes. Whole operand,
     matrix/shared and output phases remain serialized as a coarse envelope.
-    Native placement, fine overlap and per-task cache ratios stay unbound.
+    When compiled shared byte facts are supplied, asynchronous destination
+    writes compete during ingress, register-operand reads follow ingress, and
+    output rearrangement follows matrix completion. Native placement, fine
+    overlap and per-task cache ratios stay unbound.
     """
     if (inp.mem_model != "gpu_mshr" or inp.pipeline_plan is not None
             or inp.sm_freq_hz != hardware.nominal_sm_freq_hz):
@@ -1515,16 +2285,99 @@ def attach_single_panel_matmul_pipeline(inp, hardware, *, task_count, dtype,
     path, = paths
     if path.access_class_demands:
         return inp
-    plan = PipelineWorkPlan(1, (PipelineTaskDemand("single_panel_aggregate", 0, (
-        PipelineStageDemand("operand_load", f"memory:{read_path_name}", 1.0,
-            include_first_request_latency=True),
-        PipelineStageDemand("matrix", "compute:compute_tensor", 1.0),
-        PipelineStageDemand("operand_shared", "resource:smem", 1.0,
-            predecessors=("operand_load",)),
-        PipelineStageDemand("output_store", f"memory:{write_path_name}", 1.0,
-            predecessors=("matrix", "operand_shared"),
-            completion_resource_roles=("l2_cache",)),
-    )),))
+    if (isinstance(output_conversion_warp_instructions, bool)
+            or not isinstance(output_conversion_warp_instructions, int)
+            or output_conversion_warp_instructions < 0):
+        raise ValueError("single-panel output conversion issue must be a non-negative integer")
+    inp = _attach_matmul_startup_issue_work(inp, hardware, task_count,
+        startup_entry_warp_instructions)
+    if source_shared_work is None:
+        stages = (
+            PipelineStageDemand("operand_load", f"memory:{read_path_name}", 1.0,
+                include_first_request_latency=True),
+            PipelineStageDemand("matrix", "compute:compute_tensor", 1.0),
+            PipelineStageDemand("operand_shared", "resource:smem", 1.0,
+                predecessors=("operand_load",)),
+            PipelineStageDemand("output_store", f"memory:{write_path_name}", 1.0,
+                predecessors=("matrix", "operand_shared"),
+                completion_resource_roles=("l2_cache",)),
+        )
+    else:
+        if (not isinstance(source_shared_work, tuple) or len(source_shared_work) != 3
+                or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                       or not math.isfinite(v) or v < 0 for v in source_shared_work)
+                or source_shared_work[0] <= 0 or source_shared_work[1] <= 0):
+            raise ValueError("source shared work requires positive ingress/read and nonnegative output bytes")
+        shared = inp.demand_per_resource["smem"]
+        if not math.isclose(math.fsum(source_shared_work), shared, rel_tol=1e-12, abs_tol=1e-6):
+            raise ValueError("source shared phases must conserve aggregate shared work")
+        ingress, reads, output = (value/shared for value in source_shared_work)
+        # This is a competing write-port capacity branch during async ingress,
+        # not a claim that data are written before their global return. The
+        # whole operand-load endpoint already closes destination readiness.
+        ready = ("operand_load", "operand_shared_ingress_bound")
+        stages = (
+            PipelineStageDemand("operand_load", f"memory:{read_path_name}", 1.0,
+                include_first_request_latency=True, predecessors=()),
+            PipelineStageDemand("operand_shared_ingress_bound", "resource:smem", ingress,
+                predecessors=()),
+            PipelineStageDemand("matrix", "compute:compute_tensor", 1.0, predecessors=ready),
+            PipelineStageDemand("operand_shared_read", "resource:smem", reads, predecessors=ready),
+        )
+        output_ready = ("matrix", "operand_shared_read")
+        if output:
+            stages += (PipelineStageDemand("output_shared", "resource:smem", output,
+                predecessors=output_ready),)
+            output_ready = ("output_shared",)
+        stages += (PipelineStageDemand("output_store", f"memory:{write_path_name}", 1.0,
+            predecessors=output_ready, completion_resource_roles=("l2_cache",)),)
+        inp = dataclasses.replace(inp, limitations=inp.limitations + (
+            "single_panel_shared_writes_are_ingress_capacity_work",
+            "single_panel_shared_output_follows_matrix_and_operand_reads",))
+    if any(d.resource_role == "warp_issue" for d in inp.compute_demands):
+        # This coarse envelope has no per-CTA admission timeline. Preserve
+        # startup work as an independent aggregate capacity branch; do not
+        # invent a launch-wide startup-to-ingress barrier.
+        stages += (PipelineStageDemand("source_entry_issue", "compute:warp_issue",
+            1.0, predecessors=()),)
+        inp = dataclasses.replace(inp, limitations=inp.limitations + (
+            "single_panel_startup_issue_progress_is_aggregate_only",))
+    if output_conversion_warp_instructions:
+        if (inp.phase_ledger is not None
+                and any(phase.name == "output_conversion" for phase in inp.phase_ledger.phases)):
+            raise ValueError("single-panel conversion must be attached exactly once")
+        if "warp_issue" in inp.resource_time_overrides_ns:
+            raise ValueError("single-panel conversion cannot use issue time overrides")
+        issues = tuple(d for d in inp.compute_demands if d.resource_role == "warp_issue")
+        if len(issues) > 1:
+            raise ValueError("single-panel conversion requires one conserved issue resource")
+        old_operations = issues[0].operations if issues else 0.0
+        total_operations = old_operations + output_conversion_warp_instructions
+        retained_fraction = old_operations / total_operations
+        stages = tuple(dataclasses.replace(stage,
+            work_fraction=stage.work_fraction * retained_fraction)
+            if stage.service == "compute:warp_issue" else stage for stage in stages)
+        target_index = next(index for index, stage in enumerate(stages)
+                            if stage.name in ("output_shared", "output_store"))
+        target = stages[target_index]
+        conversion = PipelineStageDemand(
+            "output_conversion", "compute:warp_issue",
+            output_conversion_warp_instructions / total_operations,
+            predecessors=(), prior_resources=("compute:compute_tensor",))
+        target = dataclasses.replace(target,
+            predecessors=(target.predecessors or ()) + (conversion.name,))
+        stages = stages[:target_index] + (conversion, target) + stages[target_index + 1:]
+        demand = dict(inp.demand_per_resource)
+        demand["warp_issue"] = total_operations
+        issue_demand = (dataclasses.replace(issues[0], operations=total_operations)
+                        if issues else ComputeDemand("warp_issue", total_operations, 1.0, 1.0))
+        inp = dataclasses.replace(inp, demand_per_resource=demand,
+            compute_demands=tuple(d for d in inp.compute_demands
+                if d.resource_role != "warp_issue") + (issue_demand,),
+            limitations=inp.limitations + (
+                "matmul_output_packed_conversion_issue_from_compiled_source",
+                "matmul_output_conversion_execution_capacity_remains_unpriced",))
+    plan = PipelineWorkPlan(1, (PipelineTaskDemand("single_panel_aggregate", 0, stages),))
     result = attach_pipeline_work_plan(inp, hardware, plan)
     return dataclasses.replace(result, limitations=result.limitations + (
         "single_panel_work_conserving_aggregate_operand_matrix_output_envelope",
@@ -1579,14 +2432,21 @@ def attach_async_copy_ring_capacity(inp, hardware, *, read_path_name, dtype,
 
 def attach_coalesced_async_copy_progress_floor(inp, hardware, *, read_path_name,
         dtype, tile_m, tile_k, panel_bytes, buffer_slots, row_stride_bytes,
-        requesting_B_bytes, unique_B_bytes, maximum_fanout):
+        requesting_B_bytes, unique_B_bytes, maximum_fanout,
+        resident_ctas_per_unit=1):
     """Compete compulsory same-address request progress with original work.
 
     DRAM request merging reduces unique traffic but does not make pending
     requesters into completed cache hits. The source supplies first-wave
     duplicate work, treating every later weight replay as free in this floor.
     Independent byte-only fanout capacities retain full copy/control work.
+    Multi-resident primitives have distinct capability identities; their
+    occupancy cannot borrow the historical one-resident service.
     """
+    if (isinstance(resident_ctas_per_unit,bool)
+            or not isinstance(resident_ctas_per_unit,int)
+            or not 1<=resident_ctas_per_unit<=hardware.max_blocks_per_unit):
+        raise ValueError('coalesced progress requires physical resident CTA capacity')
     if (inp.mem_model != "gpu_mshr"
             or inp.sm_freq_hz != hardware.nominal_sm_freq_hz
             or not 1 <= maximum_fanout <= 16):
@@ -1600,9 +2460,10 @@ def attach_coalesced_async_copy_progress_floor(inp, hardware, *, read_path_name,
     lower = 2**int(math.floor(math.log2(fanout)))
     upper = lower if fanout == lower else lower*2
     seconds_per_byte = []
+    resident_tag='' if resident_ctas_per_unit==1 else f'_resident{resident_ctas_per_unit}'
     for count in (lower,upper):
         name = (f"coalesced_async_copy_threads{inp.block_size}_slots{buffer_slots}"
-                f"_b{panel_bytes}_fanout{count}")
+                f"_b{panel_bytes}{resident_tag}_fanout{count}")
         signature = MemoryAccessClassSignature(access_class=name,dtype=dtype,
             tile_m=tile_m,tile_k=tile_k,logical_row_bytes=row_stride_bytes)
         services = tuple(s for s in hardware.memory_access_class_services
@@ -1640,7 +2501,8 @@ def attach_coalesced_async_copy_progress_floor(inp, hardware, *, read_path_name,
         limitations=inp.limitations + (
             "compulsory_coalesced_B_request_progress_is_competing_byte_only_floor",
             "coalesced_B_uniform_wave_and_mean_fanout_are_analytical",
-            "coalesced_B_later_weight_replays_and_nonrequesting_CTAs_are_free_in_floor",))
+            "coalesced_B_later_weight_replays_and_nonrequesting_CTAs_are_free_in_floor",
+            'coalesced_B_progress_capability_retains_resident_CTA_capacity',))
 
 
 def attach_finite_async_copy_progress_floor(inp, hardware, *, read_path_name,
@@ -2108,6 +2970,19 @@ def roofline_ns(demand: Dict[str, float], hardware, compulsory_bytes: float) -> 
             "roofline bytes cannot be negative and DRAM capacity must be positive")
     memory_seconds = compulsory_bytes / dram_capacity
     return max(compute_seconds, memory_seconds) * 1e9
+
+
+def source_stage_roofline_ns(demand, hardware, l2_bytes, dram_bytes):
+    """Price explicit source-role L2 and compulsory DRAM traffic with compute."""
+    if l2_bytes < 0 or dram_bytes < 0 or dram_bytes > l2_bytes:
+        raise ValueError("source stage traffic requires 0 <= DRAM bytes <= L2 bytes")
+    compute_ns = roofline_ns(demand, hardware, 0.0)
+    l2_capacity = hardware.resource_by_role("l2_cache").capacity
+    dram_capacity = hardware.resource_by_role("dram").capacity
+    if l2_capacity <= 0 or dram_capacity <= 0:
+        raise ValueError("source stage L2/DRAM capacities must be positive")
+    return max(compute_ns, l2_bytes / l2_capacity * 1e9,
+        dram_bytes / dram_capacity * 1e9)
 
 
 def _with_graph_regime(inp, kernel):

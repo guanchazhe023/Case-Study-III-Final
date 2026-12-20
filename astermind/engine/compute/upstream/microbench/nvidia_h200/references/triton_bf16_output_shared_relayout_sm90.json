@@ -45,7 +45,7 @@
     "full_padded_tile_LDSM",
     "masked_global_stores"
   ],
-  "model_scope": "Price shared write+read bytes at existing HWSpec capacity after matrix completion. Preserve coarse operand SMEM proxy and replace its valid-output bytes once, not duplicate them. Conversion, bank conflict and barrier service remain unpriced.",
+  "model_scope": "Price packed FP32-to-BF16 conversion as source-counted warp-issue work, then shared write+read bytes at existing HWSpec capacity after matrix completion. Preserve coarse operand SMEM proxy and replace its valid-output bytes once, not duplicate them. Conversion execution capacity, bank conflict and barrier service remain unpriced.",
   "excluded": [
     "No standalone output-tail event delta is transplanted",
     "No1.5x output transaction multiplier",

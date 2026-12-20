@@ -47,6 +47,7 @@ from src.kernel.model_contract import (
     PipelineTaskSequenceDemand,
     PipelineWorkPlan,
     MEMORY_DEPENDENCY_TASK_INCREMENT_SERVICE,
+    GLOBAL_STORE_COMPLETION_SERVICE,
     SOURCE_BOUND_L2_READ_TRANSACTIONS_PER_WARP_PARAMETER,
     SOURCE_BOUND_L2_READ_WARPS_PER_CTA_PARAMETER,
     SOURCE_BOUND_GPU_NORM_CTA_PIPELINE_PARAMETER,
@@ -736,14 +737,86 @@ def _moe_routing_global_atomic_service(
     if experts not in _MOE_ROUTING_GLOBAL_ATOMIC_SERVICES:
         return None
     expected_grid = min(math.ceil(routed_items / 256), 65535)
+    # The CUDA0.30 source uses blockIdx.y/gridDim.y, with gridDim.x=1.
+    # Its linear CTA sequence is identical to the older x-only launch.
+    # Preserve the measured CTA count and saturation scope; do not accept
+    # a genuinely multidimensional grid just because its product matches.
     if (expected_grid < hardware.num_compute_units
-            or kernel.launch.grid != (expected_grid, 1, 1)
+            or kernel.launch.grid not in ((expected_grid, 1, 1), (1, expected_grid, 1))
             or kernel.launch.block != (256, 1, 1)):
         return None
     service = _MOE_ROUTING_GLOBAL_ATOMIC_SERVICES[experts]
     if not _has_compute_service(hardware, "compute_alu", service):
         return None
     return service
+
+
+def _moe_align_shared_atomic_floor_ns(kernel, hardware):
+    """Return the independent E128 shared-atomic floor for ordinary alignment."""
+    if kernel.variant != "moe_align":
+        return None
+    rate = hardware.moe_align_shared_atomic_e128_ops_per_s
+    if rate is None:
+        return None
+    if (_shape(kernel, "experts") != 128
+            or kernel.launch.grid != (2, 1, 1)
+            or kernel.launch.block != (1024, 1, 1)):
+        return None
+    from src.kernel.memory_fused_moe import has_moe_alignment_source
+    if not has_moe_alignment_source(kernel, hardware):
+        return None
+    routed_items = _shape(kernel, "tokens") * _shape(kernel, "topk")
+    return routed_items / rate * 1e9
+
+
+def _moe_align_fill_floor_ns(kernel, hardware):
+    """Return the independent one-CTA sorted-ID fill floor."""
+    if kernel.variant != "moe_align":
+        return None
+    rate = hardware.moe_align_fill_bytes_per_s
+    if rate is None or kernel.launch.grid != (2, 1, 1) or kernel.launch.block != (1024, 1, 1):
+        return None
+    from src.kernel.memory_fused_moe import has_moe_alignment_source
+    if not has_moe_alignment_source(kernel, hardware):
+        return None
+    from src.kernel.memory_access_builder import moe_alignment_prediction_work
+    capacity = moe_alignment_prediction_work(kernel, hardware)["capacity"]
+    if capacity is None:
+        return None
+    return capacity * 4 / rate * 1e9
+
+
+def _moe_activation_mixed_stream_floor_ns(kernel, hardware):
+    """Return the exact-geometry independent memory-stream floor."""
+    if kernel.variant != "moe_act_and_mul" or kernel.launch.algorithm != "observed_moe_aux:moe_act_and_mul":
+        return None
+    rates = hardware.moe_activation_mixed_stream
+    if rates is None:
+        return None
+    key = (kernel.launch.grid_size, kernel.launch.block_size)
+    if key not in rates:
+        return None
+    elements = _shape(kernel, "tokens") * _shape(kernel, "topk") * _shape(kernel, "intermediate")
+    return 6 * elements / rates[key] * 1e9
+
+
+def _attach_moe_align_shared_atomic_floor(inp, kernel, hardware):
+    floor_ns = _moe_align_shared_atomic_floor_ns(kernel, hardware)
+    fill_ns = _moe_align_fill_floor_ns(kernel, hardware)
+    if floor_ns is None and fill_ns is None:
+        return inp
+    floors = tuple(value for value in (floor_ns, fill_ns) if value is not None)
+    limitations = inp.limitations
+    if floor_ns is not None:
+        limitations += ("moe_align_E128_shared_atomic_independent_capacity_floor",)
+    if fill_ns is not None:
+        limitations += ("moe_align_single_CTA_fill_independent_capacity_floor",)
+    limitations += ("moe_align_prefix_and_dual_CTA_schedule_remain_unbound",)
+    updated = max(floors)
+    return dataclasses.replace(inp,
+        execution_time_floor_ns=(updated if inp.execution_time_floor_ns is None
+            else max(updated, inp.execution_time_floor_ns)),
+        limitations=limitations)
 
 
 def _cann_swiglu_service_demands(
@@ -1338,6 +1411,7 @@ def _attach_linear_vector_dependency_path(
         inp: PredictionInput, hardware, *, name: str,
         compute_roles: Tuple[str, ...],
         additional_dependent_reads: int = 0,
+        global_store_completion_ns: Optional[float] = None,
         dependent_task_stages: int = 0,
         include_memory_services: bool = True,
         stream_data_services: bool = False,
@@ -1417,6 +1491,8 @@ def _attach_linear_vector_dependency_path(
             services.append(f"compute:{role}")
     if include_memory_services and write_path_name in path_names:
         services.append(f"memory:{write_path_name}")
+    if global_store_completion_ns is not None:
+        services.append(GLOBAL_STORE_COMPLETION_SERVICE)
     if not services:
         raise ValueError(
             "analytical Vector dependency path has no positive service")
@@ -1452,6 +1528,7 @@ def _attach_linear_vector_dependency_path(
             "analytical dependency path must be attached exactly once")
     return dataclasses.replace(
         inp,
+        global_store_completion_ns=global_store_completion_ns,
         dependency_paths=(AnalyticalDependencyPath(
             name=name,
             services=tuple(services),
@@ -13759,6 +13836,66 @@ def _attach_a800_fp16_rmsnorm_single_cta_completion_floor(
     return dataclasses.replace(inp, execution_time_floor_ns=floor_ns)
 
 
+def _fa3_prepare_divide_dependency(inp, kernel, hardware):
+    """Compose the entry barrier and dynamic split's serial dependencies.
+
+    Its five-level down-shuffle/add reduction is projected onto the existing
+    five-level up-shuffle/add dependency service: direction and lane mapping
+    remain an explicit source transfer approximation. CTA barriers use only
+    the independently measured 128-thread geometry. Warps run concurrently;
+    no measured scan/division throughput or full scheduler price is inferred.
+    """
+    bound = kernel.attributes["num_splits_static"]
+    limitations = inp.limitations
+    if bound is None:
+        limitations += (
+            "fa3_prepare_static_split_bound_unknown_integer_dependency_unpriced",)
+    dynamic = (bound is not None and bound > 1
+               and kernel.launch.grid_size == 1)
+    if not dynamic and kernel.launch.block_size != 128:
+        return dataclasses.replace(inp, limitations=limitations)
+    dependency_cycles = 0.0
+    if dynamic:
+        integer = hardware.warp_integer_dependencies
+        if integer is None:
+            raise NotImplementedError(
+                "FA3 prepare division requires independent integer dependency evidence")
+        dependency_cycles = (integer["inclusive_scan_cycles"]
+                             + 2 * integer["signed_divide_cycles"])
+        limitations += (
+            "fa3_prepare_two_runtime_INT32_divides_at_independent_dependency_cycles",
+            "fa3_prepare_five_shuffle_add_levels_at_independent_warp_dependency_service",
+            "fa3_prepare_shuffle_direction_and_lane_mapping_transfer_is_approximate",
+            "fa3_prepare_integer_concurrent_warp_throughput_and_native_composition_partial",)
+    # The first barrier publishes the shared total's zero initialization.
+    # It precedes the split branch, including static-one and unknown bounds.
+    # The second follows per-warp sums and shared atomics, before the total
+    # can feed the two runtime quotients. No 128-thread price is borrowed for
+    # a 32/64/256/... thread CTA. Atomics and FP division remain unpriced.
+    barrier_limit = "fa3_prepare_CTA_barrier_latency_unbound_outside_128_threads"
+    if kernel.launch.block_size == 128:
+        reduction = hardware.register_reduction_dependency_cycles
+        if reduction is None or reduction["threads_per_cta"] != 128:
+            raise NotImplementedError("FA3 prepare requires 128-thread CTA barrier evidence")
+        services = {entry["cta_barrier_cycles"] for entry in reduction["entries"]}
+        if len(services) != 1:
+            raise ValueError("FA3 prepare requires one common isolated CTA barrier service")
+        dependency_cycles += (2 if dynamic else 1) * next(iter(services))
+        barrier_limit = (
+            "fa3_prepare_two_CTA_barriers_at_independent_128_thread_service"
+            if dynamic else
+            "fa3_prepare_entry_CTA_barrier_at_independent_128_thread_service")
+    # Resolve the existing read -> ALU -> write path once, then compose the
+    # new serial latency. The execution floor excludes any outer dispatch;
+    # the formula therefore retains launch submission exactly once.
+    base = PerformanceFormula(hardware).predict_kernel(inp)
+    execution_s = base.t_total_s - base.t_launch_s
+    floor_ns = (execution_s + dependency_cycles / inp.sm_freq_hz) * 1e9
+    return dataclasses.replace(
+        inp, execution_time_floor_ns=floor_ns,
+        limitations=limitations + (barrier_limit,))
+
+
 def _regular_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float]:
     inp, compulsory = _regular_model_body(kernel, hardware)
     if kernel.launch.algorithm == "vllm_0_11_sm90_add_rmsnorm_geometry_partial":
@@ -13798,8 +13935,8 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
             read_bytes, write_bytes = 2 * (batch + 1) * 4, 3 * batch * 4
         # Four source-invariant scalar operations per batch: the two
         # cumulative-length differences, packed-Q scaling, and M*N block
-        # product. Division, selection and warp-reduction dependency service
-        # remain unbound; this is an explicitly partial setup estimate.
+        # product. Runtime signed division is composed separately below;
+        # selection and warp-reduction service remain partial.
         flops = {"compute_tensor": 0.0, "compute_fma": 0.0,
                  "compute_reduction": 0.0, "compute_alu": float(batch * 4),
                  "compute_sfu": 0.0}
@@ -13808,10 +13945,16 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
             write_bytes=write_bytes, flops=flops)
         inp = _input(kernel, hardware, demand, write_bytes=write_bytes,
                      phase_blueprint=None, operator_aux=True)
+        inp = _attach_linear_vector_dependency_path(
+            inp, hardware, name="fa3_prepare_metadata",
+            compute_roles=("compute_alu",), support_level="partial",
+            additional_limitations=(
+                "fa3_prepare_metadata_read_compute_write_is_an_aggregate_source_path",))
+        inp = _fa3_prepare_divide_dependency(inp, kernel, hardware)
         return dataclasses.replace(
             inp, support_level="partial",
             limitations=inp.limitations + (
-                "fa3_prepare_integer_division_and_warp_shuffle_service_unbound",)), read_bytes + write_bytes
+                "fa3_prepare_fast_divmod_float_divide_and_shared_atomic_service_unbound",)), read_bytes + write_bytes
     if variant == "qkv_rmsnorm_rope":
         marker = SOURCE_VLLM_ASCEND_SPLIT_QKV_RMSNORM_ROPE_PROGRAM_PARAMETER
         if kernel.launch.parameters[marker] != 1.0:
@@ -15792,9 +15935,12 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
         program = fp8_group_quant_memory_access_program(kernel, hardware)
         read_bytes, write_bytes = fp8_group_quant_source_demands(program)
         read, write = float(read_bytes), float(write_bytes)
-        flops = {"compute_tensor": 0, "compute_fma": float(elements),
-                 "compute_alu": float(2 * elements),
-                 "compute_sfu": float(groups)}
+        fused_silu = kernel.launch.algorithm.startswith(
+            "vllm_0_30_sm90_silu_mul_group128_fp8_quant_")
+        flops = {"compute_tensor": 0,
+                 "compute_fma": float((4 if fused_silu else 1) * elements),
+                 "compute_alu": float((5 if fused_silu else 2) * elements),
+                 "compute_sfu": float(groups + (2 * elements if fused_silu else 0))}
         return _input(
             kernel, hardware,
             _vector_demand(
@@ -15879,6 +16025,11 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
                 read,write=float(source['read_bytes']),float(source['write_bytes'])
             dram_read = read if partial_dram_element_bytes == partial_element_bytes else 0.0
             arithmetic = float(elements * (split_k - 1))
+            if (partial_element_bytes == 4
+                    and "warp_instructions_lower_bound" in kernel.launch.parameters):
+                # The retained FP32-partial program starts at zero and then
+                # multiplies by runtime alpha: S adds plus one multiplication.
+                arithmetic = float(elements * (split_k + 1))
             total = dram_read + write
         elif variant == "gemm_elementwise":
             from src.kernel.memory_access_builder import scalar_prediction_work
@@ -15926,11 +16077,12 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
             if (hardware.kernel_memory_model != "gpu_mshr"
                     or hardware.parallel_width != 32
                     or kernel.launch.block != (32, 16, 1)
-                    or partial_element_bytes != 2
-                    or partial_dram_element_bytes != 0):
+                    or partial_element_bytes not in (2, 4)
+                    or (partial_element_bytes == 2 and partial_dram_element_bytes != 0)
+                    or (partial_element_bytes == 4 and partial_dram_element_bytes not in (0, 4))):
                 raise ValueError(
-                    "source-bound GEMM reducer requires the CUDA warp32 FP16 "
-                    "output-dtype ABI")
+                    "source-bound GEMM reducer requires the CUDA warp32 "
+                    "partial ABI and explicit DRAM width")
             if elements % 32 != 0:
                 raise ValueError(
                     "source-bound GEMM reducer requires complete warp "
@@ -15940,12 +16092,24 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
             row_iterations_per_warp = math.ceil(
                 output_warp_programs
                 / (kernel.launch.grid_size * physical_warps_per_cta))
-            active_warps_per_cta = math.ceil(
-                output_warp_programs
-                / (kernel.launch.grid_size * row_iterations_per_warp))
+            if partial_element_bytes == 4:
+                columns = 32 * kernel.launch.grid[0]
+                if elements % columns:
+                    raise ValueError("SM90 reducer source requires complete rows")
+                rows = elements // columns
+                if (kernel.launch.grid[2] != 1
+                        or kernel.launch.grid[1] > math.ceil(rows / physical_warps_per_cta)):
+                    raise ValueError("SM90 reducer source requires a nonempty 2D row grid")
+                active_warps_per_cta = min(rows, physical_warps_per_cta)
+            else:
+                active_warps_per_cta = math.ceil(
+                    output_warp_programs
+                    / (kernel.launch.grid_size * row_iterations_per_warp))
             expected_transactions = (
-                2 * split_k * row_iterations_per_warp)
-            if split_k == 3:
+                partial_element_bytes * split_k * row_iterations_per_warp)
+            if partial_element_bytes == 4:
+                expected_warp_instructions = output_warp_programs * (2 * split_k + 3)
+            elif split_k == 3:
                 expected_warp_instructions = output_warp_programs * 82
             else:
                 expected_warp_instructions = (
@@ -15970,15 +16134,67 @@ def _regular_model_body(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, 
                 split_read_groups += groups
             if remaining_splits:
                 split_read_groups += 1
+                if partial_element_bytes == 4 and remaining_splits > 1:
+                    # In the retained SM90 tail, the first LDG/FADD reuses
+                    # R10 before issuing the remaining one/two partial reads.
+                    split_read_groups += 1
             dependent_reads = (
                 split_read_groups * row_iterations_per_warp - 1)
+            store_completion_ns = None
+            store_profile = hardware.ordinary_u16_store_completion
+            if (partial_element_bytes == 4 and kernel.dtype == "fp16"
+                    and kernel.launch.block == (32, 16, 1)
+                    and store_profile is not None
+                    and kernel.launch.grid_size <= store_profile["maximum_grid_size"]
+                    and kernel.launch.block_size == store_profile["threads_per_cta"]
+                    and DTYPE_BYTES[kernel.dtype] == store_profile["element_bytes"]):
+                store_completion_ns = store_profile["completion_ns"]
             resource_input = _attach_linear_vector_dependency_path(
                 resource_input,
                 hardware,
-                name="cublaslt_output_dtype_split_k_reduce",
+                name=("cublaslt_fp32_partial_split_k_reduce" if partial_element_bytes == 4
+                    else "cublaslt_output_dtype_split_k_reduce"),
                 compute_roles=("compute_fma", "warp_issue"),
                 additional_dependent_reads=dependent_reads,
+                global_store_completion_ns=store_completion_ns,
                 support_level="partial",
+            )
+            if partial_element_bytes == 4:
+                resource_input = dataclasses.replace(resource_input,
+                    limitations=resource_input.limitations + (
+                        "sm90_reducer_parameter_address_control_and_pack_services_unpriced",
+                        "sm90_reducer_tail_row_imbalance_unmodeled",
+                        "sm90_reducer_retained_entry_program_not_binary_provider_certified",))
+                if store_completion_ns is not None:
+                    resource_input = dataclasses.replace(resource_input,
+                        limitations=resource_input.limitations + (
+                            "ordinary_u16_store_completion_optimistic_launch_envelope",
+                            "store_probe_shared_and_register_footprint_differs_from_reducer",))
+                else:
+                    resource_input = dataclasses.replace(resource_input,
+                        limitations=resource_input.limitations + (
+                            "ordinary_u16_store_completion_outside_measured_profile",))
+        if (variant == "gemm_reduce"
+                and not present_source_reducer_parameters
+                and kernel.launch.algorithm in (
+                    "observed_gemm_aux:gemm_reduce",
+                    "logical_gemm_aux:gemm_reduce")
+                and hardware.kernel_memory_model == "gpu_mshr"):
+            # A partial output must arrive before its sum can be published.
+            # Keep all split reads concurrent: the mathematical reduction
+            # does not prove one serialized memory round trip per split.
+            # This aggregate path needs only the existing hierarchy latency
+            # and complete read/add/write work, not a native instruction ABI.
+            resource_input = _attach_linear_vector_dependency_path(
+                resource_input, hardware,
+                name="gemm_partial_reduce",
+                compute_roles=("compute_fma",),
+                additional_dependent_reads=1,
+                support_level="partial",
+                additional_limitations=(
+                    "gemm_reducer_aggregate_load_add_store_dependency",
+                    "gemm_reducer_native_instruction_schedule_unavailable",
+                ),
             )
         if (variant == "gemm_reduce"
                 and kernel.launch.algorithm
@@ -16760,7 +16976,7 @@ def _moe_aux_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float
             flops = {
                 "compute_tensor": 0,
                 "compute_fma": 3.0 * output_elements,
-                "compute_alu": 0,
+                "compute_alu": 3.0 * output_elements,
                 "compute_sfu": 2.0 * output_elements,
             }
     elif variant == "moe_silu":
@@ -16830,7 +17046,15 @@ def _moe_aux_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float
             from src.kernel.memory_access_builder import moe_alignment_memory_access_program,moe_alignment_prediction_work
             source=(moe_alignment_prediction_work(kernel,hardware) if variant=='moe_align' else
                 moe_alignment_source_demands(moe_alignment_memory_access_program(kernel,hardware),expected_kernel=kernel))
-            routed_items=source['routed_items'];total=float(source['legacy_aggregate_read_price_bytes'])
+            routed_items=source['routed_items']
+            if variant=='moe_align' and source['capacity'] is not None:
+                source=moe_alignment_source_demands(
+                    moe_alignment_memory_access_program(kernel,hardware),expected_kernel=kernel)
+                source_read_bytes=float(source['read_bytes'])
+                source_write_bytes=float(source['write_bytes'])
+                total=source_read_bytes+source_write_bytes
+            else:
+                total=float(source['legacy_aggregate_read_price_bytes'])
         else:
             from src.kernel.memory_access_builder import logical_interface_memory_access_program
             from src.kernel.memory_path_solver import logical_interface_source_bytes
@@ -16887,7 +17111,10 @@ def _moe_aux_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float
         if has_moe_count_sort_source(kernel,hardware):
             from src.kernel.memory_access_builder import moe_count_sort_memory_access_program
             work=moe_count_sort_source_demands(moe_count_sort_memory_access_program(kernel,hardware),expected_kernel=kernel)
-            routed_items=work['routed_items'];total=float(work['legacy_aggregate_read_price_bytes'])
+            routed_items=work['routed_items']
+            source_read_bytes=float(work['read_bytes'])
+            source_write_bytes=float(work['write_bytes'])
+            total=source_read_bytes+source_write_bytes
         else:
             routed_items=tokens*topk
             total=sum(_logical_moe_traffic(kernel,hardware))
@@ -17006,6 +17233,12 @@ def _moe_aux_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float
     additional_limitations = (
         limitation_extensions[variant]
         if variant in limitation_extensions else ())
+    if source_read_bytes is not None and variant == 'moe_align':
+        additional_limitations += ('moe_align_source_global_read_write_traffic',)
+    if source_read_bytes is not None and variant == 'moe_count_and_sort':
+        additional_limitations += ('moe_count_sort_source_global_read_write_traffic',)
+    if variant == 'moe_act_and_mul' and not uses_scalar_round_service:
+        additional_limitations += ('moe_activation_source_BF16_conversion_work',)
     if variant == 'moe_range' and not has_cann_moe_range_source(kernel,hardware):
         additional_limitations += ('cann_range_public_storage_ABI_unbound_on_undeclared_launch',)
     if variant == 'moe_range':
@@ -17062,6 +17295,14 @@ def _moe_aux_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float
             include_memory_services=False,
             support_level="partial",
         )
+    if variant == "moe_act_and_mul":
+        mixed_floor = _moe_activation_mixed_stream_floor_ns(kernel, hardware)
+        if mixed_floor is not None:
+            resource_input = dataclasses.replace(resource_input,
+                execution_time_floor_ns=(mixed_floor if resource_input.execution_time_floor_ns is None
+                    else max(mixed_floor, resource_input.execution_time_floor_ns)),
+                limitations=resource_input.limitations + (
+                    "moe_activation_exact_mixed_stream_independent_capacity_floor",))
     if (variant == "moe_act_and_mul"
             and uses_scalar_round_service):
         resource_input = _attach_silu_semantic_dependency_path(
@@ -18762,7 +19003,10 @@ def kimi_k3_kda_decode_logical_work(kernel: KernelSpec):
     All declared rows are active and select different positive state slots.
     State index 0/padding, speculation, RecoverSSM, prefix checkpointing,
     prefill and native/FlashInfer backends are separate source programs.
-    Recurrent head math is counted once, excluding repeated BV32 CTA work.
+    H64 is an explicit operator geometry, not a Kimi checkpoint/TP claim.
+    Recurrence retains all four BV32 programs' Q/K/gate/parameter work;
+    each program owns a distinct V slice, so state work is not repeated.
+    Arithmetic counts are mathematical operations, not compiler issue counts.
     """
     if (kernel.kind is not KernelKind.VECTOR or kernel.variant != "kimi_k3_kda_decode"
             or kernel.execution_support != "unsupported" or kernel.launch is not None):
@@ -18788,7 +19032,7 @@ def kimi_k3_kda_decode_logical_work(kernel: KernelSpec):
         operand("conv_history_for_dot", "bf16", 9 * values, "read")
         operand("conv_history_for_shift", "bf16", 6 * values, "read")
         operand("conv_weight", "fp32", 4 * channels, "read")
-        operand("conv_state_indices", "int32", rows, "read")
+        operand("conv_state_indices", "int32", rows * -(-channels // 256), "read")
         operand("updated_conv_history", "bf16", 9 * values, "write")
         operand("post_conv_qkv", "bf16", 3 * values, "write")
         # Four source acc+=x*w, then acc/(1+exp(-acc)).
@@ -18799,20 +19043,24 @@ def kimi_k3_kda_decode_logical_work(kernel: KernelSpec):
         aliases = (("conv_history_for_dot", "updated_conv_history"),)
     elif stage == "recurrent":
         state_values = values * dim
-        operand("post_conv_qkv", "bf16", 3 * values, "read")
-        operand("raw_gate", "bf16", values, "read")
-        operand("raw_beta", "bf16", head_rows, "read")
-        operand("A_log", "fp32", heads, "read")
-        operand("dt_bias", "fp32", heads * dim, "read")
-        operand("state_indices", "int32", rows, "read")
+        partitions = -(-dim // 32)
+        operand("post_conv_qkv", "bf16", (2 * partitions + 1) * values, "read")
+        operand("raw_gate", "bf16", partitions * values, "read")
+        operand("raw_beta", "bf16", partitions * head_rows, "read")
+        operand("A_log", "fp32", partitions * head_rows, "read")
+        operand("dt_bias", "fp32", partitions * values, "read")
+        operand("state_indices", "int32", partitions * head_rows, "read")
         operand("recurrent_state", "fp32", state_values, "read")
         operand("updated_recurrent_state", "fp32", state_values, "write")
         operand("recurrent_output", "bf16", values, "write")
         # H'=exp(g)*H + beta*(v-H_decay*k) outer k; o=H'*q.
         # Includes Q/K L2 normalization and bounded gate/beta sigmoids.
-        fma = 6 * state_values + 9 * values + head_rows
-        sfu = 5 * values + 5 * head_rows
-        alu = values + head_rows
+        # State decay S, residual dot/subtract 2S, outer update 2S,
+        # output dot 2S-V and beta multiply V: total 7S.
+        # Q/K normalization and bounded gate/beta are repeated per BV32 CTA.
+        fma = 7 * state_values + partitions * (9 * values + head_rows)
+        sfu = partitions * (5 * values + 5 * head_rows)
+        alu = partitions * (values + head_rows)
         source = "vllm/models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:fused_recurrent_kda_packed_decode_kernel"
         launch = {"grid": (4, head_rows, 1), "bk": 128, "bv": 32, "num_warps": 4, "num_stages": 2}
         aliases = (("recurrent_state", "updated_recurrent_state"),)
@@ -18825,7 +19073,7 @@ def kimi_k3_kda_decode_logical_work(kernel: KernelSpec):
     elif stage == "output_norm":
         operand("core_attn_out", "bf16", values, "read")
         operand("output_gate", "bf16", values, "read")
-        operand("norm_weight", "bf16", dim, "read")
+        operand("norm_weight", "bf16", -(-head_rows // 16) * dim, "read")
         operand("normalized_core_attn_out", "bf16", values, "write")
         operand("rstd", "fp32", head_rows, "write")
         fma, sfu, alu = 6 * values + head_rows, 2 * values + 2 * head_rows, values
@@ -18845,9 +19093,9 @@ def kimi_k3_kda_decode_logical_work(kernel: KernelSpec):
         "limitations": (
             "explicit_ordinary_triton_one_token_decode_not_observed_backend_selection",
             "bf16_conv_history_and_fp32_recurrent_state_auto_cache_scenario",
-            "mathematical_head_work_excludes_repeated_bv32_cta_reductions_gate_work_and_masked_lanes",
+            "all_bv32_program_qk_gate_work_and_state_decay_retained_masked_lanes_excluded",
             "logical_transcendental_operations_not_compiler_instruction_or_sfu_issue_counts",
-            "parameter_extent_once_explicit_convolution_tensor_reload_roles_not_observed_dram",
+            "source_program_operand_reads_include_repeated_parameters_not_observed_dram",
             "output_norm_rstd_write_retained_final_core_copy_is_in_place_alias",
             "state_pool_indices_declared_not_scheduler_observation_no_provider_runtime_or_prefill_acceptance"),
     }
@@ -21870,6 +22118,9 @@ class VectorPredictor(KernelPredictor):
 
     def analytical_without_launch(self, kernel: KernelSpec, hardware):
         """Performance-only models do not execute or inspect tensor values."""
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if ("source_component" in kernel.attributes
                 and kernel.attributes["source_component"] == "vllm_0_30_kimi_k3_triton_chunk"):
             inp, _ = kimi_k3_kda_chunk_stage_source_input(kernel, hardware)
@@ -21950,9 +22201,13 @@ class VectorPredictor(KernelPredictor):
             work = cann_normalization_source_demands(normalization_memory_access_program(execution,hardware))
             with cann_normalization_source_work(execution,work):
                 return _model(kernel,hardware)
-        return _model(kernel, hardware)
+        inp, compulsory = _model(kernel, hardware)
+        return _attach_moe_align_shared_atomic_floor(inp, kernel, hardware), compulsory
 
     def roofline_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if hardware.supports_source_contract("deepseek_v4_portable_roofline"):
             if kernel.variant == "dsv4_short_context_topk":
                 work = dsv4_short_context_topk_source_work(kernel)
@@ -22328,7 +22583,8 @@ class VectorPredictor(KernelPredictor):
             work = cann_normalization_source_demands(normalization_memory_access_program(execution,hardware))
             with cann_normalization_source_work(execution,work):
                 return self._cached_forward_resource_input(kernel,hardware)
-        return self._cached_forward_resource_input(kernel,hardware)
+        inp, compulsory = self._cached_forward_resource_input(kernel, hardware)
+        return _attach_moe_align_shared_atomic_floor(inp, kernel, hardware), compulsory
 
     def _cached_forward_resource_input(self, kernel: KernelSpec, hardware):
         """Return this exact spec's compact analytical input for one caller."""

@@ -14,7 +14,7 @@
   "composition": "maximum_with_same_source_queue_pair_memory_capacity_time",
   "source_chain": {
     "reference": "microbench/ascend_910b/references/reshape_and_cache_cann_8_5_1.json",
-    "reference_sha256": "2d525641ea5b8c9d2607c09f6e3da0d07aafcffc94ac2f0068fc368e7e0f9a24",
+    "reference_sha256": "6bae8fdd0cf09a68c364fe6034d545d8f8d72627e49044aa93dadda98723ba60",
     "conclusion": "CANN 8.5.1 ProcessKVUnequal allocates independent two-slot TQueBind queues for K and V, then invokes CopyToCache for K followed by V on every token. Each CopyToCache executes AllocTensor, GM-to-UB DataCopy, EnQue, DeQue, UB-to-GM DataCopy, and FreeTensor. The maximum worker owns 22 tokens for the canonical 1024-token, 48-AIV launch."
   },
   "request_contract": {
@@ -29,17 +29,17 @@
     "warmup": "one untimed identical queue program on a disjoint address half before the measured launch"
   },
   "device": {
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 7,
     "logical_device_id": 0,
     "model": "910B2",
     "pci_bus_id": "0000:42:00.0"
   },
   "capture": {
-    "owner": "kernel-accuracy-vector",
+    "owner": "capture-owner-4c0f2645f650",
     "date": "2026-09-06",
-    "source_snapshot_path": "/gpfs/midlayer_yxh/source_snapshots/reshape_cache_key202_repeated_pair_warmisolated_195cd107_20260906",
+    "source_snapshot_path": "/capture-workspace/source_snapshots/reshape_cache_key202_repeated_pair_warmisolated_195cd107_20260906",
     "build_command": "source /usr/local/Ascend/ascend-toolkit/set_env.sh; cmake -S <snapshot>/microbench/ascend_910b/operators/kv_cache/reshape_cache_key202_repeated_pair -B <snapshot>/build -DASCEND_HOME_PATH=/usr/local/Ascend/cann-8.5.1 -DSOC_VERSION=Ascend910B2; cmake --build <snapshot>/build -j1",
     "runner_command": "python3 <snapshot>/microbench/ascend_910b/operators/kv_cache/reshape_cache_key202_repeated_pair/reshape_cache_key202_repeated_pair_runner.py --binary <snapshot>/build/reshape_cache_key202_repeated_pair --device-id 7 --run-id <key202_repeated_pair_warmisolated_195cd107_r1|r2|r3>",
     "report_command": "python3 microbench/ascend_910b/operators/kv_cache/reshape_cache_key202_repeated_pair/reshape_cache_key202_repeated_pair_report.py <run1.csv> <run2.csv> <run3.csv>",
@@ -73,7 +73,7 @@
     "reshape_cache_key202_repeated_pair_kernel.cpp": "04a4b2564c70ba590a8b74f260f1d857c7434dd0249efb6ef3e71a60509bcdbb",
     "reshape_cache_key202_repeated_pair_main.cpp": "25b83ccd15a7bc48aa87d1fe150ecc77b5a845ad21f9b8df71598db4ecdb7867",
     "reshape_cache_key202_repeated_pair_report.py": "f3c3ed18408842fa25344a375494bcc2df12feaaaed5bb237bd49780f3cd0241",
-    "reshape_cache_key202_repeated_pair_runner.py": "be70062ab5893f50199a05e357add525ba3192d64c309a4cc7b7c39c34f5940b"
+    "reshape_cache_key202_repeated_pair_runner.py": "95704707c5931c2e56e60c89676292a70c1a32a6ada4a2590c73596940bcf137"
   },
   "raw_artifacts": [
     {"path": "profiler_output/microbench/ascend_910b/reshape_cache_key202_repeated_pair_warmisolated_195cd107_20260906_d7/run1.csv", "sha256": "a4871bf3481738f71d8e487696058378bd102f716412b7b66cdd5ee4e8d9c7b5", "runner_log_sha256": "6ec2df3f8e70ed1f4ca81de93675d3bd7ab9f875dba4564405546840727f4682"},

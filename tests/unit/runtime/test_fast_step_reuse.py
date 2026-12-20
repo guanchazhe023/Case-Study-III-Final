@@ -7,7 +7,7 @@ from astermind.common.bootstrap import activate
 
 activate()
 from astermind.engine.compute.cell_storage import history_block_hashes
-from astermind.engine.compute.fast_mode.prefix import incremental_hasher
+from astermind.engine.compute.offline.prefix import incremental_hasher
 from astermind.engine.compute.hybrid_session import NativeGroupedSessionControl
 from astermind.engine.compute.latest_vllm_backend import LatestControlPlane
 from astermind.engine.compute.native_cell_storage import StorageControlPlane

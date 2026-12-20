@@ -2733,7 +2733,7 @@
  ],
  "deployment": {
   "device_name": "NVIDIA H200",
-  "python_environment": "/mnt/public/yangxinhao/envs/vllm024",
+  "python_environment": "/capture-public/envs/vllm024",
   "torch_version": "2.11.0+cu129",
   "triton_version": "3.6.0",
   "vllm_tuned_config_folder": null,
@@ -2753,11 +2753,11 @@
  "provenance": {
   "clock_stats": "not applicable: no timed capture",
   "derivation": "microbench/nvidia_h200/operators/fused_moe/derive_fused_moe_tuned_config_reference.py",
-  "derivation_sha256": "29e99509265d4e2de316cbcffeac893833524df3d16fbe04f5d140fc35f475e0",
-  "device": "h200-tmp GPU 0 (CUDA_VISIBLE_DEVICES=0)",
+  "derivation_sha256": "6552548bdc04f9a2c87366bbd812e3f7d0a7e906fb22dcecbec84e99ca0f54e8",
+  "device": "h200-capture-host GPU 0 (CUDA_VISIBLE_DEVICES=0)",
   "git_commit": "eb6e819d712f06b3d068705afe44d5f4edb79b15",
   "raw_local": "profiler_output/microbench/nvidia_h200/wp0_gemm_launch/moe_configs_20260925.json",
-  "raw_remote": "h200-tmp:/mnt/public/yangxinhao/h200_microbench/wp0_launch/moe_configs_20260925.json",
+  "raw_remote": "h200-capture-host:/capture-public/h200_microbench/wp0_launch/moe_configs_20260925.json",
   "raw_sha256": "2ae3da4a61fbf9e402575b2b5ebd5994e6d5dd3f7fd0cc4f865a216c28dbd577",
   "runner": "microbench/nvidia_h200/operators/fused_moe/fused_moe_tuned_config_vllm_0_24_0_runner.py",
   "runner_sha256": "eb4aa08e8248947deeeea7636fa1dc07708925dd9cb26f6665e7e1c392b195b2",
@@ -2766,7 +2766,7 @@
  "schema_version": 1,
  "source": {
   "device_name_rule": "get_config_file_name maps any device whose name contains the token H200 to NVIDIA_H200",
-  "path": "/mnt/public/yangxinhao/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
+  "path": "/capture-public/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
   "resolution_precedence": "get_config override, VLLM_TUNED_CONFIG_FOLDER candidate, bundled config candidate (nearest tuned batch key), get_default_config",
   "sha256": "57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207"
  }

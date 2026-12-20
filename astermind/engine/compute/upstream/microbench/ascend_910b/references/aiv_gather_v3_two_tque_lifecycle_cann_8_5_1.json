@@ -3,7 +3,7 @@
   "hardware_id": "ascend_910b",
   "software_revision": "CANN 8.5.1",
   "capture_baseline": "601311bac4bc984574dec54aa0ea7cdc928a14ef",
-  "capture_source_snapshot": "/gpfs/midlayer_yxh/source_snapshots/vector_gather_two_tque_601311ba_20260908",
+  "capture_source_snapshot": "/capture-workspace/source_snapshots/vector_gather_two_tque_601311ba_20260908",
   "service": "aiv_gather_v3_two_tque_lifecycle",
   "request_size_unit": "source_two_tque_lifecycles",
   "service_time_unit": "ns_per_request_per_aiv",
@@ -30,14 +30,14 @@
     "index_queue_buffer_bytes": 8
   },
   "device": {
-    "host": "910b-1",
-    "container": "yxh_midlayer_serving_910b1",
+    "host": "capture-host-1",
+    "container": "capture-container-2",
     "physical_device_id": 7,
     "model": "910B2",
     "pci_bus_id": "0000:42:00.0"
   },
   "campaign": {
-    "owner": "kernel-accuracy-vector",
+    "owner": "capture-owner-4c0f2645f650",
     "independent_runs": 3,
     "balanced_trials_per_run": 36,
     "amplification_iterations": 64,

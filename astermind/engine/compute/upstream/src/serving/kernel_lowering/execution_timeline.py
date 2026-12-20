@@ -15,8 +15,11 @@ from typing import Mapping, NamedTuple, Tuple
 
 from src.kernel.hardware_spec import HWSpec
 from src.kernel.kernel_spec import KernelKind, KernelPrediction
+from src.kernel.predictors.communication import (
+    BILATERAL_BANDWIDTH_ROLES, NODE_BANDWIDTH_ROLES,
+)
 
-from .kernel_plan import KernelBlockRepeat, KernelPlan
+from .kernel_plan import KernelBlockRepeat, KernelCall, KernelPlan
 from src.serving.host_timing import (
     HostLaunchProfile,
     HostRuntimePrepareProfile,
@@ -24,6 +27,9 @@ from src.serving.host_timing import (
     RuntimeGraphSegmentDescriptor,
 )
 from src.serving.workload.workload_graph import WorkloadGraph, WorkloadKind
+
+
+_BANDWIDTH_SERVICE_ROLES = frozenset((*BILATERAL_BANDWIDTH_ROLES, *NODE_BANDWIDTH_ROLES))
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,9 @@ class ExecutionInterval:
     start_time_s: float
     end_time_s: float
     reserved_resource_ids: Tuple[str, ...] = ()
+    # Relative times and analytical payload bytes in each constant-rate span.
+    # Empty retains the legacy fixed-duration/non-bandwidth contract.
+    bandwidth_segments: Tuple[Tuple[float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.reserved_resource_ids, (list, tuple)):
@@ -353,10 +362,16 @@ class ResourceReservation:
     resource_id: str
     start_time_s: float
     end_time_s: float
+    capacity_fraction: float = 1.0
 
 
 class ExecutionResourceCalendar:
-    """Reserve non-overlapping intervals on deployment-wide transfer resources."""
+    """Reserve exclusive intervals or fractional streaming bandwidth services.
+
+    Bandwidth calls consume residual capacity without changing prior bookings.
+    This deterministic insertion-order policy is not a max-min fair network
+    simulation. Every resource remains bounded by its own physical capacity.
+    """
 
     def __init__(self) -> None:
         self._reservations_by_resource: dict[
@@ -364,6 +379,7 @@ class ExecutionResourceCalendar:
         ] = {}
         self._reservation_starts_by_resource: dict[str, list[float]] = {}
         self._reservation_history: list[ResourceReservation] = []
+        self._fractional_resources: set[str] = set()
 
     @property
     def reservations(self) -> Tuple[ResourceReservation, ...]:
@@ -437,16 +453,84 @@ class ExecutionResourceCalendar:
         if resource_id not in self._reservations_by_resource:
             return start_time_s
         reservations = self._reservations_by_resource[resource_id]
-        starts = self._reservation_starts_by_resource[resource_id]
-        index = bisect_left(starts, start_time_s)
-        if index and start_time_s < reservations[index - 1].end_time_s:
-            start_time_s = reservations[index - 1].end_time_s
-        for reservation in reservations[index:]:
+        if resource_id not in self._fractional_resources:
+            starts = self._reservation_starts_by_resource[resource_id]
+            index = bisect_left(starts, start_time_s)
+            if index and start_time_s < reservations[index - 1].end_time_s:
+                start_time_s = reservations[index - 1].end_time_s
+            reservations = reservations[index:]
+        # Fractional reservations can overlap and nest. An exclusive caller
+        # needs a gap in their union, including earlier long-lived spans.
+        for reservation in reservations:
             if start_time_s + duration_s <= reservation.start_time_s:
                 break
             if start_time_s < reservation.end_time_s:
                 start_time_s = reservation.end_time_s
         return start_time_s
+
+    def reserve_bandwidth(
+        self, service_seconds: Mapping[str, float], earliest_start_time_s: float,
+    ) -> Tuple[float, float, Tuple[Tuple[float, float, float], ...]]:
+        """Book one byte stream against normalized per-resource services.
+
+        A service is bytes / capacity, in seconds at full capacity. Streaming
+        stages overlap, so progress is limited by the minimum residual rate
+        across endpoints and fabric, never by their summed service times.
+        Committed bookings are immutable; later streams may use leftover
+        bandwidth, wait, or change rate at an existing reservation boundary.
+        """
+        if (not isinstance(service_seconds, Mapping) or not service_seconds
+                or any(type(key) is not str or not key for key in service_seconds)):
+            raise ValueError("bandwidth services require non-empty resource IDs")
+        if any(isinstance(value, bool) or not isinstance(value, Real)
+                or not math.isfinite(value) or value <= 0 for value in service_seconds.values()):
+            raise ValueError("bandwidth services must be finite positive seconds")
+        if (isinstance(earliest_start_time_s, bool) or not isinstance(earliest_start_time_s, Real)
+                or not math.isfinite(earliest_start_time_s) or earliest_start_time_s < 0):
+            raise ValueError("bandwidth release must be finite and non-negative")
+        remaining, now, first = 1.0, float(earliest_start_time_s), None
+        pending, segments = [], []
+        while remaining > 0:
+            next_boundary = math.inf
+            residuals = {}
+            for resource in service_seconds:
+                occupied = []
+                for booking in self._reservations_by_resource[resource] if resource in self._reservations_by_resource else ():
+                    if booking.start_time_s <= now < booking.end_time_s:
+                        occupied.append(booking.capacity_fraction)
+                    for boundary in (booking.start_time_s, booking.end_time_s):
+                        if boundary > now:
+                            next_boundary = min(next_boundary, boundary)
+                used = math.fsum(occupied)
+                if used > 1 and not math.isclose(used, 1, rel_tol=1e-12):
+                    raise RuntimeError("resource bookings exceed bandwidth capacity")
+                residuals[resource] = (0.0 if math.isclose(used, 1.0, rel_tol=1e-12)
+                    else max(0.0, 1.0 - used))
+            progress_per_s = min(residuals[key] / service_seconds[key] for key in service_seconds)
+            if progress_per_s == 0:
+                if not math.isfinite(next_boundary):
+                    raise RuntimeError("occupied bandwidth has no release boundary")
+                now = next_boundary
+                continue
+            finish = now + remaining / progress_per_s
+            end = min(finish, next_boundary)
+            if end <= now:
+                raise ArithmeticError("bandwidth interval is below clock resolution")
+            if first is None:
+                first = now
+            fraction = remaining if finish <= next_boundary else (end - now) * progress_per_s
+            segments.append((now, end, fraction))
+            for resource, service in service_seconds.items():
+                pending.append(ResourceReservation(resource, now, end, progress_per_s * service))
+            remaining = 0.0 if finish <= next_boundary else remaining - fraction
+            now = end
+        # Validation and planning precede mutation: malformed demands never
+        # leave half a stream in the shared deployment calendar.
+        for booking in pending:
+            self._fractional_resources.add(booking.resource_id)
+            self._insert_reservation(booking)
+            self._reservation_history.append(booking)
+        return first, now, tuple(segments)
 
     def _insert_reservation(self, reservation: ResourceReservation) -> None:
         resource_id = reservation.resource_id
@@ -464,7 +548,7 @@ class ExecutionResourceCalendar:
 
 
 def call_reserved_resource_ids(call) -> Tuple[str, ...]:
-    """Return every local resource occupied for the full call interval."""
+    """Return resource identities; bandwidth occupancy may be fractional."""
 
     transfer = call.kernel_spec.transfer
     if (HWSpec.source_contract_supported("programmed_mxfp4_fp8_expert_service", call.kernel_spec.hardware_id)
@@ -509,10 +593,38 @@ def call_reserved_resource_ids(call) -> Tuple[str, ...]:
             f"{rank}:{transfer.link}"
             for rank in transfer.participants
             )
+        if transfer.link == "infiniband" and transfer.participant_nic_ids:
+            nodes = dict(zip(transfer.participants, transfer.participant_nic_ids, strict=True))
+            return endpoint_resources + (
+                f"communication:infiniband:node:{nodes[transfer.source_rank]}:tx",
+                f"communication:infiniband:node:{nodes[transfer.destination_rank]}:rx")
         return endpoint_resources + (
             f"communication:fabric:{transfer.resource_id}",)
     return (
         f"pool:{call.pool_name}:rank:{call.rank}:{call.resource}",)
+
+
+def _call_bandwidth_services(call, prediction):
+    values = prediction.t_per_resource
+    if _BANDWIDTH_SERVICE_ROLES.isdisjoint(values):
+        return None
+    transfer = call.kernel_spec.transfer
+    if (call.kernel_spec.kind is not KernelKind.COMMUNICATION
+            or transfer is None or transfer.operation != "send_recv"
+            or transfer.destination_hardware_id is None
+            or transfer.backend != "analytical_roofline_v1" or transfer.link != "infiniband"):
+        raise ValueError("bandwidth service prediction does not bind a bilateral transfer")
+    roles = NODE_BANDWIDTH_ROLES if transfer.participant_nic_ids else BILATERAL_BANDWIDTH_ROLES
+    if set(values) != set(roles):
+        raise ValueError("bandwidth service roles disagree with port placement")
+    if transfer.bytes == 0:
+        if prediction.t_total_s != 0 or any(values.values()):
+            raise ValueError("empty bandwidth call has nonzero service")
+        return None
+    if not math.isclose(max(values.values()), prediction.t_total_s, rel_tol=1e-12, abs_tol=1e-15):
+        raise ValueError("bandwidth service bottleneck disagrees with isolated prediction")
+    return dict(zip(call_reserved_resource_ids(call),
+        (values[role] for role in roles), strict=True))
 
 
 def with_earliest_ready_resource_order(plan, predictions):
@@ -542,6 +654,8 @@ def with_earliest_ready_resource_order(plan, predictions):
             raise ValueError("earliest-ready resource order requires positive finite call durations")
 
     calls = plan.calls
+    if any(_call_bandwidth_services(call, predictions[call.call_id]) is not None for call in calls):
+        raise NotImplementedError("bandwidth calls use the shared capacity calendar, not exclusive resource ordering")
     resources = tuple(call_reserved_resource_ids(call) for call in calls)
     from .timeline_native import native_resource_predecessors
     preceding = native_resource_predecessors(calls, resources, predictions)
@@ -588,12 +702,22 @@ def _common_id_prefix(plan):
     without the prefix (request-scoped nodes) simply shrink it.
     """
 
+    if type(plan) is KernelPlan and "_timeline_common_id_prefix" in plan.__dict__:
+        return plan.__dict__["_timeline_common_id_prefix"]
     ids = [call.call_id for call in plan.calls]
     ids.extend(repeat.block_id for repeat in plan.block_repeats)
     prefix = ids[0]
     for value in ids[1:]:
         while not value.startswith(prefix):
             prefix = prefix[:-1]
+    # KernelPlan is frozen. bind_kernel_specs copies its structural fields
+    # unchanged, including every call/block identifier, so bound plans can
+    # retain this scalar without rewalking the complete model each step.
+    # Subclasses and callback-bearing string IDs keep their ordinary reads.
+    if (type(plan) is KernelPlan and all(type(value) is str for value in ids)
+            and all(type(call) is KernelCall for call in plan.calls)
+            and all(type(repeat) is KernelBlockRepeat for repeat in plan.block_repeats)):
+        object.__setattr__(plan, "_timeline_common_id_prefix", prefix)
     return prefix
 
 
@@ -769,6 +893,13 @@ class _ExperimentCache(OrderedDict):
 
 
 def experiment_cache_scope():
+    # Resolve cleanup owners before model work starts. A first import in
+    # finally can mask the original error or discard an already computed
+    # result if the source checkout becomes unavailable during a long run.
+    # Keep modules, not cache snapshots: routing may initialize its cache
+    # after entry, and that current experiment's entries still need cleanup.
+    from . import timeline_native as native_timeline
+    from src.serving.workload import runtime_inputs as workload_runtime_inputs
     scope = object()
     token = _CACHE_SCOPE.set(scope)
     try:
@@ -780,16 +911,14 @@ def experiment_cache_scope():
         _CACHE_SCOPE.reset(token)
         for name in ("_PLAN_CONTEXTS", "_PLAN_STRUCTURE_KEYS", "_GRAPH_SEGMENT_MAPPINGS", "_RUNTIME_PREPARE_MAPPINGS",
                 "_RUNTIME_GRAPH_SEGMENTS", "_NORMALIZED_GRAPH_SEGMENTS", "_HOST_LANE_PROGRAMS",
-                "_SUMMARY_SCHEDULE_PLANS", "_STATIC_HOST_TIMELINES", "_LAUNCH_GAPS"):
+                "_SUMMARY_SCHEDULE_PLANS", "_STATIC_HOST_TIMELINES", "_LAUNCH_GAPS", "_SUMMARY_PREPARATIONS"):
             cache = globals()[name]
             if type(cache) is _ExperimentCache:
                 cache.clear_scope(scope)
-        from .timeline_native import _HOST_CACHE, _PLAN_CACHE, _ARRAY_CACHE
-        for cache in (_HOST_CACHE, _PLAN_CACHE, _ARRAY_CACHE):
+        for cache in (native_timeline._HOST_CACHE, native_timeline._PLAN_CACHE, native_timeline._ARRAY_CACHE):
             cache.clear_scope(scope)
-        from src.serving.workload.runtime_inputs import _PROFILED_EXPERT_COUNTS
-        if _PROFILED_EXPERT_COUNTS is not None:
-            _PROFILED_EXPERT_COUNTS.clear_scope(scope)
+        if workload_runtime_inputs._PROFILED_EXPERT_COUNTS is not None:
+            workload_runtime_inputs._PROFILED_EXPERT_COUNTS.clear_scope(scope)
 
 
 experiment_cache_scope = contextmanager(experiment_cache_scope)
@@ -1978,6 +2107,7 @@ class _SummarySchedulePlan(NamedTuple):
 
 _SUMMARY_SCHEDULE_PLAN_CACHE_LIMIT = 16
 _SUMMARY_SCHEDULE_PLANS: OrderedDict = _ExperimentCache()
+_SUMMARY_PREPARATIONS: OrderedDict = _ExperimentCache()
 _STATIC_HOST_TIMELINE_CACHE_LIMIT = 16
 _STATIC_HOST_TIMELINES: OrderedDict = _ExperimentCache()
 
@@ -2699,6 +2829,57 @@ def _build_summary_execution_timeline_python(
     )
 
 
+def _summary_preparation_functions():
+    return (_plan_schedule_context, _cached_graph_segment_mapping,
+        _cached_runtime_prepare_mapping, _cached_summary_schedule_plan,
+        _cached_host_lane_program, _cached_launch_gap_by_slot,
+        _cached_static_host_timeline, HostLaunchProfile.service_time_s,
+        HostRuntimePrepareProfile.service_time_s)
+
+
+_SUMMARY_PREPARATION_SOURCE = tuple((function, function.__code__)
+    for function in _summary_preparation_functions())
+
+
+def _summary_preparation_identity(plan, calls, launch, prepare, events, token, segments,
+        mode, origin, floor):
+    """Reuse only the existing source-owned immutable summary inputs."""
+    if (type(plan) is not KernelPlan or plan.memory_context is not None
+            or type(launch) is not dict or type(prepare) is not dict
+            or events is None or token is None
+            or type(segments) is not tuple or len(segments) != 2
+            or type(segments[0]) is not tuple or type(segments[1]) is not str
+            or any(type(segment) is not RuntimeGraphSegmentDescriptor for segment in segments[0])
+            or any(type(name) is not str or type(profile) is not HostLaunchProfile
+                for name, profile in launch.items())
+            or any(type(name) is not str or type(profile) is not HostRuntimePrepareProfile
+                for name, profile in prepare.items())):
+        return None
+    prefix = _common_id_prefix(plan)
+    if segments[1] != prefix:
+        return None
+    structure = _cached_plan_structure_key(plan, calls, prefix)
+    if type(structure) is not _PlanStructureKey:
+        return None
+    functions = _summary_preparation_functions()
+    from types import FunctionType
+    if (len(functions) != len(_SUMMARY_PREPARATION_SOURCE)
+            or any(type(function) is not FunctionType or function is not original
+                or function.__code__ is not code for function, (original, code)
+                in zip(functions, _SUMMARY_PREPARATION_SOURCE, strict=True))):
+        return None
+    key = (structure, prefix, mode, origin == 0.0 and floor == 0.0,
+        id(launch), tuple((name, id(profile)) for name, profile in launch.items()),
+        id(prepare), tuple((name, id(profile)) for name, profile in prepare.items()),
+        id(events), id(token), id(segments[0]),
+        _SUMMARY_PREPARATION_SOURCE)
+    # As in _cached_runtime_prepare_mapping, the retained owner token
+    # attests unchanged normalized events. No float prediction or clock is
+    # stored; retain every identity-bearing object to prevent ID recycling.
+    return key, (launch, tuple(launch.values()), prepare, tuple(prepare.values()),
+        events, token, segments[0]), prefix
+
+
 def build_execution_timeline(
     plan: KernelPlan,
     predictions: Mapping[str, KernelPrediction],
@@ -2792,13 +2973,43 @@ def build_execution_timeline(
             "runtime prepare timing requires Host launch profiles")
     calls = plan.topological_order()
     calls_by_id = {call.call_id: call for call in calls}
+    bandwidth_services = {call.call_id: services for call in calls
+        if (services := _call_bandwidth_services(call, predictions[call.call_id])) is not None}
+    if bandwidth_services and host_launch_profiles is not None:
+        raise NotImplementedError(
+            "bilateral bandwidth contention requires device-only timing; "
+            "Host counterfactual clocks are not bound to the capacity calendar")
+    if bandwidth_services and shared_resource_calendar is None:
+        shared_resource_calendar = ExecutionResourceCalendar()
+    if bandwidth_services and plan.block_repeats:
+        raise NotImplementedError("bilateral bandwidth calls require expanded transfer occurrences")
+    preparation = None
+    if not materialize_timeline_details and shared_resource_calendar is None and not bandwidth_services:
+        preparation = _summary_preparation_identity(plan, calls, host_launch_profiles,
+            host_runtime_prepare_profiles, normalized_runtime_prepare_events,
+            runtime_prepare_events_token, plan_structure_runtime_graph_segments,
+            runtime_graph_mode, origin_time_s, device_floor_s)
+        if preparation is not None and preparation[0] in _SUMMARY_PREPARATIONS:
+            _SUMMARY_PREPARATIONS.move_to_end(preparation[0])
+            _owners, prepared = _SUMMARY_PREPARATIONS[preparation[0]]
+            (schedule_plan, host_lane_program, hardware_by_call_index,
+                eager_service_s_by_hardware, graph_replay_service_s_by_hardware,
+                static_host_timeline, launch_gap_by_slot) = prepared
+            prefix = preparation[2]
+            current_calls = {call.call_id[len(prefix):]: call for call in calls}
+            return _build_summary_execution_timeline(
+                plan, predictions, calls, current_calls, origin_time_s,
+                host_launch_profiles, runtime_graph_mode, host_lane_program,
+                schedule_plan, static_host_timeline, hardware_by_call_index,
+                eager_service_s_by_hardware, graph_replay_service_s_by_hardware,
+                shared_resource_calendar, launch_gap_by_slot, device_floor_s)
     if (not materialize_timeline_details and host_launch_profiles is None
             and not plan.block_repeats and shared_resource_calendar is None and device_floor_s == 0.0):
         schedule_plan = _expanded_device_schedule(plan, calls)
         return _build_summary_execution_timeline(plan, predictions, calls, calls_by_id, origin_time_s,
             None, None, None, schedule_plan, None,
             tuple(call.kernel_spec.hardware_id for call in calls), None, None, None, None, 0.0)
-    if not materialize_timeline_details:
+    if not materialize_timeline_details and not bandwidth_services:
         # Per-step plans are structurally identical except for the embedded
         # schedule-step ID prefix, so all structure-only artifacts are
         # computed once per distinct normalized structure.  The float
@@ -2978,6 +3189,11 @@ def build_execution_timeline(
                     eager_service_s_by_hardware,
                     graph_replay_service_s_by_hardware,
                 )
+        if preparation is not None:
+            _cache_put(_SUMMARY_PREPARATIONS, _PLAN_CONTEXT_CACHE_LIMIT, preparation[0],
+                (preparation[1], (schedule_plan, host_lane_program, hardware_by_call_index,
+                    eager_service_s_by_hardware, graph_replay_service_s_by_hardware,
+                    static_host_timeline, launch_gap_by_slot)))
         return _build_summary_execution_timeline(
             plan,
             predictions,
@@ -3055,6 +3271,7 @@ def build_execution_timeline(
         for resource_id in resources
     }
     interval_times_by_nonrepeated_call = {}
+    bandwidth_segments_by_call = {}
     repeated_interval_times = (
         {
             repeat.block_id: {
@@ -3144,6 +3361,10 @@ def build_execution_timeline(
         nonlocal maximum_end_time_s
         nonlocal maximum_device_end_time_s
         reserved_resource_ids = reserved_resources_by_call[call.call_id]
+        # These identities share capacity through the calendar. Turning
+        # them into whole-call predecessor edges would serialize the fabric
+        # again, even when different endpoints can overlap safely.
+        exclusive_resource_ids = () if call.call_id in bandwidth_services else reserved_resource_ids
         duration_s = predictions[call.call_id].t_total_s
         if host_launch_profiles is not None:
             launch_gap_s = launch_gap_tracker.observe(
@@ -3162,7 +3383,7 @@ def build_execution_timeline(
             device_predecessor_ends = list(device_dependency_ends)
             device_predecessor_ends.extend(
                 predecessor_end
-                for resource_id in reserved_resource_ids
+                for resource_id in exclusive_resource_ids
                 if (predecessor_end := device_resource_predecessor[
                     resource_id]) is not None
             )
@@ -3174,7 +3395,7 @@ def build_execution_timeline(
             device_end_by_key[logical_key] = device_end_time_s
             maximum_device_end_time_s = max(
                 maximum_device_end_time_s, device_end_time_s)
-            for resource_id in reserved_resource_ids:
+            for resource_id in exclusive_resource_ids:
                 device_resource_predecessor[resource_id] = device_end_time_s
         predecessor_causes = {}
         predecessor_states = {}
@@ -3182,7 +3403,7 @@ def build_execution_timeline(
             dependency_key = dependency_state["logical_key"]
             predecessor_causes[dependency_key] = "dependency"
             predecessor_states[dependency_key] = dependency_state
-        for resource_id in reserved_resource_ids:
+        for resource_id in exclusive_resource_ids:
             predecessor = resource_predecessor[resource_id]
             if predecessor is None:
                 continue
@@ -3483,7 +3704,13 @@ def build_execution_timeline(
             host_launch_critical_s = (
                 ready_time_s - critical_prefix_end_s - launch_gap_critical_s)
         earliest_start = ready_time_s
-        if shared_resource_calendar is not None and call.kernel_spec.transfer is not None:
+        if call.call_id in bandwidth_services:
+            start, end, progress = shared_resource_calendar.reserve_bandwidth(
+                bandwidth_services[call.call_id], earliest_start)
+            bandwidth_segments_by_call[call.call_id] = tuple(
+                (a - origin_time_s, b - origin_time_s, fraction * call.kernel_spec.transfer.bytes)
+                for a, b, fraction in progress)
+        elif shared_resource_calendar is not None and call.kernel_spec.transfer is not None:
             start, end = shared_resource_calendar.reserve_many(
                 reserved_resource_ids, earliest_start, duration_s)
         else:
@@ -3535,7 +3762,7 @@ def build_execution_timeline(
             "critical_call_count": critical_call_count + 1,
             "critical_unique": critical_unique,
         }
-        for resource_id in reserved_resource_ids:
+        for resource_id in exclusive_resource_ids:
             resource_predecessor[resource_id] = state
         if host_launch_profiles is not None:
             for lane in call_host_lanes(call):
@@ -3668,6 +3895,7 @@ def build_execution_timeline(
             start_time_s,
             end_time_s,
             reserved_resources_by_call[call.call_id],
+            bandwidth_segments_by_call[call.call_id] if call.call_id in bandwidth_segments_by_call else (),
         ))
     block_repeat_timelines = []
     for repeat in plan.block_repeats:

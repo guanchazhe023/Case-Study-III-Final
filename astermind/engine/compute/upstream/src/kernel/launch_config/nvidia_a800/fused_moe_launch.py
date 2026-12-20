@@ -25,7 +25,7 @@ _PYTORCH_MOE_REDUCE_EVIDENCE_REFERENCE = (
     "microbench/nvidia_a800/references/"
     "pytorch_moe_reduce_vllm_0_11_0_torch_2_8_0.json")
 _PYTORCH_MOE_REDUCE_EVIDENCE_SHA256 = (
-    "c945aa8679bcbad128dad71af20e1359788e444108482fd81f6d81b41a91404b")
+    "33062446fa27ee81684005ffd8d82cd8dd8cf64599bbb9710ffd540bf7860747")
 _A800_TUNED_CONFIG_EVIDENCE_REFERENCE = (
     "microbench/nvidia_a800/references/"
     "fused_moe_tuned_config_vllm_0_11_0_a800.json")

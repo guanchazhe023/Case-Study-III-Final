@@ -56,9 +56,10 @@ def run_single_pool_schedule(
 ) -> ScheduleTrace:
     """Drive the original FIFO clock, optionally submitting pure CPU work early.
 
-    With submit_step_duration, step_duration resolves that step's already
-    submitted result. Unknown device ends remain unknown until resolution;
-    only the known Host submission boundary may advance the clock before it.
+    With submit_step_duration, pure CPU preparation starts early. At FIFO
+    resolution step_duration supplies a duration, or step_execution_at consumes
+    the actual Host/Device origins and supplies both services. Unknown device
+    ends remain unknown; only a known Host boundary may advance the clock.
     """
     if on_step_complete is not None and not callable(on_step_complete):
         raise TypeError("single-pool step-complete callback must be callable")
@@ -81,7 +82,7 @@ def run_single_pool_schedule(
     # future, and gpu_model_runner.py:241-253/261, which records that step's
     # copy event behind its own work. "successor" remains a declared legacy
     # approximation; same-run 910B QPS16/QPS64 device boundaries rule out a
-    # universal successor release. See docs/decisions.md before changing it.
+    # universal successor release; preserve FIFO and graph dependency semantics.
     if async_output_release == "self":
         release_index = 0
     elif async_output_release == "successor":
@@ -91,8 +92,8 @@ def run_single_pool_schedule(
             "single-pool async output release must be 'self' or 'successor', "
             f"got {async_output_release!r}")
     validate_serving_timing_mode(timing_mode)
-    if submit_step_duration is not None and step_execution_at is not None:
-        raise ValueError("deferred duration and source-ordered execution are mutually exclusive")
+    if submit_step_duration is not None and engine_core_worker_call_is_synchronous:
+        raise ValueError("a synchronous EngineCore worker call cannot defer its Host return")
     if submit_step_duration is not None:
         if not callable(submit_step_duration):
             raise TypeError("single-pool duration submit callback must be callable")
@@ -118,6 +119,7 @@ def run_single_pool_schedule(
     worker_ready_s = 0.0
     in_flight: list[_InFlightStep] = []
     pending_update: tuple[_InFlightStep, float] | None = None
+    waiting_for_output = False
     entries: list[ScheduleTraceEntry] = []
     # Closed-loop arrivals pending admission, kept in injection (callback)
     # order.  Admission scans the whole list each pass and takes every
@@ -129,22 +131,36 @@ def run_single_pool_schedule(
     # closed-loop contract is one notification per request lifetime).
     notified_finished: set = set()
 
-    def checked_duration(value):
+    def checked_duration(value, name="duration"):
         if isinstance(value, bool) or not isinstance(value, Real):
-            raise TypeError("predicted step duration must be numeric")
+            raise TypeError(f"predicted step {name} must be numeric")
         if not math.isfinite(value) or value < 0:
-            raise ValueError("predicted step duration must be finite and non-negative")
+            raise ValueError(f"predicted step {name} must be finite and non-negative")
         return float(value)
 
+    def checked_worker_execution(step, start_s, floor_s):
+        duration_s, worker_host_s = step_execution_at(step, start_s, floor_s)
+        duration_s = checked_duration(duration_s)
+        worker_host_s = checked_duration(worker_host_s, "worker Host")
+        if start_s + duration_s < floor_s:
+            raise ValueError("cross-step execution cannot finish before the prior device step")
+        return duration_s, worker_host_s
+
     def resolve_oldest_duration():
-        nonlocal device_ready_s
+        nonlocal device_ready_s, worker_ready_s
         current = in_flight[0]
         if not current.duration_pending:
             return
-        duration = checked_duration(step_duration(current.step))
-        current.execution_start_s = max(
-            current.plan_start_s + current.scheduler_plan_cpu_s + current.engine_submit_host_s,
-            device_ready_s)
+        host_start_s = (current.plan_start_s + current.scheduler_plan_cpu_s
+            + current.engine_submit_host_s)
+        if step_execution_at is None:
+            duration = checked_duration(step_duration(current.step))
+            current.execution_start_s = max(host_start_s, device_ready_s)
+        else:
+            current.execution_start_s = max(host_start_s, worker_ready_s)
+            duration, worker_host_s = checked_worker_execution(
+                current.step, current.execution_start_s, device_ready_s)
+            worker_ready_s = current.execution_start_s + worker_host_s
         current.execution_end_s = current.execution_start_s + duration
         current.execution_wall_s = duration
         current.duration_pending = False
@@ -173,6 +189,7 @@ def run_single_pool_schedule(
             if not in_flight or in_flight[0] is not completed:
                 raise RuntimeError("single-pool Scheduler slot order is inconsistent")
             in_flight.pop(0)
+            waiting_for_output = False
             if on_step_complete is not None:
                 on_step_complete(completed.step, completion_time_s)
             inject_successors(completed.step, completion_time_s)
@@ -245,7 +262,7 @@ def run_single_pool_schedule(
             preplanned_steps = iter(tail_drain(backend))
             preplanned_active = True
 
-        if (pending_update is None and len(in_flight) < depth
+        if (pending_update is None and not waiting_for_output and len(in_flight) < depth
                 and cpu_ready_s <= virtual_time
                 and (preplanned_active or backend.has_work())):
             step = None
@@ -270,6 +287,11 @@ def run_single_pool_schedule(
                 if not in_flight and not exhausted:
                     raise RuntimeError(
                         "backend has work but plan_step returned no step")
+                if in_flight:
+                    # An empty source decision enters future.result(). New
+                    # arrivals may queue, but cannot interrupt that blocking
+                    # call and start another plan before the oldest output.
+                    waiting_for_output = True
             else:
                 deferred = duration_s is None and submit_step_duration is not None
                 if deferred:
@@ -298,7 +320,7 @@ def run_single_pool_schedule(
                 # (input-prep sync, pinned H2D, pre-replay sync wall cost,
                 # sampler/thread submits, queue poll) after planning; the
                 # device start still waits for both the host and the device.
-                if step_execution_at is None:
+                if step_execution_at is None or deferred:
                     execution_start_s = (None if deferred else max(
                         virtual_time + scheduler_plan_cpu_s + engine_submit_host_s,
                         device_ready_s))
@@ -309,19 +331,10 @@ def run_single_pool_schedule(
                     # the preceding Device event while the worker launches
                     # the next step. The callback retains the per-call DAG.
                     execution_start_s = max(virtual_time + scheduler_plan_cpu_s + engine_submit_host_s, worker_ready_s)
-                    duration_s, worker_host_s = step_execution_at(
+                    duration_s, worker_host_s = checked_worker_execution(
                         step, execution_start_s, device_ready_s)
-                    for name, value in (("duration", duration_s),
-                                        ("worker Host", worker_host_s)):
-                        if isinstance(value, bool) or not isinstance(value, Real):
-                            raise TypeError(f"predicted step {name} must be numeric")
-                        if not math.isfinite(value) or value < 0:
-                            raise ValueError(
-                                f"predicted step {name} must be finite and non-negative")
                     execution_end_s = execution_start_s + float(duration_s)
                     worker_ready_s = execution_start_s + float(worker_host_s)
-                    if execution_end_s < device_ready_s:
-                        raise ValueError("cross-step execution cannot finish before the prior device step")
                 in_flight.append(_InFlightStep(
                     step,
                     virtual_time,
@@ -362,9 +375,12 @@ def run_single_pool_schedule(
                         continue
 
         if in_flight and in_flight[0].duration_pending:
-            oldest = in_flight[0]
-            host_boundary = oldest.plan_start_s + oldest.scheduler_plan_cpu_s + oldest.engine_submit_host_s
-            if not (cpu_ready_s > virtual_time and host_boundary >= cpu_ready_s):
+            # A busy EngineCore cannot consume a Device completion yet.
+            # Advance its known Host boundary (or an earlier arrival) first,
+            # then preserve the normal queue-fill priority before resolving
+            # the oldest pure CPU result. Zero-cost Host boundaries still
+            # resolve here, including a potentially zero Device duration.
+            if cpu_ready_s <= virtual_time:
                 resolve_oldest_duration()
 
         if (pending_update is None and in_flight
@@ -415,6 +431,7 @@ def run_single_pool_schedule(
             inject_successors(completed.step, completion_time_s)
             pending_update = None
             in_flight.pop(0)
+            waiting_for_output = False
             continue
 
         next_times = []

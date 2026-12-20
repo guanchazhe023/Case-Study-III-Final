@@ -472,6 +472,22 @@ def _uses_exact_gemv_launch(
     )
 
 
+def _uniform_split_k_padding(kernel: KernelSpec) -> tuple[int, int]:
+    """Logical and physically issued K tiles for an explicit uniform split.
+
+    Other programs retain their established K-work approximation. This is a
+    discrete source policy, never inferred from a duration or a split count.
+    """
+    if "uniform_split_k_tiles" not in kernel.launch.parameters:
+        return (0, 0)
+    tiling = kernel.launch.tiling
+    if tiling is None or tiling.split_k is None:
+        raise ValueError("uniform split-K work requires tiling and split count")
+    tile_k = tiling.tile_shape["k"]
+    k_tiles = kernel.shape["k"] // tile_k
+    return k_tiles, tiling.split_k * ((k_tiles + tiling.split_k - 1) // tiling.split_k)
+
+
 def _logical_execution_geometry(
         kernel: KernelSpec, hardware) -> Tuple[int, float, int]:
     """Return semantic GEMM work plus source-explicit subtile geometry.
@@ -529,19 +545,29 @@ def _cached_raster_tile_program_traffic(
         tile_m: int, tile_n: int, tile_k: int,
         a_element_bytes: int, b_element_bytes: int, c_element_bytes: int,
         split_k: int, accumulate_in_place: bool, units: int,
-        capacity_bytes: int, residency_profile: tuple):
+        capacity_bytes: int, residency_profile: tuple,
+        cluster_m: int, cluster_n: int):
     """Replay one immutable raster program through the shared miss core."""
 
+    # A source-bound cluster job owns one rectangle of output CTA tiles.
+    # Its invariant A/B panels reach L2 once per cluster, so replay that
+    # rectangle as one cache object group, with complete valid global tails.
+    # Tensor work and per-CTA local SMEM remain in their existing owners.
+    tile_m *= cluster_m
+    tile_n *= cluster_n
     m_tiles = math.ceil(rows / tile_m)
     n_tiles = math.ceil(n / tile_n)
     schedule = raster.schedule(m_tiles, n_tiles)
+    resident_workers = units // (cluster_m * cluster_n)
+    if resident_workers <= 0:
+        raise ValueError("raster cluster cannot reside on the declared workers")
     return simulate_gemm_tile_program(
         schedule, m_extent=rows, n_extent=n, k_extent=k,
         tile_m=tile_m, tile_n=tile_n, tile_k=tile_k,
         a_element_bytes=a_element_bytes, b_element_bytes=b_element_bytes,
         c_element_bytes=c_element_bytes, split_k=split_k,
         accumulate_in_place=accumulate_in_place,
-        wave_size=min(len(schedule), units),
+        wave_size=min(len(schedule), resident_workers),
         capacity_bytes=capacity_bytes,
         residency_profile=residency_profile)
 
@@ -585,13 +611,20 @@ def _gpu_raster_tensor_traffic(
     output_element_bytes = (
         partial_element_bytes if partial_element_bytes > 0
         else c_element_bytes)
+    if raster.is_cluster_grouped:
+        cluster_m = int(kernel.launch.parameters["cluster_output_m_tiles"])
+        cluster_n = int(kernel.launch.parameters["cluster_output_n_tiles"])
+        units = min(hardware.num_compute_units, kernel.launch.grid_size)
+    else:
+        cluster_m = cluster_n = 1
+        units = hardware.num_compute_units
     traffic = _cached_raster_tile_program_traffic(
         raster, rows, n, k, tile_m, tile_n, tile_k,
         a_element_bytes, b_element_bytes, output_element_bytes,
         raster.k_slices, accumulate_in_place,
-        int(hardware.num_compute_units),
+        int(units),
         int(hardware.l2_replacement_capacity_bytes),
-        hardware.l2_replacement_residency_profile)
+        hardware.l2_replacement_residency_profile, cluster_m, cluster_n)
     return (
         float(traffic.l2_bytes) * batches,
         float(traffic.dram_bytes) * batches,
@@ -610,6 +643,75 @@ def _gemm_operand_bytes(program, role, operation):
         raise ValueError("GEMM operand projection requires two reads and one output")
     index = {"A": 0, "B": 1, "C": 2}[role]
     return logical_view_unique_bytes(program, accesses[index].view_id, operation)
+
+
+def _cluster_operand_read_bytes(kernel: KernelSpec, geometry):
+    """Unshared and cluster-invariant operand bytes of an aggregate GEMM.
+
+    A is invariant across the cluster's output-N axis; B across output-M.
+    Keep partial clusters and independent batch problems separate. This is
+    an explicit reuse abstraction, not a native descriptor/raster claim.
+    Local shared-memory delivery still occurs once per consuming CTA.
+    """
+    if "cluster_output_m_tiles" not in kernel.launch.parameters:
+        return None
+    b, m, n, k, a_width, b_width, _ = geometry
+    tile_m, tile_n, _, _ = _tile(kernel)
+    cluster_m = int(kernel.launch.parameters["cluster_output_m_tiles"])
+    cluster_n = int(kernel.launch.parameters["cluster_output_n_tiles"])
+    batches = b if kernel.variant == "batched_gemm" else 1
+    rows = m if kernel.variant == "batched_gemm" else b * m
+    m_tiles, n_tiles = math.ceil(rows / tile_m), math.ceil(n / tile_n)
+    # Keep the original local tile service, including edge padding, separate
+    # from global ingress. TMA zero fill supplies out-of-bounds cells without
+    # reading those cells from global memory. Summing valid row/column extents
+    # across tiles equals the complete logical operand extent.
+    a_panel = min(rows, tile_m) * k * a_width
+    b_panel = tile_n * k * b_width
+    unshared = batches * m_tiles * n_tiles * (a_panel + b_panel)
+    shared = batches * (
+        math.ceil(n_tiles / cluster_n) * rows * k * a_width
+        + math.ceil(m_tiles / cluster_m) * n * k * b_width)
+    return float(unshared), float(shared)
+
+
+def _cluster_output_padding_bytes(kernel, geometry):
+    """Preserve the existing local output service while cropping global C."""
+    if kernel.launch.tiling.split_k != 1:
+        return 0.0
+    b, m, n, _, _, _, c_width = geometry
+    tile_m, tile_n, _, _ = _tile(kernel)
+    batches, rows = (b, m) if kernel.variant == "batched_gemm" else (1, b * m)
+    padded = math.ceil(rows / tile_m) * math.ceil(n / tile_n) * min(rows, tile_m) * tile_n
+    return float(batches * (padded - rows * n) * c_width)
+
+
+@runtime_lru_cache(maxsize=256)
+def _aggregate_split_k_operand_lru(
+        rows, n, k, tile_m, tile_n, tile_k, split_k, cluster_m, cluster_n,
+        a_width, b_width, partial_width, units, capacity, residency,
+        uniform_split_k_tiles):
+    """Replay an aggregate split program through the shared miss core.
+
+    Keep the established N-major coarse traversal, interleaving resident
+    cluster jobs by K step. This does not claim an observed native raster.
+    Partial objects participate in replacement; their declared DRAM write
+    policy remains separately owned by the external-reduction contract.
+    """
+    macro_m, macro_n = tile_m * cluster_m, tile_n * cluster_n
+    mt, nt = math.ceil(rows / macro_m), math.ceil(n / macro_n)
+    schedule = tuple((mi, ni, zi) for zi in range(split_k)
+        for ni in range(nt) for mi in range(mt))
+    workers = min(len(schedule), units // (cluster_m * cluster_n))
+    if workers <= 0:
+        raise ValueError("split-K cluster cannot reside on the hardware")
+    traffic = simulate_gemm_tile_program(schedule, m_extent=rows, n_extent=n,
+        k_extent=k, tile_m=macro_m, tile_n=macro_n, tile_k=tile_k,
+        a_element_bytes=a_width, b_element_bytes=b_width,
+        c_element_bytes=partial_width, split_k=split_k,
+        accumulate_in_place=False, wave_size=workers, capacity_bytes=capacity,
+        residency_profile=residency, uniform_split_k_tiles=uniform_split_k_tiles)
+    return traffic.a_l2_bytes + traffic.b_l2_bytes, traffic.a_dram_bytes + traffic.b_dram_bytes
 
 
 def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split_source=None) -> Tuple[float, float]:
@@ -653,6 +755,9 @@ def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split
         output_bytes=float(_gemm_operand_bytes(logical_program,'C',Operation.WRITE))
     raster_traffic = _gpu_raster_tensor_traffic(kernel, hardware, geometry,split_source=split_source)
     if raster_traffic is not None:
+        if ("cluster_output_m_tiles" in kernel.launch.parameters
+                and not kernel.launch.source_program.is_cluster_grouped):
+            raise NotImplementedError("cluster operand reuse with an explicit raster is unmodeled")
         return raster_traffic
 
     b, m, n, k, a_element_bytes, b_element_bytes, c_element_bytes = geometry
@@ -704,6 +809,7 @@ def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split
     a_tile = effective_m * tile_k * a_element_bytes
     b_tile = tile_k * tile_n * b_element_bytes
     c_tile = effective_m * tile_n * c_element_bytes
+    cluster_reads = _cluster_operand_read_bytes(kernel, geometry)
     if grid_z > 1:
         # A CUDA grid-z split partitions K, but every logical (M, N) output
         # tile still executes all of its K-tile loads across the slices.  A
@@ -727,12 +833,28 @@ def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split
         logical_tiles = weight_batches * m_tiles * n_tiles
         operand_l2_bytes = float(
             logical_tiles * k_steps * (a_tile + b_tile))
+        if cluster_reads is not None:
+            _, operand_l2_bytes = cluster_reads
         if partial_element_bytes > 0:
             if split_source is not None:
                 partial_l2_bytes=float(split_source['write_bytes'])
             else:
                 partial_l2_bytes=float(source['declared_partial_bytes'])
             partial_dram_bytes=partial_l2_bytes*partial_dram_element_bytes/partial_element_bytes
+            if (cluster_reads is not None
+                    and "operand_transport_tma" in kernel.launch.parameters):
+                lru_read_l2, lru_read_dram = _aggregate_split_k_operand_lru(
+                    per_batch_m, n, k, tile_m, tile_n, tile_k, split_k,
+                    int(kernel.launch.parameters["cluster_output_m_tiles"]),
+                    int(kernel.launch.parameters["cluster_output_n_tiles"]),
+                    a_element_bytes, b_element_bytes, int(partial_element_bytes),
+                    hardware.num_compute_units, int(hardware.l2_replacement_capacity_bytes),
+                    hardware.l2_replacement_residency_profile,
+                    "uniform_split_k_tiles" in kernel.launch.parameters)
+                if weight_batches * lru_read_l2 != operand_l2_bytes:
+                    raise ValueError("split-K LRU does not conserve operand ingress")
+                return (operand_l2_bytes + partial_l2_bytes,
+                    weight_batches * lru_read_dram + partial_dram_bytes)
             return (
                 operand_l2_bytes + partial_l2_bytes,
                 input_bytes + partial_dram_bytes,
@@ -751,6 +873,9 @@ def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split
         logical_tiles = weight_batches * m_tiles * n_tiles
         l2_total = logical_tiles * (
             k_steps * (a_tile + b_tile) + c_tile)
+        if cluster_reads is not None:
+            unshared, shared = cluster_reads
+            l2_total -= unshared - shared
         compulsory = input_bytes+output_bytes
         validated_l2_miss_rate(compulsory, float(l2_total))
         return float(l2_total), compulsory
@@ -761,6 +886,14 @@ def _tensor_traffic(kernel: KernelSpec, hardware, logical_program=None, *, split
     if kernel.variant == "batched_gemm":
         l2_total *= b
         dram_bytes *= b
+    if cluster_reads is not None:
+        _, shared = cluster_reads
+        # Only valid cells request global bytes. Keep the established padded
+        # cache-object replay as an explicit conservative miss approximation;
+        # remove its padded output before capping read misses by valid ingress.
+        padded_output = weight_batches * m_tiles * n_tiles * c_tile
+        l2_total = shared + output_bytes
+        dram_bytes = min(dram_bytes - padded_output, shared) + output_bytes
     return float(l2_total), float(dram_bytes)
 
 
@@ -5546,10 +5679,74 @@ def _attach_finite_async_operand_stream_access_service(
     )
 
 
+def _attach_tma_quiescent_read_ramp_floor(inp, kernel, hardware):
+    """A same-transport finite-copy bound; quiescent start is an assumption."""
+    profile = hardware.dram_finite_tma_read_stream_ramp
+    if profile is None or hardware.kernel_memory_model != "gpu_mshr":
+        return inp
+    if kernel.l2_execution_context.same_program_operand_replays > 0:
+        # Explicit immediately preceding memory activity contradicts this
+        # isolated/quiescent start approximation. Keep the existing services.
+        return inp
+    tile_m, tile_n, tile_k, _ = _tile(kernel)
+    a_width, b_width, _ = _operand_element_bytes(kernel)
+    request_bytes = tile_k * (tile_m * a_width + tile_n * b_width)
+    if (kernel.launch.block_size != profile["threads_per_cta"]
+            or tile_k != profile["tile_k"]
+            or (a_width, b_width) != (profile["operand_element_bytes"],) * 2
+            or not profile["request_total_bytes_min"] <= request_bytes <= profile["request_total_bytes_max"]):
+        return inp
+    grid = kernel.launch.grid_size
+    if not profile["grids"][0] <= grid <= profile["grids"][-1]:
+        return inp
+    read_paths = tuple(path for path in inp.memory_paths if path.name == "global_read")
+    if len(read_paths) != 1:
+        return inp
+    source = read_paths[0].source
+    if source.producers_per_unit != 1.0:
+        return inp
+    # The common source publishes one aggregate producer per active unit.
+    # Surplus launched CTAs need not carry useful operands, while a launch
+    # cannot have more physical producers than its CTA count. Preserve every
+    # byte and normalize its stream length to this bounded source population.
+    # This is not a hardware credit count or a native CTA ownership claim.
+    producers = min(grid, source.active_units)
+    if not profile["grids"][0] <= producers <= profile["grids"][-1]:
+        return inp
+    dram_bytes = math.fsum(node.bytes for node in read_paths[0].nodes
+        if node.resource_role == "dram")
+    length = dram_bytes / producers
+    lengths = profile["lengths_bytes_per_cta"]
+    if not lengths[0] <= length <= lengths[-1]:
+        return inp
+    measured_grid = next(g for g in profile["grids"] if g >= producers)
+    measured_length = next(n for n in lengths if n >= length)
+    capacity = profile["dram_read_capacity_bytes_per_s"] * profile["ramp"][measured_grid, measured_length]
+    completion_ns = 1e9 * dram_bytes / capacity
+    # The measured copy window includes its own ring fill/drain. Formula
+    # separately adds the existing launch-local transport prefix. Subtract
+    # that whole overlapping prefix here so the final composition is
+    # max(pipeline + prefix, copy_completion), rather than charging it twice.
+    prefix_ns = (0.0 if inp.finite_mixed_operand_stream_startup_ns is None
+        else inp.finite_mixed_operand_stream_startup_ns)
+    body_floor_ns = completion_ns - prefix_ns
+    if body_floor_ns <= 0.0:
+        return inp
+    return dataclasses.replace(inp,
+        execution_time_floor_ns=max(
+            0.0 if inp.execution_time_floor_ns is None else inp.execution_time_floor_ns,
+            body_floor_ns),
+        limitations=inp.limitations + (
+            "tma_finite_read_completion_quiescent_start_aggregate_assumption",
+            "tma_finite_read_length_dram_bytes_per_active_producer_approximation",))
+
+
 def _attach_dram_finite_stream_ramp_floor(
         inp: PredictionInput, kernel: KernelSpec, hardware) -> PredictionInput:
     """Bound completion by the measured ramp of a finite DRAM read stream.
 
+    The reference covers the retained ld.global.cg request class and measured
+    CTA thread depths; an explicit TMA transport is outside that domain.
     A finite read stream does not reach the published DRAM read capacity: the
     achieved fraction rises with the bytes each CTA streams.  Pricing a
     weight-streaming launch at full capacity therefore predicts a shorter run
@@ -5563,23 +5760,35 @@ def _attach_dram_finite_stream_ramp_floor(
     """
 
     profile = hardware.dram_finite_read_stream_ramp
+    if "operand_transport_tma" in kernel.launch.parameters:
+        if profile is not None:
+            inp = dataclasses.replace(inp, limitations=inp.limitations + (
+                "dram_finite_read_ramp_ldg_class_does_not_cover_tma_transport",))
+        return _attach_tma_quiescent_read_ramp_floor(inp, kernel, hardware)
     if profile is None:
         return inp
     if hardware.kernel_memory_model != "gpu_mshr":
         return inp
     if kernel.variant not in ("gemm", "batched_gemm", "moe_router"):
         return inp
+    # The retained ramp is a fixed-request-depth ld.global.cg stream.
+    # TMA bypasses that LSU issue topology and has a separate finite operand
+    # ring/startup contract; it cannot inherit this completion lower bound.
     # A v2 surface keys on the launch's request depth as well; v1 pins one
     # depth and keeps its own single surface.
     if profile["ramp_by_threads"] is None:
+        if kernel.launch.block_size != profile["threads_per_cta"]:
+            return dataclasses.replace(inp, limitations=inp.limitations + (
+                "dram_finite_read_ramp_outside_measured_thread_domain",))
         ramp_table = profile["ramp"]
         grids_axis = profile["grids"]
         lengths_axis = profile["lengths_bytes_per_cta"]
     else:
         block_x, block_y, block_z = kernel.launch.block
-        depth = profile["ramp_by_threads"].get(block_x * block_y * block_z)
-        if depth is None:
+        threads = block_x * block_y * block_z
+        if threads not in profile["ramp_by_threads"]:
             return inp
+        depth = profile["ramp_by_threads"][threads]
         ramp_table = depth["ramp"]
         grids_axis = depth["grids"]
         lengths_axis = depth["lengths_bytes_per_cta"]
@@ -5715,21 +5924,35 @@ def _attach_finite_async_operand_stream_completion_floor(
 
 def _attach_finite_mixed_operand_stream_startup(
         inp: PredictionInput, kernel: KernelSpec, hardware) -> PredictionInput:
-    """Add the measured launch-local mixed-tier operand-stream startup.
+    """Add one independently measured operand-transport fill per launch.
 
-    The copy-only finite mixed-stream probe shows that a staged K64-tile
-    128-thread operand stream carries one bounded launch-local fill that the
-    steady per-tier services do not cover.  The term attaches once per
-    launch, only to the measured source class (two-byte elements, 128
-    threads, K64 tiles, four-to-six-stage rings), and only when the operand
-    read stream actually carries both L2-hit and DRAM-miss bytes; the probe
-    measures no positive startup for pure-DRAM streams.  Kernels inside the
-    grid-64 completion-floor envelope already carry that profile's fixed
-    completion and are excluded.
+    Typed profiles preserve the legacy LDGSTS domain and the TMA ring's
+    aggregate transport domain. Byte work, first-request latency and steady
+    service remain in the common pipeline; a TMA profile subtracts the
+    existing first-request latency before publishing its additional fill.
+    Completion-floor profiles already include their finite fill and cannot
+    receive this term a second time.
     """
 
-    profile = hardware.finite_mixed_operand_stream_startup
-    if profile is None:
+    profiles = hardware.finite_mixed_operand_stream_startup
+    if profiles is None:
+        return inp
+    transport = "ldgsts"
+    if "operand_transport_tma" in kernel.launch.parameters:
+        if kernel.launch.parameters["operand_transport_tma"] != 1.0:
+            raise ValueError("operand_transport_tma must declare a TMA source")
+        transport = "tma"
+    candidates = tuple(profile for profile in profiles
+        if profile["transport"] == transport
+        and profile["threads_per_cta"] == kernel.launch.block_size)
+    if not candidates:
+        return inp
+    if len(candidates) != 1:
+        raise ValueError("finite operand stream transport profile is ambiguous")
+    profile, = candidates
+    if inp.active_units < profile["minimum_grid_ctas"]:
+        return inp
+    if transport == "tma" and inp.active_units > profile["one_wave_grid_ctas"]:
         return inp
     tiling = kernel.launch.tiling
     if (hardware.kernel_memory_model != "gpu_mshr"
@@ -5757,6 +5980,9 @@ def _attach_finite_mixed_operand_stream_startup(
     rounds = k // (tile_k * tiling.split_k)
     if not profile["minimum_rounds"] <= rounds <= profile["maximum_rounds"]:
         return inp
+    if (transport == "tma" and math.ceil(k / (tile_k * tiling.split_k))
+            > profile["maximum_rounds"]):
+        return inp
     if _finite_async_operand_stream_profile(kernel, hardware) is not None:
         return inp
     read_paths = tuple(
@@ -5778,7 +6004,10 @@ def _attach_finite_mixed_operand_stream_startup(
     return dataclasses.replace(
         inp,
         finite_mixed_operand_stream_startup_ns=(
-            profile["mixed_tier_startup_ns"]))
+            profile["mixed_tier_startup_ns"]),
+        limitations=inp.limitations + ((
+            "tma_operand_ring_startup_aggregate_transport_approximation",
+        ) if transport == "tma" else ()))
 
 
 def _attach_k_tiled_pipeline(
@@ -5814,12 +6043,18 @@ def _attach_k_tiled_pipeline(
     if cta_count % split_k:
         raise ValueError("K-tiled GEMM grid does not divide by split-K")
     output_tile_count = cta_count // split_k
-    base_k_tiles, extra_k_tiles = divmod(total_k_tiles, split_k)
-    k_tiles_by_split = tuple(
-        base_k_tiles + int(split_index < extra_k_tiles)
-        for split_index in range(split_k))
+    if "uniform_split_k_tiles" in kernel.launch.parameters:
+        # This source fact says every slice executes the same rounded loop.
+        # Padded Tensor/SMEM work was already added to the resource demand;
+        # conserve it over the issued stages rather than balanced K slices.
+        k_tiles_by_split = (math.ceil(total_k_tiles / split_k),) * split_k
+    else:
+        base_k_tiles, extra_k_tiles = divmod(total_k_tiles, split_k)
+        k_tiles_by_split = tuple(
+            base_k_tiles + int(split_index < extra_k_tiles)
+            for split_index in range(split_k))
     worker_count = min(cta_count, inp.active_units)
-    k_tile_fraction = 1.0 / (output_tile_count * total_k_tiles)
+    k_tile_fraction = 1.0 / (output_tile_count * sum(k_tiles_by_split))
     cta_store_fraction = 1.0 / cta_count
     split1_issue_operations = (
         _sm80_depth5_split1_non_hmma_warp_instructions(kernel, hardware))
@@ -5845,6 +6080,8 @@ def _attach_k_tiled_pipeline(
         _sm80_depth5_fixed_non_hmma_warp_instructions(kernel, hardware)
         + _sm80_depth6_fixed_non_hmma_warp_instructions(kernel, hardware)
         > 0.0)
+    asynchronous_operand_completion = (
+        "operand_transport_tma" in kernel.launch.parameters)
 
     def k_tile_task(
             name: str, *, first: bool,
@@ -5853,7 +6090,9 @@ def _attach_k_tiled_pipeline(
         # operand group.  A logical M tail predicates useful A bytes, but does
         # not turn that ring into a launch-wide serial A-then-B phase.
         stages = [PipelineStageDemand(
-            "load", "memory:global_read", k_tile_fraction, first)]
+            "load", "memory:global_read", k_tile_fraction,
+            first or asynchronous_operand_completion,
+            pipelined_memory_completion=asynchronous_operand_completion)]
         stages.append(
             # SM80 staged GEMM consumes each LDGSTS operand stage through
             # source-visible LDSM instructions before the corresponding HMMA
@@ -7785,6 +8024,159 @@ def _apply_gemm_bf16_mma_saturation(
     )
 
 
+def _apply_gemm_tensor_activity_clock(inp, kernel, hardware):
+    """Compose activity and instruction service by the limiting capacity.
+
+    The instruction-only experiment provides cycles, not a new operating
+    clock. Its nominal-clock capacity is an optimistic upper bound. Taking
+    the smaller capacity preserves an independently measured activity clock
+    without multiplying two estimates of the same Tensor service.
+    """
+    activity = _apply_gemm_tensor_activity_clock_only(inp, kernel, hardware)
+    profile = hardware.gemm_tensor_instruction_service
+    fields = ("tensor_instruction_m", "tensor_instruction_n", "tensor_instruction_k")
+    parameters = kernel.launch.parameters
+    if profile is None or not all(name in parameters for name in fields):
+        return activity
+    m, n, k = (int(parameters[name]) for name in fields)
+    if (kernel.dtype != "fp16" or kernel.launch.block_size != 384
+            or m != profile["instruction_m"] or k != profile["instruction_k"]
+            or n not in profile["instruction_rates"]):
+        return dataclasses.replace(activity, limitations=activity.limitations + (
+            "tensor_instruction_capacity_outside_measured_instruction_domain",))
+    tile_m, tile_n, tile_k, _ = _tile(kernel)
+    if tile_m % n or tile_n % m or tile_k % k:
+        raise ValueError("Tensor instruction geometry does not divide the physical GEMM tile")
+    capacity = hardware.resource_by_role("compute_tensor").effective_capacity(
+        inp.active_units, inp.sm_freq_hz, inp.dram_freq_hz)
+    # Normalize the per-SM instruction service to the configured full-device
+    # resource. PerformanceFormula._compute_capacity applies the active fraction
+    # of a shared compute resource; using active_units here charges it twice.
+    instruction_ratio = (profile["instruction_rates"][n]
+        * hardware.nominal_sm_freq_hz * hardware.num_compute_units / capacity)
+    demands = []
+    for before, after in zip(inp.compute_demands, activity.compute_demands, strict=True):
+        if before.resource_role == "compute_tensor":
+            activity_ratio = after.schedule_efficiency / before.schedule_efficiency
+            after = dataclasses.replace(after, schedule_efficiency=before.schedule_efficiency
+                * min(activity_ratio, instruction_ratio))
+        demands.append(after)
+    return dataclasses.replace(activity, compute_demands=tuple(demands),
+        limitations=activity.limitations + (
+            "tensor_instruction_capacity_measured_window_upper_envelope",
+            "tensor_instruction_capacity_nominal_clock_upper_bound_not_native_progress",))
+
+
+def _apply_gemm_tensor_activity_clock_only(inp, kernel, hardware):
+    profile = hardware.gemm_tensor_activity_clock
+    if (profile is None or "operand_transport_tma" not in kernel.launch.parameters
+            or _operand_element_bytes(kernel)[:2] != (2, 2)):
+        return inp
+    if "concurrency_profiles" in profile and inp.active_units in profile["concurrency_profiles"]:
+        profile = profile["concurrency_profiles"][inp.active_units]
+    if profile["flops_per_sm_cycle"] is not None and (
+            kernel.dtype != "fp16"
+            or kernel.launch.block_size != profile["threads_per_cta"]
+            # Partial-profile surplus CTAs return before the same-kernel
+            # 96-Mi-cycle prelude. They do not survive into the measured
+            # steady activity; a launch with no such surplus has the same
+            # exact active population. Dispatch remains separately priced.
+            or not profile["minimum_active_units"] <= kernel.launch.grid_size
+            <= profile["physical_grid_ctas"]):
+        return dataclasses.replace(inp, limitations=inp.limitations + (
+            "tensor_shared_service_outside_measured_instruction_or_launch_domain",))
+    if not profile["minimum_active_units"] <= inp.active_units <= profile["maximum_active_units"]:
+        return dataclasses.replace(inp, limitations=inp.limitations + (
+            "tensor_activity_clock_outside_measured_concurrency_domain",))
+    frequency = profile["sm_freq_hz"]
+    if profile["activity_clock_points"] is not None:
+        tile_m, tile_n, _, _ = _tile(kernel)
+        outputs = tile_m * tile_n
+        math_threads = profile["math_threads_per_cta"]
+        if outputs % math_threads:
+            return dataclasses.replace(inp, limitations=inp.limitations + (
+                "tensor_accumulator_activity_fractional_ownership_unmodeled",))
+        footprint = outputs // math_threads
+        if footprint not in profile["activity_clock_points"]:
+            return dataclasses.replace(inp, limitations=inp.limitations + (
+                "tensor_accumulator_activity_outside_measured_footprint_domain",))
+        frequency = profile["activity_clock_points"][footprint]
+    ratio = frequency / hardware.nominal_sm_freq_hz
+    if profile["flops_per_sm_cycle"] is not None:
+        capacity = hardware.resource_by_role("compute_tensor").effective_capacity(
+            inp.active_units, inp.sm_freq_hz, inp.dram_freq_hz)
+        ratio = (profile["flops_per_sm_cycle"] * frequency
+            * hardware.num_compute_units / capacity)
+    if not 0 < ratio <= 1:
+        raise ValueError("Tensor activity service must be inside the configured capacity envelope")
+    # Only Tensor cycle service uses this operating clock. Independently
+    # measured memory byte/s and first-request ns remain in their own domain.
+    return dataclasses.replace(inp, compute_demands=tuple(
+        dataclasses.replace(demand, schedule_efficiency=demand.schedule_efficiency * ratio)
+        if demand.resource_role == "compute_tensor" else demand
+        for demand in inp.compute_demands), limitations=inp.limitations + (
+            "tensor_activity_service_from_independent_probe_provisional_not_native_schedule",))
+
+
+def _attach_cluster_tensor_completion_floor(inp, kernel, hardware):
+    """Bound completion by whole cluster jobs without charging dummy math.
+
+    A resident cluster processes an output-cluster job as a group. A partial
+    output cluster still contains a real tile whose Tensor work must finish.
+    Use the optimistic full-device cluster capacity, with one CTA per SM
+    established by the staged operand allocation. This is a compute lower
+    bound, not a raster or a replacement for the Load/Compute/Store pipeline.
+    """
+    parameters = kernel.launch.parameters
+    if ("operand_transport_tma" not in parameters
+            or "cluster_output_m_tiles" not in parameters
+            or hardware.kernel_memory_model != "gpu_mshr"):
+        return inp
+    tiling = kernel.launch.tiling
+    if tiling is None or tiling.split_k != 1 or tiling.pipeline_depth is None:
+        return inp
+    cluster_m = int(parameters["cluster_output_m_tiles"])
+    cluster_n = int(parameters["cluster_output_n_tiles"])
+    cluster_ctas = cluster_m * cluster_n
+    if cluster_ctas == 1:
+        return inp
+    tile_m, tile_n, tile_k, depth = _tile(kernel)
+    a_width, b_width, _ = _operand_element_bytes(kernel)
+    ring_bytes = depth * tile_k * (tile_m * a_width + tile_n * b_width)
+    if not hardware.max_smem_per_unit_bytes / 2 < ring_bytes <= hardware.max_smem_per_block_bytes:
+        return dataclasses.replace(inp, limitations=inp.limitations + (
+            "cluster_completion_single_cta_residency_unbound",))
+    b, m, n, k = (kernel.shape[name] for name in ("b", "m", "n", "k"))
+    if kernel.variant == "batched_gemm":
+        batches, rows = b, m
+    else:
+        batches, rows = 1, b * m
+    jobs = (batches * math.ceil(math.ceil(rows / tile_m) / cluster_m)
+        * math.ceil(math.ceil(n / tile_n) / cluster_n))
+    resident_clusters = min(
+        hardware.num_compute_units // cluster_ctas,
+        kernel.launch.grid_size // cluster_ctas)
+    if resident_clusters <= 0:
+        raise ValueError("Tensor cluster cannot reside in the declared physical launch")
+    tensor_demands = tuple(d for d in inp.compute_demands if d.resource_role == "compute_tensor")
+    if len(tensor_demands) != 1:
+        raise ValueError("Tensor cluster completion requires one complete Tensor demand")
+    tensor, = tensor_demands
+    # Full tile work below already includes M/N tails; cluster rounds replace
+    # ordinary CTA wave quantization. Retain only the intrinsic service factor.
+    intrinsic_efficiency = (tensor.shape_efficiency * tensor.schedule_efficiency
+        / (inp.eta * inp.wave_efficiency))
+    per_sm_capacity = (hardware.resource_by_role("compute_tensor").effective_capacity(
+        hardware.num_compute_units, inp.sm_freq_hz, inp.dram_freq_hz)
+        / hardware.num_compute_units * intrinsic_efficiency)
+    floor_ns = (math.ceil(jobs / resident_clusters) * 2 * tile_m * tile_n * k
+        / per_sm_capacity * 1e9)
+    previous = 0.0 if inp.execution_time_floor_ns is None else inp.execution_time_floor_ns
+    limitation = "cluster_output_job_completion_lower_bound_aggregate"
+    return dataclasses.replace(inp, execution_time_floor_ns=max(previous, floor_ns),
+        limitations=inp.limitations if limitation in inp.limitations else (*inp.limitations, limitation))
+
+
 def bf16_fp32_gemm_logical_work(kernel: KernelSpec):
     """Plain BF16 A/B and FP32 C, with no library/launch inference."""
     if kernel.variant != "gemm" or kernel.dtype != "bf16" or kernel.attributes["output_dtype"] != "fp32":
@@ -8111,6 +8503,9 @@ def _model(
             raise AssertionError(
                 f"unhandled tensor GEMM variant: {variant!r}")
         tensor_flops = 2.0 * m_total * k * n
+        logical_k_tiles, issued_k_tiles = _uniform_split_k_padding(kernel)
+        if issued_k_tiles:
+            tensor_flops *= issued_k_tiles / logical_k_tiles
         mcblas_padded_flops = _mcblas_non_split_padded_tensor_flops(kernel)
         if mcblas_padded_flops is not None:
             tensor_flops = mcblas_padded_flops
@@ -8184,6 +8579,35 @@ def _model(
         else:
             raise ValueError('GEMM compulsory demand requires its unified operand source')
     demand = build_forward_demand(l2_total, dram_bytes, is_non_tensor, flops)
+    logical_k_tiles, issued_k_tiles = _uniform_split_k_padding(kernel)
+    if issued_k_tiles > logical_k_tiles:
+        # Zero-filled K padding writes and reads complete local operand
+        # panels, but does not read beyond the valid global tensor extents.
+        tile_m, tile_n, tile_k, _ = _tile(kernel)
+        output_tiles = _kernel_logical_workgroups(kernel, tile_m, tile_n, 1)
+        demand["smem"] += (2 * output_tiles * (issued_k_tiles - logical_k_tiles)
+            * tile_k * (tile_m * a_element_bytes + tile_n * b_element_bytes))
+    if "operand_transport_tma" in kernel.launch.parameters:
+        tile_m, tile_n, _, _ = _tile(kernel)
+        batches, rows = (b, m) if variant == "batched_gemm" else (1, m_total)
+        # The existing local projection uses min(rows, tile_m) for A. When
+        # the whole problem is shorter than one tile, that omits the shared
+        # cells written by TMA zero fill and read by the full Tensor tile.
+        # This only corrects that whole-problem tail; retain the established
+        # treatment of other boundary tiles and cluster restoration below.
+        # Uniform K padding above separately owns its complete extra panels;
+        # only the logical K extent needs this M-tail correction.
+        demand["smem"] += (2 * batches * math.ceil(rows / tile_m)
+            * math.ceil(n / tile_n) * (tile_m - min(rows, tile_m))
+            * k * a_element_bytes)
+    cluster_reads = _cluster_operand_read_bytes(kernel, (
+        b, m, n, k, a_element_bytes, b_element_bytes, c_element_bytes))
+    if cluster_reads is not None:
+        unshared, shared = cluster_reads
+        # Multicast/reuse saves global ingress, but every consumer still
+        # receives and reads its local operand tile from shared memory.
+        demand["smem"] += 2 * (unshared - shared + _cluster_output_padding_bytes(kernel, (
+            b, m, n, k, a_element_bytes, b_element_bytes, c_element_bytes)))
     if split_k_traffic is not None:
         demand["mte3"] = split_k_traffic.output_l2_write_bytes
     if (traffic_program is not None
@@ -8216,12 +8640,18 @@ def _model(
     eta = FULL_RESOURCE_OCCUPANCY
     gpu_memory_model = hardware.kernel_memory_model == "gpu_mshr"
     if not is_non_tensor and not is_observed_grid and gpu_memory_model:
-        tile_m, _, _, _ = _tile(kernel)
+        tile_m, tile_n, _, _ = _tile(kernel)
         # Tensor instructions execute the complete retained M tile even when
         # the final semantic row range is predicated.  Account for that tail
         # in every output-tile row, not only when the whole launch fits in its
         # first tile.
-        utilization = m_total / (math.ceil(m_total / tile_m) * tile_m)
+        # Independent BMM problems cannot share the unused rows of their
+        # boundary tiles. Both output dimensions consume the fixed Tensor
+        # tile; predication suppresses publication, not the padded arithmetic.
+        rows_per_problem = m if variant == "batched_gemm" else m_total
+        utilization = (
+            rows_per_problem / (math.ceil(rows_per_problem / tile_m) * tile_m)
+            * n / (math.ceil(n / tile_n) * tile_n))
         if mcblas_padded_flops is None:
             eta *= utilization
 
@@ -8355,6 +8785,25 @@ def _model(
         )
     if public_gemm_work is not None:
         limitations+=('gemm_input_storage_unbound_nominal_width_projection',)
+    if issued_k_tiles > logical_k_tiles:
+        limitations += (
+            "uniform_split_k_zero_tail_global_ingress_averaged_across_stages",)
+    if cluster_reads is not None:
+        limitations += (
+            "cluster_invariant_operand_reuse_aggregate_not_native_descriptor_mapping",
+            "cluster_multicast_fabric_service_unmodeled",
+        )
+        if (memory_model == "gpu_mshr" and split_k > 1
+                and partial_element_bytes > 0
+                and "operand_transport_tma" in kernel.launch.parameters):
+            limitations += ("split_k_operand_lru_n_major_aggregate_order_not_native_raster",)
+        if (isinstance(kernel.launch.source_program, GpuCtaRasterProgram)
+                and kernel.launch.source_program.is_cluster_grouped):
+            limitations += (
+                "cluster_grouped_source_raster_macro_tile_cache_approximation",)
+        else:
+            limitations += (
+                "tma_global_tails_cropped_padded_cache_occupancy_approximation",)
     if launch_task_kind in ("aic", "aiv", "mixed"):
         task_floor_grid_size = active_units
         task_floor_block_size = 1
@@ -8448,6 +8897,8 @@ def _model(
     if not is_non_tensor and not is_observed_grid:
         structured = _apply_gemm_bf16_mma_saturation(
             structured, kernel, hardware)
+        structured = _apply_gemm_tensor_activity_clock(structured, kernel, hardware)
+        structured = _attach_cluster_tensor_completion_floor(structured, kernel, hardware)
         structured = _apply_sm80_depth3_split_epilogue_issue_schedule(
             structured, kernel, hardware)
         structured = _apply_sm80_depth5_fixed_issue_schedule(
@@ -8533,9 +8984,9 @@ def _model(
                     compute_role=compute_role)
                 structured = _attach_finite_async_operand_stream_completion_floor(
                     structured, kernel, hardware)
-                structured = _attach_dram_finite_stream_ramp_floor(
-                    structured, kernel, hardware)
                 structured = _attach_finite_mixed_operand_stream_startup(
+                    structured, kernel, hardware)
+                structured = _attach_dram_finite_stream_ramp_floor(
                     structured, kernel, hardware)
             else:
                 structured = attach_uniform_pipeline(

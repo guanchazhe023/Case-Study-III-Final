@@ -143,11 +143,24 @@ def has_fp8_group_quant_source(kernel):
             and kernel.execution_support == 'supported')
 
 
+def fused_silu_fp8_group_quant(kernel):
+    return kernel.launch.algorithm.startswith(
+        "vllm_0_30_sm90_silu_mul_group128_fp8_quant_")
+
+
 def fp8_group_quant_layouts(kernel):
     # The current native contract supplies a flat group count. It does not
     # bind scale strides or a row/column tensor ABI.
+    group_size = kernel.attributes['group_size']
+    groups = kernel.shape['element_count'] // group_size
+    if fused_silu_fp8_group_quant(kernel):
+        return (('input', ((groups, 2 * group_size),
+                    (2 * group_size * kernel.shape['dtype_bytes'], kernel.shape['dtype_bytes']),
+                    kernel.dtype, kernel.shape['dtype_bytes'])),
+                ('quantized', ((groups, group_size), (group_size, 1), 'fp8', 1)),
+                ('activation_scale', ((groups,), None, 'fp32', 4)))
     return fp8_group_quant_geometry_layouts(None, kernel.shape['element_count'],
-        kernel.attributes['group_size'], kernel.dtype, kernel.shape['dtype_bytes'], None)
+        group_size, kernel.dtype, kernel.shape['dtype_bytes'], None)
 
 
 def fp8_group_quant_geometry_layouts(rows,columns,group_size,dtype,element_bytes,layout):
@@ -217,7 +230,8 @@ def build_fp8_group_quant_source(kernel, hardware, bindings, granularity, *, pro
     if len({view.allocation_id for view in operands}) != 3:
         raise NotImplementedError('FP8 quantizer input/payload/scale overlap has no declared in-place algorithm')
     known_rows = False
-    scope = AccessScope(f'{program_id}.scope',('fp8_group_quant','unknown_rows'),bindings.call_id,(),
+    operation = 'fused_silu_fp8_group_quant' if fused_silu_fp8_group_quant(kernel) else 'fp8_group_quant'
+    scope = AccessScope(f'{program_id}.scope',(operation,'unknown_rows'),bindings.call_id,(),
         bindings.rank,bindings.stream,'per-token-group-quantizer')
     evidence = ('vLLM per_token_group_quant_fp8: contiguous input/output payload and explicit FP32 scale strides',
                 'per_token_group_quant_8bit: per-group absmax, scaling and e4m3 conversion')

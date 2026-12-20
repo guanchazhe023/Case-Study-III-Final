@@ -55,9 +55,8 @@ def worker_init(runner):
         (sched.kv_cache_manager, {"allocate_slots":"kv_allocate", "free":"kv_free",
                                   "get_computed_blocks":"kv_lookup"}),
         (compute, {"predict":"batch_inputs"}),
-        (compute.predictor, {"estimate":"formula_other", "layer_formula":"attention",
-                             "_ffn_price":"ffn"}),
-        (compute.network, {"price":"comm_price"}),
+        (compute.execution, {"predict_plan":"kernel_prediction"}),
+        (runner.transport, {"submit":"comm_price"}),
         (runner.batch_executor, {"start_batch":"batch_timing"}),
     ]:
         for attr, label in names.items():

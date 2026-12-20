@@ -3,30 +3,30 @@ hardware_id: ascend_910b
 # Ascend 910B2 Hardware Spec — AIC/AIV SEPARATED NPU model (V3 tree)
 # ============================================================
 #
-# 范式说明 (与 NVIDIA A800 / MetaX C500 根本不同):
-# 910B 是 NPU, AIC(Cube)/AIV(Vector) 分离架构 (cube_vector_combine=split)。
-# 不是耦合 SM。24 个 Cube 核 + 48 个 Vector 核是两个独立并行核域, 各自有
-# scalar, 通过 Global Memory 交接数据。每个 kernel 跑在 AIC 或 AIV 上, 核内
-# pipe (cube/mte1/mte2/fixpipe 或 vector/mte2/mte3) 是不同架构资源。当前
-# aggregate-only Forward 只消费有 INI/static 证据的资源 envelope；不使用
-# production kernel 的完整或分域 duration 推导 latency envelope。
+# Architecture (differs fundamentally from NVIDIA A800 / MetaX C500):
+# 910B is an NPU with separate AIC (Cube) / AIV (Vector) domains (cube_vector_combine=split).
+# Unlike coupled SMs, 24 Cube cores and 48 Vector cores form independent parallel domains, each with
+# scalar units, exchanging data through Global Memory. Each kernel runs on AIC or AIV; in-core
+# pipes (cube/mte1/mte2/fixpipe or vector/mte2/mte3) are distinct architectural resources. Current
+# aggregate-only Forward consumes only resource envelopes supported by INI/static evidence; it does not use
+# whole-kernel or domain-specific production duration to derive latency envelopes.
 #
-# 权威来源: CANN 平台 INI /usr/local/Ascend/cann-8.5.1/.../Ascend910B2.ini
-#   (编译器/FE 实际读取的官方配置, 非 datasheet 猜测)。
-# 标 [INI] = 权威平台配置；[NEEDS_MICROBENCH] = 待独立机制测试。
+# Authoritative source: CANN platform INI /usr/local/Ascend/cann-8.5.1/.../Ascend910B2.ini
+#   (official configuration read by the compiler/FE, rather than inferred from a datasheet).
+# [INI] = authoritative platform configuration; [NEEDS_MICROBENCH] = independent mechanism measurement required.
 
 # ─── Clock domains ────────────────────────────────────────
 clock_domains:
   sm: 1800000000        # [INI] cube_freq=1800MHz
-                        # (命名为 sm 以复用现有 formula/hw_spec 接口; 物理上是 AIC/AIV 核频)
-  aic: 1800000000       # AIC (Cube 核) 频率
-  aiv: 1800000000       # AIV (Vector 核) 频率
-  dram: 1800000000      # GM 建模归一化时钟 (物理 HBM 时钟未知, 用核频归一 B/clk)
+                        # (named sm for the formula/hw_spec interface; physically the AIC/AIV core clock)
+  aic: 1800000000       # AIC (Cube core) clock
+  aiv: 1800000000       # AIV (Vector core) clock
+  dram: 1800000000      # Normalized GM model clock (physical HBM clock unknown; normalize B/clk to core clock)
 
 # ─── Components: two separate core domains + shared L2/GM ───
 components:
   # ═══ AIC domain: 24 Cube cores ═══════════════════════════
-  - name: sm                            # 复用名 "sm"=主计算核域=AIC (formula 依赖此名)
+  - name: sm                            # Interface name "sm" = primary compute domain = AIC (required by formula)
     count: 24                           # [INI] cube_core_cnt=24
     clock_domain: aic
     children:
@@ -44,13 +44,13 @@ components:
               - name: fp16
                 throughput_per_clk: 8192   # [INI] 16x16x16 MMA=8192 FLOP/clk/AIC
               - name: bf16
-                throughput_per_clk: 8192   # support_bf16=1, 同 fp16 tile
-          - name: fma_pipe                 # AIC scalar (弱, 仅地址/控制) — 非向量FMA
+                throughput_per_clk: 8192   # support_bf16=1, same tile as fp16
+          - name: fma_pipe                 # AIC scalar (limited to address/control), not vector FMA
             role: compute_fma
             scope: shared
             count: 1
             type: compute
-            throughput_per_clk: 16         # [NEEDS_MICROBENCH] AIC scalar, 占位
+            throughput_per_clk: 16         # [NEEDS_MICROBENCH] AIC scalar, placeholder
             # [MEASURED_MECHANISM] Every CANN 8.5.1 GroupedMatmul AIC scans
             # the complete finite cumulative group list before completing its
             # source program. The exact service includes UpdateMnConfig,
@@ -99,20 +99,20 @@ components:
             scope: shared
             count: 1
             type: compute
-            throughput_per_clk: 4          # [NEEDS_MICROBENCH] 占位 (AIC 无独立SFU, Vector域才有)
+            throughput_per_clk: 4          # [NEEDS_MICROBENCH] Placeholder (dedicated SFU belongs to the Vector domain, not AIC)
           - name: alu_pipe
             role: compute_alu
             scope: shared
             count: 1
             type: compute
             throughput_per_clk: 16         # [NEEDS_MICROBENCH] AIC scalar
-      # AIC 本地存储 (per-AIC) — 全部来自权威 INI [AICoreSpec]
-      - name: shared_mem                   # 映射到 L1 (Cube 数据中转; formula 用 smem 名)
+      # AIC local storage (per AIC), from authoritative INI [AICoreSpec]
+      - name: shared_mem                   # Maps to L1 (Cube staging; formula uses the smem name)
         role: smem
         scope: per_unit
         count: 1
         type: memory
-        throughput_per_clk: 512            # [INI] l1_to_l0_a_rate=512 (相对速率, L1→L0A)
+        throughput_per_clk: 512            # [INI] l1_to_l0_a_rate=512 (relative rate, L1→L0A)
         traffic_filter: null
         size_bytes: 524288                 # [INI] l1_size=524288 (512KB)
       - name: l1_cache
@@ -120,16 +120,16 @@ components:
         scope: per_unit
         count: 1
         type: memory
-        throughput_per_clk: 512            # [INI] L1 供 L0 峰值
+        throughput_per_clk: 512            # [INI] Peak L1-to-L0 throughput
         traffic_filter: null
         size_bytes: 524288                 # [INI] l1_size=524288 (512KB)
-      # ── AIC 本地 buffer 尺寸 (INI 权威, 当前建模未直接约束, 存档备用) ──
+      # AIC local buffer sizes (authoritative INI; retained without constraining the current model)
       - name: l0a_buffer
         role: l0a_buffer
         scope: per_unit
         count: 1
         type: memory
-        size_bytes: 65536                  # [INI] l0_a_size (64KB, Cube 左矩阵)
+        size_bytes: 65536                  # [INI] l0_a_size (64KB, Cube left matrix)
         throughput_per_clk: 512            # [INI] l1_to_l0_a_rate
         traffic_filter: null
         # [MEASURED_MECHANISM] One completed CANN 8.5.1 NBuffer33
@@ -144,7 +144,7 @@ components:
             service_time_unit: ns_per_completed_load_pair_per_aic
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aic_nbuffer33_mte1_pair_completion_cann_8_5_1.json
-            evidence_sha256: 36866aca8383d8d5d0dbb77a3f738db59f61a1fe32e09bf40636acd931410be1
+            evidence_sha256: 0e2a4139f787c6d30e68b6f1e9c4f817da20e288dd82db0d7aa5e615b1a32f78
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1, service_time_ns: 214.441666667}
@@ -153,7 +153,7 @@ components:
         scope: per_unit
         count: 1
         type: memory
-        size_bytes: 65536                  # [INI] l0_b_size (64KB, Cube 右矩阵)
+        size_bytes: 65536                  # [INI] l0_b_size (64KB, Cube right matrix)
         throughput_per_clk: 256            # [INI] l1_to_l0_b_rate
         traffic_filter: null
       - name: l0c_buffer
@@ -161,7 +161,7 @@ components:
         scope: per_unit
         count: 1
         type: memory
-        size_bytes: 131072                 # [INI] l0_c_size (128KB, Cube 输出/累加)
+        size_bytes: 131072                 # [INI] l0_c_size (128KB, Cube output/accumulator)
         throughput_per_clk: 256            # [INI] l0_c_to_ub_rate
         traffic_filter: null
       - name: bt_buffer
@@ -174,9 +174,9 @@ components:
         traffic_filter: null
 
   # ═══ AIV domain: 48 Vector cores (INI vector_core_cnt=48, AIC:AIV=1:2) ═══
-  # 忠实镜像 INI: Vector 核域独立于 AIC, 通过 GM 交接。VECTOR predictor 将
-  # 算术 demand 发往 compute_vector，并按该资源的 48 个物理实例计算活跃核数；
-  # GEMM/FA 的 AIC demand 仍使用独立的 Cube/FMA/SFU/ALU 资源。
+  # Mirror INI: the Vector domain is independent of AIC and exchanges data through GM. VECTOR predictor routes
+  # arithmetic demand to compute_vector, deriving active cores from its 48 physical instances;
+  # GEMM/FA AIC demand still uses separate Cube/FMA/SFU/ALU resources.
   - name: aiv_core
     count: 48                             # [INI] vector_core_cnt=48
     clock_domain: aiv
@@ -189,8 +189,8 @@ components:
             scope: shared
             count: 1
             type: compute
-            throughput_per_clk: 128        # [INI] vec_calc_size=128 (Vector 每拍计算宽度)
-                                           # [NEEDS_MICROBENCH] 绝对 ops/clk 待标定
+            throughput_per_clk: 128        # [INI] vec_calc_size=128 (Vector compute width per cycle)
+                                           # [NEEDS_MICROBENCH] Absolute ops/clk requires measurement
             service_rates_per_unit_s:
               generic: 230400000000.0      # [INI] 128 op/clk × 1.8 GHz/AIV
               exp: 57141146934.15772       # independent UB-resident opcode microbench
@@ -310,7 +310,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/local_scalar_fill_s_v_cann_8_5_1.json
-                evidence_sha256: ba0313c5d692d0c3f0cf6987702c60ad2279c8c24d3d1be47c2bb1b9f319ef15
+                evidence_sha256: 94113d04f491080a30a758c3a598dc78d11d2fd43d66de6d1901070140e45327
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 64, service_time_ns: 291.110839844}
@@ -325,7 +325,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/local_ub_copy_contiguous_cann_8_5_1.json
-                evidence_sha256: 79cc388845b3ef835457611bff48da7f8702d02479b6f0432f29439172e97dde
+                evidence_sha256: ac848b177ae72fc05d3bdc9e83829f6950ffbd5af74baca30aa7da88409f8e59
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 128, service_time_ns: 10.0}
@@ -336,7 +336,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/local_ub_copy_stride_64b_cann_8_5_1.json
-                evidence_sha256: e45415f7c1446ff4d205d02e984e0b9f43fe5916e952f0226a8bf4f1050922ba
+                evidence_sha256: 16c408982a3e1325a51c2e29a3773085ea569056b5888a798475cd50a0a08b1e
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 64, service_time_ns: 10.0}
@@ -347,7 +347,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/local_ub_copy_stride_128b_cann_8_5_1.json
-                evidence_sha256: 8611e7b092b4687ff69e9b1c36ee776b65128d4eaab0b9308291158c7fa60012
+                evidence_sha256: 7f542981cd6e548408f1f188fb9bc1980fc73f3f64ac0da5749a69acd1405592
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1024, service_time_ns: 13.889160156}
@@ -365,7 +365,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_elementwise_mul_prefix_46_workers_cann_8_5_1.json
-                evidence_sha256: 29d948d2f0da8a7ae2eae45a30a37169a6bc421512cc79346d64663bf25f3ec3
+                evidence_sha256: 11246338b6e46e1f6066faebb5677e2de4684a5d2f96509573242cede20ae4bd
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1280, service_time_ns: 80.0}
@@ -375,7 +375,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_elementwise_mul_suffix_46_workers_cann_8_5_1.json
-                evidence_sha256: 7279af990f46abedd16ab983288ef460b86dfe23ef0a568b2b42231cd3f91302
+                evidence_sha256: fbcfdfe4cfb8e31d889c11359c89cc3ecedcbfba2cd1c53323f9f55d40d2dc08
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 3840, service_time_ns: 140.0}
@@ -385,7 +385,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_elementwise_mul_prefix_47_workers_cann_8_5_1.json
-                evidence_sha256: ff7f16ccf5e9fa91d834d0e38011ea0c6c242db4d88e0d173411b354dfc700c5
+                evidence_sha256: c0f5af7549565e3316f8224cad1da63b924b28401e18a8619164e41d59681696
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 768, service_time_ns: 60.0}
@@ -397,7 +397,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_elementwise_mul_suffix_47_workers_cann_8_5_1.json
-                evidence_sha256: 47d8dfa482132c2e8b380f9744a0ea4648cb52abbfa9f6c7d6e98256e753d8e5
+                evidence_sha256: 8cb2f0ea9647b941ccd8926618fe47357c89539be101c98f1c87ba5562f1ab72
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 2304, service_time_ns: 120.0}
@@ -413,7 +413,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/rmsnorm_local_scalar_dependency_cann_8_5_1.json
-                evidence_sha256: 3660e4842085247e807e03d966ac2464559306279e20fa93b602a06ad2eee82b
+                evidence_sha256: 89aa370a4b5a27d201ae2f9d7de1c24dc60e596807dd0f5ecf6ab26f20b54a5f
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 2, service_time_ns: 50.0}
@@ -422,7 +422,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/vector_norm_request_cann_8_5_1.json
-                evidence_sha256: 5453f182419fc64095410c23fcf705f3ab07c017853eed3082a9821fe7e1cf8f
+                evidence_sha256: 520ba7ae51d3ed01b6a66f8b91fac3151cbf09a9e17004f8fb4e8c6f5dae0fe1
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1, service_time_ns: 55.555826823}
@@ -533,7 +533,7 @@ components:
                 service_time_unit: ns_per_complete_48_aiv_source_phase
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/moe_compute_expert_tokens_key1001_init_sync_phase_cann_8_5_1.json
-                evidence_sha256: c502009619469088ef9b4529df436a14cddc6772cd40c2f7f3f6ab71cbf3d789
+                evidence_sha256: 1464800a0d150369b1858a75cd24da2d772d3e3b2c6737c7b6eb690af6d95712
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 8, service_time_ns: 1256.12304688}
@@ -565,7 +565,7 @@ components:
             scope: shared
             count: 1
             type: compute
-            throughput_per_clk: 16         # [NEEDS_MICROBENCH] AIV scalar (地址/控制)
+            throughput_per_clk: 16         # [NEEDS_MICROBENCH] AIV scalar (address/control)
             # [MEASURED_MECHANISM] Source-matched AIV control services for
             # three TQue plus two TBuf objects.  The lifecycle occurs once
             # per active worker; the queue chain occurs once per source tile.
@@ -596,7 +596,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/add_rmsnorm_split_d_local_scalar_handoff_cann_8_5_1.json
-                evidence_sha256: bfb46ad696563d271cc42a3d6088d4ced897c2d56ba03b36f95faed7cef73fa6
+                evidence_sha256: 5a005343780ff623d87ad55380961505fd0be987519cec9bad3364cd23412b33
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1, service_time_ns: 17.22249349}
@@ -630,7 +630,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_single_tbuf_lifecycle_cann_8_5_1.json
-                evidence_sha256: 36937e96da609fcc998654234c29a8e9ed2b2835b2b5a53746c092ee22775409
+                evidence_sha256: 0368aed25a23c2e06dbf0ad7ed23a44f1138cd2ef11c2c5b40826c92fd636f8f
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1024, service_time_ns: 40.0}
@@ -644,7 +644,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_gather_v3_two_tque_lifecycle_cann_8_5_1.json
-                evidence_sha256: 2a03b9e81668f8dfdd5980cd3beee6640bff3a41c7ebbfcffa535feda7df3444
+                evidence_sha256: ada9bddc761a4de9282327f5e13eef950b1ce7a055d1b72ee333fe209821ebaf
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1, service_time_ns: 50.0}
@@ -658,7 +658,7 @@ components:
                 service_time_unit: ns_per_request_per_aiv
                 lookup_policy: exact_only
                 evidence_ref: microbench/ascend_910b/references/aiv_elementwise_tbuf_lifecycle_110080b_cann_8_5_1.json
-                evidence_sha256: b6e463f15f214beaef0317be31aac16ce8d1792081b859dd882500610c1aa6a9
+                evidence_sha256: c669b7605e2e446ebc0abaab6216ecd66f6978871838da83bab2ccf529ccf183
                 production_or_evaluation_duration_consumed: false
                 entries:
                   - {request_size: 1, service_time_ns: 40.0}
@@ -743,10 +743,10 @@ components:
         count: 1
         type: memory
         size_bytes: 196608                 # [INI] ub_size (192KB)
-        throughput_per_clk: 128            # [INI] l1_to_ub_rate (占位, UB 内部 BW 待测)
+        throughput_per_clk: 128            # [INI] l1_to_ub_rate (placeholder; internal UB bandwidth requires measurement)
         traffic_filter: null
-        # [INI] UB bank 结构 (bank 冲突模型用): 64 bank, 16 group, 每 bank 4KB, 行 32B
-      - name: mte2_pipe                    # AIV: GM/L2->UB 输入通路
+        # [INI] UB bank structure (for bank conflicts): 64 banks, 16 groups, 4KB/bank, 32B rows
+      - name: mte2_pipe                    # AIV: GM/L2->UB input path
         role: mte2
         scope: shared
         count: 1
@@ -774,7 +774,7 @@ components:
             service_time_unit: ns_per_maximum_worker_chain
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/add_rmsnorm_key31_residual_reload_completion_chain_depths_cann_8_5_1.json
-            evidence_sha256: 9e12b76a0d348b28c22a8bbb0ac0acb3957a0266fa2fdb9c42055a238d1bb08b
+            evidence_sha256: 17443f35945cbbbb83a592381b0545c85c8661cd1a6a17329114f07ef7a40805
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 2, service_time_ns: 330.0}
@@ -786,7 +786,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_mte2_request_completion_cann_8_5_1.json
-            evidence_sha256: f9fd70bd1bd309ebe172f9e98a2563bf466755545e0f54698a98ebaf20a701ee
+            evidence_sha256: ec5b4011a7a4a96bf07a806784c66f5a25269ded86acc04438a1e04be8f71411
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 32, service_time_ns: 280.0}
@@ -801,7 +801,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_add_rmsnorm_row_group_input_pair_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: f5b0095bc0b2489fb00be1f2dcea1ce618ff25180471b22e0d3a4071e0e04f0e
+            evidence_sha256: c51e5f854652df166c5f3df30d4939efd9b0ae53340de6ac28860a028e94ba78
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 550.0}
@@ -815,7 +815,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_add_rmsnorm_single_n_input_pair_completion_one_worker_cann_8_5_1.json
-            evidence_sha256: 92629d121cac2f0b07bcd81ff5f453e1e3bb506498df3d02eb24f2e28cc912b9
+            evidence_sha256: 903a14a358b47a9395c27db981fe22613468b5174848e0e7398c3086bdfe6759
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 280.0}
@@ -832,7 +832,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_mte2_to_vector_completion_cann_8_5_1.json
-            evidence_sha256: 647148e0bf7047f6aa4d957aa4a70c488a1f1477d3fda92dac9ad294e431ea3e
+            evidence_sha256: b42021c4525472b4e4e1c1f14ede0177b017d42000a4237975338bf1df1d5998
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 360.0}
@@ -841,7 +841,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_mte2_to_vector_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: 7dce1caf2caa624d8608292995dbfaff25584706714f70c66c08e2f5b27579c6
+            evidence_sha256: 2e8fdf447fb0cd4f8b0ac7e2216f5202fda35c145717c5fa1756e2c030ddad17
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 480.0}
@@ -850,7 +850,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_mte2_to_vector_completion_43_workers_cann_8_5_1.json
-            evidence_sha256: 85a3e39b245c0ac547ae5712d7307cb930d7d68dd67180ac8b44997f5ba889da
+            evidence_sha256: 8251570e2ccc148d7a9c13c66847c35b48c25cf447fe71104a79f5fcac874d20
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 740.0}
@@ -859,7 +859,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_mte2_to_vector_completion_47_workers_cann_8_5_1.json
-            evidence_sha256: 5be8c91199c4606e38747979ca8a2702e8d2bf53fd6dceabc613c3fa70820082
+            evidence_sha256: dce0b68021136b9efe33c2c637c9637477781c84ba28d86f8efd83dba6411258
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 840.0}
@@ -871,7 +871,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key24_mte2_steady_completion_47_workers_4096b_cann_8_5_1.json
-            evidence_sha256: 4222c9156239cfec939e48bc894fba06c59fa00c2e6fc237190bc9cb72b279e4
+            evidence_sha256: 19a1bbf4ff704133e452ce5c907d9535dff836cd7ada60725d4ecdc1eb8ba1a7
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 20, service_time_ns: 121.0}
@@ -884,7 +884,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: a6615bdd445b0775419e887448dda724c1fb2a9e8e8675a82cbcf28c5cbef928
+            evidence_sha256: d466225e9b913ae39cece288f0a2c740ea7c58cb766249cbe811d28d8d80de76
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 420.0}
@@ -893,7 +893,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte2_to_vector_completion_4_workers_cann_8_5_1.json
-            evidence_sha256: a506944ba54b9771920543572097fbb6eb118615be45ea4506f935de187a8347
+            evidence_sha256: f875cdcb46eb8f645067c6971d8135800eae4dcad3654d27c505949c3ea7ed3c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 540.0}
@@ -902,7 +902,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte2_to_vector_completion_8_workers_cann_8_5_1.json
-            evidence_sha256: 0b6576ebd7d44c98b48aed725c3cbc4a1e1025472257b6bd95c58686a36298cb
+            evidence_sha256: c6e5087946975ba07743b656024545548aabdfaaa9161a491920cd38d0f42ab4
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 670.0}
@@ -911,7 +911,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: a6615bdd445b0775419e887448dda724c1fb2a9e8e8675a82cbcf28c5cbef928
+            evidence_sha256: d466225e9b913ae39cece288f0a2c740ea7c58cb766249cbe811d28d8d80de76
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 900.0}
@@ -920,7 +920,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_mte2_to_vector_completion_cann_8_5_1.json
-            evidence_sha256: 3a168e7ab7f28e450e76c0fad05f624ab462278b467d417b761a00a1fecda659
+            evidence_sha256: 5222bb39cce72473e4809db8d0e614926337475dd344ddbd7919b0a1c5cf42d7
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 440.0}
@@ -933,7 +933,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_mte2_to_vector_completion_two_workers_cann_8_5_1.json
-            evidence_sha256: bb06bb1800f020563c4a6465168c6fedf063ade6de48e5b56f7a497208ff5581
+            evidence_sha256: c1aa5c464c562715f685a7f95014e3002ce7bce4a5e875246c3f6ad9e6c182b3
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 450.0}
@@ -951,7 +951,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_gamma_input_sequence_completion_cann_8_5_1.json
-            evidence_sha256: ec5f59efb3d5fb49ee700a2180ef495eb980fb3735fb64697390df0285c4842a
+            evidence_sha256: c56475bccfc7f276b974467715672972996d52549872474a73611e4487a696eb
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 620.0}
@@ -968,7 +968,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_h2048_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: 655136e4e9207a275aa768786380d67b3935300bee914a54da7931ad942d3234
+            evidence_sha256: f2baf16a9e3e5ff7449f1a399bf8e777ff5739e8ab9090444fcdae48ec4e679c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 650.0}
@@ -977,7 +977,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_h2048_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: 655136e4e9207a275aa768786380d67b3935300bee914a54da7931ad942d3234
+            evidence_sha256: f2baf16a9e3e5ff7449f1a399bf8e777ff5739e8ab9090444fcdae48ec4e679c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 840.0}
@@ -989,7 +989,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_midworker_first_mte2_completion_cann_8_5_1.json
-            evidence_sha256: f262cff3c72d3400094fd88152e90e41476146ab49db0f7d5ce979848cfc217c
+            evidence_sha256: bc75524c72deb4ed1cae7ad00b5602b1b69b964a80debec4838d79347dd2935c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 1600.0}
@@ -999,7 +999,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_mte2_to_vector_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: c3e4456689d57b5418c66cf0182bf95a9333ab962c68c2bf457242e116746d0a
+            evidence_sha256: 4e37fa3921e4f9ad83ba054770de8ba92dacb7b6ccbbc87e0041898c28dc18a1
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 430.0}
@@ -1012,7 +1012,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_mte2_to_vector_completion_43_workers_cann_8_5_1.json
-            evidence_sha256: ae0a296a63e912c99316fac589e5a81ef0c80db3cdabc4cc454891b6524b4da2
+            evidence_sha256: b0f21b3d781ada4ab2086276cfecedb302a9f5316d0af42f808303c25d248d71
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 780.0}
@@ -1025,7 +1025,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_mte2_to_vector_completion_47_workers_cann_8_5_1.json
-            evidence_sha256: fa55fff708a97cf09c7adf666231e0e00196472117a83b70c839d4368ce5bb6f
+            evidence_sha256: af9e08b64306562d928ea00896ee241ff88fea4653565dd839bfee62ff398b6e
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 890.0}
@@ -1042,7 +1042,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_steady_mte2_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: 4454861902b03bedc081a915a92144058f46c19adf8a16cdef4af161d439ef3e
+            evidence_sha256: 5300fef306de9c3b65b3fd5810a03a5bdac1586a5d49fde2e23b00bd324c8045
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 412.5}
@@ -1053,7 +1053,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_steady_mte2_completion_43_workers_cann_8_5_1.json
-            evidence_sha256: 10be7d6b8cf98ffb37c3ea6ed6034130e60726a05d096b45aab1f661bd531fe7
+            evidence_sha256: ee6162f4cb92839df4dead052086a2c3cd11a6d13de4d3cc80d70a2d9b344126
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 422.5}
@@ -1064,7 +1064,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_steady_mte2_completion_47_workers_cann_8_5_1.json
-            evidence_sha256: 88d5adc3e9f4a90329e305d75767f1f7b22d3c3824e412c61418753e847fe2b0
+            evidence_sha256: 8c81a553d5a2eda975cc0df06f522b20f53fcf62e1f2a35624358142b67b2276
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 430.0}
@@ -1082,7 +1082,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t1024_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 540b5d7725f8dd35063dcb5b953471d6c9d5d9f5e9141e256a7fb32702e9f889
+            evidence_sha256: 05485029581b1bb8eef6fd8330ef07dac111f99b0b7a60266c93168eb665feeb
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 19456, service_time_ns: 3030.0}
@@ -1091,7 +1091,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t8_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 6e00740303eabb7f7da81d2ffc9e02267310a641bd90e1cb1a02387882c409f0
+            evidence_sha256: 9cd5f578a504dc7c8e8d3e8c25ddd8adc811818a081d0b3cfab8ce276e4fd083
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 17920, service_time_ns: 2160.0}
@@ -1100,7 +1100,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t64_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 7753205a771cab4a2fc2e3adbd047f55d202a53fa5a93674e30a9ce1dd610f55
+            evidence_sha256: 5e6d108ae92e7ffd8c3451df3ccef0eb6eb98cd2ac8a0402de68b3c430939838
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 18432, service_time_ns: 1420.0}
@@ -1117,7 +1117,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_input_pair_completion_24_workers_q2_cann_8_5_1.json
-            evidence_sha256: 04fde7ac9ca53c588daad3820f9f861053b50c11067e73000c00ca0f0238dca2
+            evidence_sha256: 4b69a031c8c8af5626f27710fe19e1281417caa69196b8cfd35b4efa52617748
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 19456, service_time_ns: 4700.0}
@@ -1126,7 +1126,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_input_pair_completion_40_workers_q2_cann_8_5_1.json
-            evidence_sha256: 66425eb4650fd8537ec3791f72400f6dd14bc281cd8968b50dc3e5477a0f797e
+            evidence_sha256: 53657e6524e29f27d9642085a9c009b27093479a660669e9608368af2cbc663d
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 17920, service_time_ns: 1370.0}
@@ -1135,7 +1135,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_input_pair_completion_48_workers_q1_cann_8_5_1.json
-            evidence_sha256: f878aa522a816e95a173ab8133fbe63e0e76bfcb07c9b5b8f0dcd5b8d8684e3a
+            evidence_sha256: 5f147110bb17bf50782b5815face90b1a4c5ffee8668a8b0fc20d2329b35b32e
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 26624, service_time_ns: 1840.0}
@@ -1144,12 +1144,12 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_input_pair_completion_48_workers_q2_cann_8_5_1.json
-            evidence_sha256: a8dac38fb302136465f7a0a7959d42a2a1593aed3e6aee463c7c1e85c1b77c9a
+            evidence_sha256: 6d012d8a9ea8777b265e52396fdd2bdf4c4d3f9d2c849c094d82f1c53f45bb39
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 18432, service_time_ns: 1560.0}
               - {request_size: 19456, service_time_ns: 1510.0}
-      - name: mte3_pipe                    # AIV: UB->GM 输出通路
+      - name: mte3_pipe                    # AIV: UB->GM output path
         role: mte3
         scope: shared
         count: 1
@@ -1247,7 +1247,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_mte3_request_completion_cann_8_5_1.json
-            evidence_sha256: a8576c44254c6aa9d5b013c06cff64e06d634bbf3fd283ec898aa574e95767d6
+            evidence_sha256: 866be362a98a1c8d63c7492041e7e4f7ac68d403882a51540e59ed1e68576336
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 32, service_time_ns: 260.0}
@@ -1261,7 +1261,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_chain_completion_cann_8_5_1.json
-            evidence_sha256: b0677493b48f81b0222026280eb4935b5ece1db731d2e4b497b3f2b90d22c74d
+            evidence_sha256: c84553ca41b74fad5f55f3fe979be4c4f439565d91172afc49de630ad6e56dfc
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 780.0}
@@ -1271,7 +1271,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_chain_completion_48_workers_cann_8_5_1.json
-            evidence_sha256: 5b3480f650540d305f382a6ecdcd344a29bdc638cb28acb5acf290845b38a0e7
+            evidence_sha256: 564cc452e6e7ee5197b97584b490a5b7df532898c5ee39eeb0994be4f9934fa8
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 1060.0}
@@ -1285,7 +1285,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_warm_chain_completion_2_workers_cann_8_5_1.json
-            evidence_sha256: a5c893c24530c8b6928ff41eb7111fb18f5d66a01409582f780234a67ee95bf0
+            evidence_sha256: 78a8085101061d2c62070ca84948a97c2f0dc1b8a5c19a559520572a7a066661
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 380.0}
@@ -1295,7 +1295,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_warm_chain_completion_4_workers_cann_8_5_1.json
-            evidence_sha256: bc7ff2bd16b37a4371b91d6d36f3f6668d71a319508c8260ed0b3a86781e9737
+            evidence_sha256: 20fb2cf26a717d521f91c1fa88d197cb5b96588eb6e474676e06e2083f8a2c41
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 400.0}
@@ -1305,7 +1305,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_warm_chain_completion_8_workers_cann_8_5_1.json
-            evidence_sha256: 131fc8c46af32e18799e08a12f1d18073551816d7e71270f88587219058f6919
+            evidence_sha256: 6aea68bdc156eb4a66c2523f504e946c11100bfd1694e81aab9ff9d252fa8a2b
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 420.0}
@@ -1315,7 +1315,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_warm_chain_completion_16_workers_cann_8_5_1.json
-            evidence_sha256: 334d1959ee7ffce97d6698a65f751cfbea47d12cf5d457641ed32e9d228492d3
+            evidence_sha256: 307418f76ca7a4f1f975d46ebd044a2f882c8ea2285363ae26603f4ff8cf06b2
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1024, service_time_ns: 440.0}
@@ -1329,7 +1329,7 @@ components:
             service_time_unit: ns_per_maximum_worker_chain
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_repeated_chain_completion_48_workers_1024b_cann_8_5_1.json
-            evidence_sha256: d4f806a64addb5d3b99dc88aa2493ce3ee3a453f5ecfe4c321699084fa28b3d4
+            evidence_sha256: 2e9eb2069f3aab420b17cad190dab057afb3b49e05501693b78dc0b9ebe8ef81
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1, service_time_ns: 3120.0}
@@ -1345,7 +1345,7 @@ components:
             service_time_unit: ns_per_maximum_worker_chain
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_equal_repeated_chain_completion_48_workers_2048b_cann_8_5_1.json
-            evidence_sha256: 873f97b224effe2d039fe737a4daf1dc3b50ff04ad728362d5abbf058130c01f
+            evidence_sha256: 7fad3b0518841fc1e9e14bd55b227964e5e05dce7e20ce9fc838078421781bb0
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 1, service_time_ns: 3130.0}
@@ -1361,7 +1361,7 @@ components:
             service_time_unit: ns_per_maximum_worker_pair_sequence
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_reshape_cache_unequal_repeated_pair_completion_48_workers_2048b_cann_8_5_1.json
-            evidence_sha256: 68845a6c5737c1677bdf51dd25f02be36bae6fcaf972ffa7650f836f3f5164b1
+            evidence_sha256: 4c3495c4078cb6c0e416100f369dd46d82275935dbba97e7f15c10fac1d03589
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 22, service_time_ns: 7070.0}
@@ -1374,7 +1374,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_vector_to_mte3_completion_cann_8_5_1.json
-            evidence_sha256: b17083148dc12de7e3c2e1719c52a464186d4dae57e0eb3d78312b938ba63d81
+            evidence_sha256: 0f625c960529a3a77d6b194ecb49510d24419c01af8125bdb0fcd506304e1b7e
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 300.0}
@@ -1383,7 +1383,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_vector_to_mte3_completion_43_workers_cann_8_5_1.json
-            evidence_sha256: 94d34573c6258db0c78600f185cfe882ec7b03b30e5bc0c09043fa9f8b52effd
+            evidence_sha256: 2983d87a6d4c2984859a6ecd1232449f1698d42a6973f899cb3ac2f5c9d74f83
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 580.0}
@@ -1392,7 +1392,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_vector_to_mte3_completion_47_workers_cann_8_5_1.json
-            evidence_sha256: 85fe2fcb0bf8a38b2356df70850e642a642659e05a5693067c26563b81038ab6
+            evidence_sha256: b38108c52cceb6d011054a64ff075120d5fe60aa4d9b3304d4b6f64ace2a37b0
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 720.0}
@@ -1404,7 +1404,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: a6615bdd445b0775419e887448dda724c1fb2a9e8e8675a82cbcf28c5cbef928
+            evidence_sha256: d466225e9b913ae39cece288f0a2c740ea7c58cb766249cbe811d28d8d80de76
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 360.0}
@@ -1413,7 +1413,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_vector_to_mte3_completion_4_workers_cann_8_5_1.json
-            evidence_sha256: a73c051300a75bbdd0501d1179e6ea6c9ebc27bc315c1eb0952977cfb9681632
+            evidence_sha256: 75c1d6f4a11edaa3cff48f9734faebe68e513d2b488cf69f8d8fa4ff83f17bb6
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 350.0}
@@ -1422,7 +1422,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_vector_to_mte3_completion_8_workers_cann_8_5_1.json
-            evidence_sha256: 77af65cab97dd1aa6bf5ec4f4e57fd6679d3b16e70cc54bd67e64b3850ad59c6
+            evidence_sha256: 5a56c8c68a880c7548443b6d96a25da822dadb0eaf4caf88179965b1aec17ea1
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 510.0}
@@ -1431,7 +1431,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rope_key22_first_q_slice_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: a6615bdd445b0775419e887448dda724c1fb2a9e8e8675a82cbcf28c5cbef928
+            evidence_sha256: d466225e9b913ae39cece288f0a2c740ea7c58cb766249cbe811d28d8d80de76
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 8192, service_time_ns: 880.0}
@@ -1440,7 +1440,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_vector_to_mte3_completion_cann_8_5_1.json
-            evidence_sha256: bb7d59d472ac87eb84afa5fb093b1d4178425010548b65cf15d32798fdb58771
+            evidence_sha256: 51a7f58879b4a8ef1321e15564bf8bb09a93d780332e7ae8f6c282604008b242
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 360.0}
@@ -1453,7 +1453,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_vector_to_mte3_completion_two_workers_cann_8_5_1.json
-            evidence_sha256: 5522001a53f1da9093742f891f63e3ea038ba280ef0fd02ae95549716a5fc75d
+            evidence_sha256: 097ddafc73b5a1814873916c4eb15d6d9cfa7fbeff296b32a142638753a1f549
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 340.0}
@@ -1487,7 +1487,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_h2048_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: 655136e4e9207a275aa768786380d67b3935300bee914a54da7931ad942d3234
+            evidence_sha256: f2baf16a9e3e5ff7449f1a399bf8e777ff5739e8ab9090444fcdae48ec4e679c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 560.0}
@@ -1496,7 +1496,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_h2048_mte_edge_completion_cann_8_5_1.json
-            evidence_sha256: 655136e4e9207a275aa768786380d67b3935300bee914a54da7931ad942d3234
+            evidence_sha256: f2baf16a9e3e5ff7449f1a399bf8e777ff5739e8ab9090444fcdae48ec4e679c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 720.0}
@@ -1518,7 +1518,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_rmsnorm_key0_h5120_first_mte3_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: 8d9e8461cc0b7864f650d5e6b246c40b706be2bda6a25663c1a6167e9afe134a
+            evidence_sha256: e079d307a5ea98b1d9b5978db46a1e635e5718363afca07dcd6c54e30a13dc77
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 10240, service_time_ns: 2570.0}
@@ -1533,7 +1533,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_add_rmsnorm_key30_terminal_output_sequence_32_workers_cann_8_5_1.json
-            evidence_sha256: f564b48f5d19fac2b8445db9cd7679902424b2a6ed1693afe932bf9548ff66b5
+            evidence_sha256: 0606c3639129d79940cfaa81b04f3affc241f3788c35637172b54140cd2c369f
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 1440.0}
@@ -1547,7 +1547,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_vector_to_mte3_completion_32_workers_cann_8_5_1.json
-            evidence_sha256: 47b888b7c8b2e940f43ed468711b2be48db21b9a13ffca72a40dc791ca828b86
+            evidence_sha256: 81f483904af7fbef1788f26ad2b0abe7ed7bbe454cee100531599cee88e65ca9
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 5120, service_time_ns: 240.0}
@@ -1559,7 +1559,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_vector_to_mte3_completion_43_workers_cann_8_5_1.json
-            evidence_sha256: 6cc51a8935ec56eb462db50036a186f76db716d1b23d8b30546a09cf896cc0c1
+            evidence_sha256: 7b11265b023ed2110836380fe7cf94378ea89dc52366250ab1df4e118191f018
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 700.0}
@@ -1572,7 +1572,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_datacopypad_vector_to_mte3_completion_47_workers_cann_8_5_1.json
-            evidence_sha256: a9015cf7fd1eb1b9e9422f4a92000af751ce28fcd8989a0bd0eb9f8a14295b7e
+            evidence_sha256: 11d73dc762d0a279561eff85a3910e75da9f2030983a239fe7ff78c3a3b0215c
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 4096, service_time_ns: 880.0}
@@ -1590,7 +1590,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t1024_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 540b5d7725f8dd35063dcb5b953471d6c9d5d9f5e9141e256a7fb32702e9f889
+            evidence_sha256: 05485029581b1bb8eef6fd8330ef07dac111f99b0b7a60266c93168eb665feeb
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 19456, service_time_ns: 2680.0}
@@ -1599,7 +1599,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t8_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 6e00740303eabb7f7da81d2ffc9e02267310a641bd90e1cb1a02387882c409f0
+            evidence_sha256: 9cd5f578a504dc7c8e8d3e8c25ddd8adc811818a081d0b3cfab8ce276e4fd083
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 17920, service_time_ns: 2370.0}
@@ -1608,7 +1608,7 @@ components:
             service_time_unit: ns_per_request_per_aiv
             lookup_policy: exact_only
             evidence_ref: microbench/ascend_910b/references/aiv_swiglu_t64_queue_edge_completion_cann_8_5_1.json
-            evidence_sha256: 7753205a771cab4a2fc2e3adbd047f55d202a53fa5a93674e30a9ce1dd610f55
+            evidence_sha256: 5e6d108ae92e7ffd8c3451df3ccef0eb6eb98cd2ac8a0402de68b3c430939838
             production_or_evaluation_duration_consumed: false
             entries:
               - {request_size: 18432, service_time_ns: 1460.0}
@@ -1679,10 +1679,10 @@ resource_groups:
     members: [l2]
   - name: dram
     members: [dram]
-  # AIC 本地 buffer (INI 存档, 未参与当前时间模型)
+  # AIC local buffers (INI record; excluded from the current timing model)
   - name: aic_local_buffers
     members: [l0a_buffer, l0b_buffer, l0c_buffer, bt_buffer]
-  # AIV 核域（Vector predictor 已按独立 role 接入）
+  # AIV domain (Vector predictor uses a separate role)
   - name: vector_pipe
     members: [vector_pipe, reduction_service]
   - name: scalar_aiv
@@ -1695,7 +1695,7 @@ resource_groups:
     members: [mte3_pipe]
 
 # ─── Memory subsystem ────────────────────────────────────
-# 注: AIC/AIV 分离, 但 GM/L2 全局共享。latency 值待 AscendC pointer-chase 实测。
+# AIC/AIV are separate, while GM/L2 are globally shared. Latencies require AscendC pointer-chase measurements.
 memory_subsystem:
   # The INI exposes 192 MiB of physical L2.  A workload-independent 24-AIC
   # disjoint ND2NZ counter sweep retains exactly one compulsory miss pass up
@@ -2059,18 +2059,18 @@ memory_subsystem:
       scope: full_chip
       logical_byte_capacity_per_s: 1194094410048.0
       evidence_ref: microbench/ascend_910b/references/grouped_matmul_k6144_m1_b_dram_cann_8_5_1.json#parameters_ns
-  profiler_per_kernel_traffic_reliable: true   # msprof 给真per-kernel per-AI-Core字节
+  profiler_per_kernel_traffic_reliable: true   # msprof supplies measured per-kernel, per-AI-Core bytes
   memcpy_dtod_floor_ns: null
 
 # ─── Scheduling ──────────────────────────────────────────
 scheduling:
-  parallel_unit: warp                  # 复用名; 物理上 910B 无 SIMT warp
-  parallel_width: 1                    # AIC/AIV 是标量-向量-矩阵单元, 非 SIMT lane
-  num_compute_units: 24                # [INI] 主域=AIC=24 (kernel时间以AIC块数为准)
+  parallel_unit: warp                  # Interface name; 910B physically has no SIMT warp
+  parallel_width: 1                    # AIC/AIV are scalar-vector-matrix units, not SIMT lanes
+  num_compute_units: 24                # [INI] Primary domain=AIC=24 (kernel timing uses AIC block count)
   max_warps_per_unit: 1                # [NEEDS_MICROBENCH]
   max_blocks_per_unit: 1
   max_regs_per_unit: 65536             # [NEEDS_MICROBENCH]
-  max_smem_per_unit_bytes: 524288      # [INI] L1=512KB (AIC 本地)
+  max_smem_per_unit_bytes: 524288      # [INI] L1=512KB (AIC local)
   max_smem_per_block_bytes: 524288
   max_threads_per_unit: 1
   # Complete empty-task duration already contains dispatch/task startup, so it
@@ -2158,7 +2158,7 @@ scheduling:
     system_counter_tick_ns: 20.0
     entry_interval_cycles: 2.0
     evidence_ref: microbench/ascend_910b/references/aiv_worker_start_fill_cann_8_5_1.json
-    evidence_sha256: 3972a9ca4e8a729045a5f81d8a38435207fd3220051bb49481ac4f3ca889913d
+    evidence_sha256: 8c6f3528b94e272f56da8e86ee9f398eacdb7e6c9bd72438d2c36a977f86e184
     production_or_evaluation_duration_consumed: false
   # [MEASURED_MECHANISM] Complete MTE2->Vector->MTE3 AIV task floor from a
   # separate four-run CANN 8.5.1 microbenchmark.  Every launched AIV copies
@@ -2574,7 +2574,7 @@ scheduling:
     # active_aic_groups = launch blockDim; the launch selector derives every
     # key from source-program tiling facts.  serial = single-slot issue,
     # stream = two-slot pipelined issue, both ns per descriptor per AIC.
-    # Measured 2026-09-17 on 910b-1 with a 4096-MiB cyclic source (median of
+    # Measured 2026-09-17 on the capture host with a 4096-MiB cyclic source (median of
     # three repetitions); the interleaved calibration cell 16x4096x5120 @24
     # AIC reproduced its 2026-09-05 idle-machine service within +0.4~1.5%
     # while the co-tenant bench held HBM bandwidth usage near 13%.  Values
@@ -2802,7 +2802,7 @@ scheduling:
     raw_path: profiler_output/microbench/ascend_910b/grouped_matmul_mte1_pair_final_fb458b86_20260904
     raw_tree_sha256: 69e89f290455e0c07360f7f85e708d2cbdaeb32545c30c176cd5e84d8fc76aa0
     n_geometry_reference_path: microbench/ascend_910b/references/grouped_matmul_mte1_pair_geometry_cann_8_5_1.json
-    n_geometry_reference_sha256: d24761c413bdcc5adcfa78a4ef9752cfebcd36178dfa2063b5b79aeee0f49b56
+    n_geometry_reference_sha256: 0ef98efd381cb39474f5b4d154471d9dc7f28a05481eca12c66ce8e7401214f1
     production_or_evaluation_duration_consumed: false
   # [MEASURED_MECHANISM] Completed CANN 8.5.1 FP32 row-major public Fixpipe
   # service for the complete 128-column output blocks used by standard GQA
@@ -2921,7 +2921,7 @@ scheduling:
     software_revision: cann_8.5.1
     fill_span_bytes: 512
     reference_path: microbench/ascend_910b/references/fia_kv_line_fill_span_cann_8_5_1.json
-    reference_sha256: 13af790b4394b314c026af2a0df7a976e08e48840b243ac7e0cf34df9b231050
+    reference_sha256: 4e4a25a6f786a59efa60eae98fa5439a6829d3210c547bb41ee7b613a87078a7
     production_or_evaluation_duration_consumed: false
   fia_brcb_service:
     model: cann_fia_calc_exp_brcb_source_service_v1
@@ -2981,5 +2981,5 @@ features:
   cluster_supported: false
   cluster_size: 0
   multicast_supported: false
-  hw_decompression: true               # [INI] unzip_engines=4 (FixPipe 随路解压)
+  hw_decompression: true               # [INI] unzip_engines=4 (FixPipe inline decompression)
   compression_ratio: 1.0

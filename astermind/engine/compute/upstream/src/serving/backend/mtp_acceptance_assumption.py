@@ -13,6 +13,7 @@ from typing import Iterable, Tuple
 
 
 _ALGORITHM = "finite_support_maximum_entropy_sha256_inverse_cdf_v1"
+_PAIRED_ALGORITHM = "finite_support_maximum_entropy_request_output_prefix_v2"
 _SAMPLE_SPACE = 1 << 256
 
 
@@ -23,6 +24,7 @@ class MTPAcceptanceAssumption:
     mean_acceptance_rate: str
     root_seed: int
     request_stream_sha256: str
+    sampling_key: str = "step_stream_v1"
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_id, str) or not self.source_id:
@@ -46,14 +48,17 @@ class MTPAcceptanceAssumption:
         if rate < 0 or rate > 1:
             raise ValueError("MTP mean_acceptance_rate must be within [0, 1]")
         object.__setattr__(self, "mean_acceptance_rate", normalized_rate)
+        if self.sampling_key not in ("step_stream_v1", "request_output_prefix_v1"):
+            raise ValueError("unknown MTP acceptance sampling_key")
 
     @property
     def algorithm(self) -> str:
-        return _ALGORITHM
+        return (_PAIRED_ALGORITHM if self.sampling_key == "request_output_prefix_v1"
+                else _ALGORITHM)
 
     @property
     def policy_descriptor_sha256(self) -> str:
-        return _canonical_json_sha256({
+        descriptor = {
             "schema_version": 1,
             "source_kind": "explicit_assumption",
             "source_id": self.source_id,
@@ -62,7 +67,10 @@ class MTPAcceptanceAssumption:
             "mean_acceptance_rate": self.mean_acceptance_rate,
             "root_seed": self.root_seed,
             "request_stream_sha256": self.request_stream_sha256,
-        })
+        }
+        if self.sampling_key == "request_output_prefix_v1":
+            descriptor["sampling_key"] = self.sampling_key
+        return _canonical_json_sha256(descriptor)
 
     def probabilities(
         self,
@@ -84,6 +92,7 @@ class MTPAcceptanceAssumption:
         step_id: str,
         request_id: str,
         proposed_tokens: int,
+        output_tokens_before: int | None = None,
     ) -> int:
         """Select one stable K without pretending it is observed routing.
 
@@ -100,6 +109,26 @@ class MTPAcceptanceAssumption:
             if not isinstance(value, str) or not value:
                 raise ValueError(f"MTP acceptance {name} must be non-empty")
         _validate_proposed_tokens(proposed_tokens, self.proposal_depth)
+        if self.sampling_key == "request_output_prefix_v1":
+            if type(output_tokens_before) is not int or output_tokens_before < 0:
+                raise ValueError("paired MTP requires a nonnegative generated output prefix")
+            # The request's generated prefix advances only when an output is
+            # produced. Padding/no-proposal/recomputation steps do not consume
+            # a draw. Arrival, prefix hit, routing and global batching must not
+            # change a paired experiment's quantile. Stream/source identities
+            # remain bound by the manifest and native admission validation.
+            entropy = _canonical_json_sha256({
+                "algorithm": self.algorithm,
+                "root_seed": self.root_seed,
+                "proposal_depth": self.proposal_depth,
+                "mean_acceptance_rate": self.mean_acceptance_rate,
+                "request_id": request_id,
+                "output_tokens_before": output_tokens_before,
+            })
+        else:
+            if output_tokens_before is not None:
+                raise ValueError("step-stream MTP does not accept an output-prefix key")
+            entropy = f"{self.policy_descriptor_sha256}:{step_id}:{request_id}:{proposed_tokens}"
         probabilities = self.probabilities(proposed_tokens)
         thresholds = []
         cumulative = Decimal(0)
@@ -109,8 +138,7 @@ class MTPAcceptanceAssumption:
         thresholds.append(_SAMPLE_SPACE)
         digest = hashlib.sha256(
             (
-                f"midlayer:{self.algorithm}:{self.policy_descriptor_sha256}:"
-                f"{step_id}:{request_id}:{proposed_tokens}"
+                f"midlayer:{self.algorithm}:{entropy}"
             ).encode("utf-8")
         ).digest()
         sample = int.from_bytes(digest, "big")
@@ -122,7 +150,7 @@ class MTPAcceptanceAssumption:
     def manifest(self) -> dict[str, object]:
         probabilities = self.probabilities()
         expected = Decimal(self.mean_acceptance_rate) * self.proposal_depth
-        return {
+        manifest = {
             "schema_version": 1,
             "source_kind": "explicit_assumption",
             "source_id": self.source_id,
@@ -142,6 +170,9 @@ class MTPAcceptanceAssumption:
             "duration_observation_source": None,
             "interpretation": "projected_explicit_assumption",
         }
+        if self.sampling_key == "request_output_prefix_v1":
+            manifest["sampling_key"] = self.sampling_key
+        return manifest
 
 
 def build_mtp_acceptance_rate_sweep(
@@ -198,6 +229,8 @@ def normalize_mtp_acceptance_assumption_manifest(
         "duration_observation_source",
         "interpretation",
     }
+    if "sampling_key" in raw:
+        fields.add("sampling_key")
     if set(raw) != fields:
         raise ValueError(
             "MTP acceptance assumption fields must be exactly "
@@ -208,6 +241,7 @@ def normalize_mtp_acceptance_assumption_manifest(
         raw["mean_acceptance_rate"],
         raw["root_seed"],
         raw["request_stream_sha256"],
+        raw["sampling_key"] if "sampling_key" in raw else "step_stream_v1",
     )
     normalized = assumption.manifest()
     probabilities = raw["accepted_count_probabilities"]

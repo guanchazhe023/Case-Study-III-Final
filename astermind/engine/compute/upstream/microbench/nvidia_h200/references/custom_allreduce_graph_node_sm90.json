@@ -9,11 +9,11 @@
   "custom_all_reduce_max_bytes": 8388608,
   "production_or_evaluation_duration_consumed": false,
   "runner": {
-    "path": "/mnt/public/yangxinhao/h200_microbench/bin/custom_allreduce_latency_runner.py",
+    "path": "/capture-public/h200_microbench/bin/custom_allreduce_latency_runner.py",
     "sha256": "bffc2827474c6620bfb89072ffd2c4c7158bda2a8e57af65ddee8e5ee7bfb59a",
     "git_commit": "57f98f78a78e2203464fb2cbb584a8d3c72f041c"
   },
-  "command": "/mnt/public/yangxinhao/envs/vllm024/bin/python bin/custom_allreduce_latency_runner.py --world-sizes 2 4 --output-dir car_20260924_235106 --source-commit 57f98f78a78e2203464fb2cbb584a8d3c72f041c",
+  "command": "/capture-public/envs/vllm024/bin/python bin/custom_allreduce_latency_runner.py --world-sizes 2 4 --output-dir car_20260924_235106 --source-commit 57f98f78a78e2203464fb2cbb584a8d3c72f041c",
   "environment": {
     "hardware_id": "nvidia_h200",
     "cuda_visible_devices": "0,1,2,3",

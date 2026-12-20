@@ -180,12 +180,59 @@ def predict_block_fp8_gemm(kernel: KernelSpec, hardware) -> KernelPrediction:
         groups["trtllm_scale_1x128"] = scale_ns
     total_ns = scale_ns + gemm_ns
     per_group_s = {name: value * 1e-9 for name, value in groups.items()}
+    # Read-only CONDITIONAL phase allocation. The persistent source assigns
+    # tile i to CTA i%SMs; nonworking persistent CTAs do not run the MMA body.
+    # The template assumes uniform tile service, so tail workers release
+    # after their tile count instead of allocating every SM to the kernel
+    # endpoint. scale_ns includes its launch floor; tma_ring_fill includes
+    # shell/priming. These envelopes do not identify pure SM body activity.
+    # No production duration or extra rate is introduced.
+    from src.kernel.model_contract import PredictionDiagnostics, PipelineDiagnostics, PipelineTaskDiagnostic
+    tasks = []
+    worker_end = {str(sm):0. for sm in range(grid)}
+    if scale_ns:
+        # scale_1x128: one warp owns one full128 group, eight warps/CTA.
+        # CUDA CTA placement is the same analytical round-robin placement
+        # used by the source worker model, with the HW thread-slot limit.
+        groups_count = b*m*kblocks
+        scale_ctas = _ceil_div(groups_count, TRTLLM_SCALE_1X128_THREADS//32)
+        resident = min(hardware.max_blocks_per_unit,
+            hardware.max_threads_per_unit//TRTLLM_SCALE_1X128_THREADS)
+        scale_waves = _ceil_div(scale_ctas, grid*resident)
+        for sm in range(min(scale_ctas, grid)):
+            ctas = _ceil_div(max(0, scale_ctas-sm), grid)
+            duration = scale_ns*1e-9 * _ceil_div(ctas, resident)/scale_waves
+            tasks.append(PipelineTaskDiagnostic('scale_phase_allocation',sm,{'conditional_phase':0.},{'conditional_phase':duration}))
+            worker_end[str(sm)] = duration
+    if tiles <= grid:
+        matrix_phase_ns = groups['tma_ring_fill'] + max(groups['tma_ring_stages'],groups['fp8_tensor'])
+        tile_ns = matrix_phase_ns
+    else:
+        # Existing source price's per-worker uniform-tile fluid service.
+        tile_ns = max(groups['fp8_tensor'],groups['dram_stream'])/_ceil_div(tiles,grid)
+    for sm in range(min(tiles,grid)):
+        owned_tiles = _ceil_div(tiles-sm,grid)
+        duration = owned_tiles*tile_ns*1e-9
+        start = scale_ns*1e-9
+        end = start+duration
+        if end > total_ns*1e-9+1e-12:
+            raise ValueError('source persistent work exceeds its unchanged price')
+        tasks.append(PipelineTaskDiagnostic('persistent_phase_allocation',sm,{'conditional_phase':start},{'conditional_phase':end}))
+        worker_end[str(sm)] = max(worker_end[str(sm)],end)
+    pipeline = PipelineDiagnostics(total_ns*1e-9,0.,worker_end,{},(),tuple(tasks))
+    diagnostics = PredictionDiagnostics({},(),(),(),pipeline,(), 'partial',(
+        'source_persistent_CTA_to_SM_round_robin_assignment',
+        'uniform_persistent_tile_service_is_the_existing_template_approximation',
+        'scale_CTA_residency_uses_public_thread_and_block_slots_register_limits_unbound',
+        'allocated_phase_envelopes_include_unpartitioned_launch_floor_and_TMA_fill_shell',
+        'conditional_phase_allocation_not_pure_body_or_complete_SM_activity'))
     return KernelPrediction(
         t_total_s=total_ns * 1e-9,
         t_per_group=per_group_s,
         t_launch_s=0.0,
         bottleneck_group=bottleneck,
         t_per_resource=dict(per_group_s),
+        diagnostics=diagnostics,
     )
 
 
@@ -450,3 +497,82 @@ def roofline_block_fp8_gemm(kernel: KernelSpec, hardware) -> KernelPrediction:
 
 def is_block_fp8_gemm(kernel: KernelSpec) -> bool:
     return kernel.launch is not None and kernel.launch.algorithm in BLOCK_FP8_GEMM_ALGORITHMS
+
+
+def block_fp8_source_traffic(kernel: KernelSpec, hardware):
+    """Replay source-selected tile payloads/scales in one shared cold L2.
+
+    This is a tile-object LRU approximation, not observed transactions or
+    the logical operand sum. Persistent CTA i takes tiles i, i+SMs,...;
+    equal K rounds interleave those resident CTAs. No time is an input.
+    Dirty outputs retained at return are separate from in-call writeback.
+    """
+    from src.kernel.cache_traffic_sim import simulate_lru_trace_stateful_dual_accounted
+    from src.kernel.memory_access_builder import block_fp8_memory_access_program
+    from src.kernel.memory_path_solver import block_fp8_source_demands
+    if not is_block_fp8_gemm(kernel):
+        raise ValueError("FP8 source traffic requires its selected native family")
+    work = block_fp8_gemm_roofline_work(kernel)
+    b, m, n, k = block_fp8_source_demands(block_fp8_memory_access_program(kernel, hardware))["geometry"]
+    tm, tn, tk = (kernel.launch.tiling.tile_shape[name] for name in ("m", "n", "k"))
+    sms = hardware.num_compute_units
+    if kernel.launch.grid_size != sms or tk != 128:
+        raise ValueError("FP8 source traffic requires the persistent SM grid and K128")
+    keys, sizes, kinds = [], [], []
+    identities = {}
+
+    def access(identity, size, write=False):
+        if size <= 0:
+            raise ValueError("source traffic object must be nonempty")
+        if identity not in identities:
+            identities[identity] = len(identities)
+        keys.append(identities[identity])
+        sizes.append(size)
+        kinds.append(int(write))
+
+    mt, nt, kt = _ceil_div(m, tm), _ceil_div(n, tn), _ceil_div(k, tk)
+    if work["activation_quantizer"] is not None:
+        for batch in range(b):
+            for mi in range(mt):
+                rows = min(tm, m-mi*tm)
+                for ki in range(kt):
+                    width = min(tk, k-ki*tk)
+                    access(("input", batch, mi, ki), 2*rows*width)
+                    access(("A", batch, mi, ki), rows*width, True)
+                    access(("As", batch, mi, ki), 4*rows, True)
+    total_tiles = b*mt*nt
+    for wave in range(_ceil_div(total_tiles, sms)):
+        tiles = []
+        for sm in range(sms):
+            ordinal = wave*sms+sm
+            if ordinal >= total_tiles:
+                continue
+            batch, local = divmod(ordinal, mt*nt)
+            mi, ni = divmod(local, nt)
+            tiles.append((batch, mi, ni))
+        for ki in range(kt):
+            width = min(tk, k-ki*tk)
+            for batch, mi, ni in tiles:
+                rows, columns = min(tm, m-mi*tm), min(tn, n-ni*tn)
+                access(("A", batch, mi, ki), rows*width)
+                access(("As", batch, mi, ki), 4*rows)
+                access(("B", batch, ni, ki), columns*width)
+                for scale_group in range(ni*tn//128, _ceil_div(ni*tn+columns, 128)):
+                    access(("Bs", batch, scale_group, ki), 4)
+        for batch, mi, ni in tiles:
+            access(("C", batch, mi, ni), 2*min(tm, m-mi*tm)*min(tn, n-ni*tn), True)
+    reads = [kind == 0 for kind in kinds]
+    writes = [kind == 1 for kind in kinds]
+    capacity = hardware.resource_by_role("l2_cache").size_bytes
+    read_requested, read_missed, write_requested, _, dirty_evicted, dirty_retained, _ = (
+        simulate_lru_trace_stateful_dual_accounted(keys, sizes, kinds, reads, writes, int(capacity), 0))
+    return {"l2_read_bytes":read_requested, "l2_write_bytes":write_requested,
+        "hbm_read_bytes":read_missed, "hbm_write_bytes":dirty_evicted,
+        "deferred_dirty_writeback_bytes":dirty_retained,
+        "cache_capacity_bytes":capacity, "source_accesses":len(keys),
+        "basis":"source-selected persistent CTA tile order, FP8/BF16/FP32 payload/scale ABI and shared tile-object LRU",
+        "limitations":("standalone_cold_L2_entry_not_cross_call_cache_state",
+            "equal_K_round_interleave_and_raster_order_are_analytical_schedule",
+            "payload_byte_granularity_no_sector_overfetch",
+            "single_call_conditional_component_not_complete_window_HBM_traffic",
+            "deferred_dirty_bytes_not_charged_as_in_call_HBM_writes")}

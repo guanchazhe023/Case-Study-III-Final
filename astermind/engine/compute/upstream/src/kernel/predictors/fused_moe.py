@@ -27,6 +27,11 @@ from src.kernel.launch_config.fused_moe_tiling import (
     cann_grouped_matmul_k_program,
     fused_moe_output_relayout_sources,
     observed_fused_moe_output_relayout_bytes,
+    observed_fused_moe_output_conversion_warp_instructions,
+    source_fused_moe_output_conversion_warp_instructions,
+    observed_fused_moe_startup_entry_issue,
+    observed_fused_moe_operand_shared_work,
+    observed_fused_moe_matrix_preparation_issue,
 )
 from src.kernel.model_contract import (
     AnalyticalPhase,
@@ -46,12 +51,16 @@ from src.kernel.model_contract import (
     MetaxGroupedOperandPipelineDemand,
     PhaseComputeDemand,
     PhaseMemoryDemand,
+    PipelineTaskProgramDemand,
+    PipelineWorkPlan,
     SOURCE_FUSED_MOE_W2_ROUTED_WEIGHT_PROGRAM_PARAMETER,
 )
 from src.kernel.predictors.common import (
     _with_graph_regime,
     PredictionInput,
     attach_structured_contract,
+    attach_recurrent_matmul_pipeline,
+    merge_operand_read_paths,
     build_aggregate_gpu_input,
     bind_memory_access_class_template,
     build_forward_demand,
@@ -69,6 +78,8 @@ from src.kernel.predictors.common import (
     attach_async_copy_ring_capacity,
     attach_finite_async_copy_progress_floor,
     attach_coalesced_async_copy_progress_floor,
+    attach_recurrent_matmul_scalar_epilogue,
+    attach_single_panel_prefetched_scalar_epilogue,
 )
 
 
@@ -697,6 +708,137 @@ def _source_routed_weight_scale_operations(
     if projection_n <= 0:
         raise ValueError("FUSED_MOE routed-weight scale needs positive N")
     return routed_rows * float(projection_n)
+
+
+def _source_bf16_w2_router_epilogue_work(kernel: KernelSpec, *, router_weight_bytes: int):
+    """Source-only diagnostic work for the BF16 pointer-path W2 epilogue.
+
+    vLLM fused_experts_impl defaults apply_router_weight_on_input=False;
+    its W2 reads each route weight once per N program, multiplies the FP32
+    accumulator, then casts/stores. The caller must bind that dispatch and
+    the router tensor's actual element size; BF16 operands do not imply a
+    BF16 router tensor.
+
+    Return logical ingress bytes, unique footprint bytes and padded scalar
+    multiplications. The unique footprint is an optimistic DRAM floor, not
+    a cache observation. The FP32 scalar instruction capacity is distinct
+    from FLOPs at the FMA resource's advertised two-FLOP instruction rate.
+    """
+    if kernel.dtype != "bf16" or kernel.variant != "w2":
+        raise ValueError("source router epilogue requires BF16 W2")
+    if (isinstance(router_weight_bytes, bool) or not isinstance(router_weight_bytes, int)
+            or router_weight_bytes not in (2, 4)):
+        raise ValueError("source router tensor requires bound two/four-byte elements")
+    _, local_counts = _routing(kernel)
+    tm, tn, _ = _tile(kernel)
+    _, _, _, n = _projection(kernel)
+    n_tiles = math.ceil(n / tn)
+    ctas = len(_gpu_valid_tile_rows(kernel, local_counts)) * n_tiles
+    unique_bytes = sum(local_counts) * router_weight_bytes
+    return unique_bytes * n_tiles, unique_bytes, ctas * tm * tn
+
+
+def _attach_gpu_bf16_w2_router_epilogue(inp, kernel, hardware):
+    """Attach the source W2 BF16 router read and FP32 output multiply."""
+    if (hardware.kernel_memory_model != "gpu_mshr" or kernel.dtype != "bf16"
+            or kernel.variant != "w2"
+            or kernel.launch.algorithm != "triton_grouped_gemm:w2"
+            or _source_w2_routed_weight_program(kernel) is not None):
+        return inp, 0
+    ingress, unique, multiplies = _source_bf16_w2_router_epilogue_work(
+        kernel, router_weight_bytes=2)
+    plan = inp.pipeline_plan
+    # The aggregate model retains separate activation/weight paths when no
+    # source-bound resident pipeline is available. It still executes the
+    # same router read and scalar multiply; a merged operand path is only
+    # the representation used by the detailed pipeline.
+    operand_paths = tuple(path for path in inp.memory_paths
+        if path.access_kind == "read" and path.name != "source_router_weight_read")
+    operand_names = tuple(path.name for path in operand_paths)
+    if operand_names == ("operand_read",):
+        operand, = operand_paths
+    elif plan is None and operand_names == ("activation_read", "weight_read"):
+        operand = operand_paths[0]
+    else:
+        raise ValueError("router epilogue requires a declared merged or split operand read")
+    templates = {node.resource_role: node for node in operand.nodes}
+    nodes = tuple(
+        MemoryNodeDemand(
+            resource_role=role, bytes=amount,
+            transaction_bytes=templates[role].transaction_bytes,
+            transactions=amount / templates[role].transaction_bytes)
+        for role, amount in (("l2_cache", ingress), ("dram", unique)))
+    read = MemoryPathDemand(
+        name="source_router_weight_read", access_kind="read",
+        initial_transactions=ingress / templates["l2_cache"].transaction_bytes,
+        nodes=nodes,
+        source=MemorySourceDemand(inp.active_units, 1.0, None, None),
+        queues=operand.queues)
+    recurrent = (
+        isinstance(plan, PipelineWorkPlan)
+        and all(isinstance(task, PipelineTaskProgramDemand) for task in plan.tasks))
+    single_panel = (
+        isinstance(plan, PipelineWorkPlan) and len(plan.tasks) == 1
+        and plan.tasks[0].name == "single_panel_aggregate")
+    if recurrent:
+        tasks = len(_grouped_task_memory_bytes(kernel))
+        after = attach_recurrent_matmul_scalar_epilogue(
+            inp, task_count=tasks, read_path=read,
+            scalar_multiplications=multiplies, prefetch_read=True)
+    elif single_panel:
+        after = attach_single_panel_prefetched_scalar_epilogue(
+            inp, read_path=read, scalar_multiplications=multiplies)
+    elif plan is None:
+        after = _attach_aggregate_bf16_w2_router_epilogue(
+            inp, read, multiplies)
+    else:
+        return dataclasses.replace(
+            inp, limitations=inp.limitations + (
+                "h200_w2_router_epilogue_plan_unbound",)), 0
+    after.phase_ledger.validate_conservation(
+        after.compute_demands, after.memory_paths)
+    return after, unique
+
+
+def _attach_aggregate_bf16_w2_router_epilogue(inp, read, multiplies):
+    """Conserve router work in the existing schedule-free aggregate model."""
+    if (any(d.resource_role == "compute_fma" for d in inp.compute_demands)
+            or inp.demand_per_resource["compute_fma"] != 0
+            or "compute_fma" in inp.resource_time_overrides_ns
+            or any(path.name == read.name for path in inp.memory_paths)):
+        raise ValueError("aggregate router epilogue requires unassigned scalar work")
+    ledger = inp.phase_ledger
+    if (ledger is None or ledger.phases[-1].name != "output_writeback"
+            or any(phase.name == "source_scalar_epilogue_read" for phase in ledger.phases)):
+        raise ValueError("aggregate router epilogue requires the original output ledger")
+    demand = dict(inp.demand_per_resource)
+    demand["compute_fma"] = float(multiplies)
+    for node in read.nodes:
+        demand[node.resource_role] += node.bytes
+    output = ledger.phases[-1]
+    conversion = (ledger.phases[-2] if len(ledger.phases) >= 2
+                  and ledger.phases[-2].name == "output_conversion" else None)
+    anchor = output if conversion is None else conversion
+    read_phase = AnalyticalPhase("source_scalar_epilogue_read", (), (),
+        tuple(PhaseMemoryDemand(read.name, node.resource_role, node.bytes)
+              for node in read.nodes))
+    multiply = AnalyticalPhase("source_scalar_epilogue_multiply",
+        (read_phase.name,) + anchor.predecessors,
+        (PhaseComputeDemand("compute_fma", "FP32_scalar_row_multiply", float(multiplies)),), ())
+    if conversion is None:
+        phases = ledger.phases[:-1] + (read_phase, multiply,
+            dataclasses.replace(output, predecessors=(multiply.name,)))
+    else:
+        phases = ledger.phases[:-2] + (read_phase, multiply,
+            dataclasses.replace(conversion, predecessors=(multiply.name,)), output)
+    return dataclasses.replace(inp, demand_per_resource=demand,
+        compute_demands=inp.compute_demands + (
+            ComputeDemand("compute_fma", float(multiplies), 0.5, 1.0),),
+        memory_paths=inp.memory_paths + (read,),
+        phase_ledger=dataclasses.replace(ledger, phases=phases),
+        limitations=inp.limitations + (
+            "source_scalar_row_epilogue_after_matrix_before_output",
+            "source_router_epilogue_uses_aggregate_resource_capacities_without_cta_schedule",))
 
 
 def _source_routed_weight_read_traffic(
@@ -3788,6 +3930,32 @@ def _gpu_grouped_weight_capacity_floor(
     return min(weight_l2_bytes, capacity_floor)
 
 
+def _gpu_observed_resident_ctas(kernel: KernelSpec, hardware):
+    """Physical CTA capacity from complete launch resources, not placement.
+
+    The same register/shared/thread/warp allocation bounds feed cache replay
+    and operand progress. Missing optional observations leave capacity unbound.
+    """
+    parameters = kernel.launch.parameters
+    if "registers_per_thread" not in parameters:
+        return None
+    shared = parameters["dynamic_shared_memory_bytes"] + parameters["static_shared_bytes"]
+    if shared > hardware.max_smem_per_block_bytes:
+        raise ValueError("FUSED_MOE observed CTA exceeds block shared capacity")
+    warps = math.ceil(kernel.launch.block_size / hardware.parallel_width)
+    unit = hardware.register_allocation_unit_per_warp
+    registers_per_warp = math.ceil(
+        parameters["registers_per_thread"] * hardware.parallel_width / unit) * unit
+    residents = min(hardware.max_blocks_per_unit,
+        hardware.max_smem_per_unit_bytes // int(shared),
+        hardware.max_regs_per_unit // (warps * registers_per_warp),
+        hardware.max_threads_per_unit // kernel.launch.block_size,
+        hardware.max_warps_per_unit // warps)
+    if residents < 1:
+        raise ValueError("FUSED_MOE observed CTA exceeds unit capacity")
+    return residents
+
+
 def _gpu_grouped_tile_program_traffic(
         kernel: KernelSpec, hardware, *, projection_k: int,
         projection_n: int, tile_m: int, tile_n: int, tile_k: int,
@@ -3818,13 +3986,19 @@ def _gpu_grouped_tile_program_traffic(
         # The histogram does not retain token-order expert IDs. It cannot
         # supply this unsorted source's per-route cache-reuse sequence.
         return None
+    residents = _gpu_observed_resident_ctas(kernel, hardware)
+    # The miss core's wave is explicitly a resident CTA window. Retain the
+    # old one-CTA approximation only when launch resources do not close it.
+    ctas_per_unit = 1 if residents is None else residents
+    populated_m_tiles = sum(math.ceil(count / tile_m) for count in local_counts)
     traffic = simulate_moe_tile_program(
         m_tiles=m_tiles, n_tiles=n_tiles, group_size_m=group_size_m,
         k_extent=projection_k, block_k=tile_k,
         n_extent=projection_n, block_n=tile_n,
         element_bytes=element_bytes,
         c_row_bytes=tile_n * output_element_bytes, block_m=tile_m,
-        wave_size=min(m_tiles * n_tiles, int(hardware.num_compute_units)),
+        wave_size=min(populated_m_tiles * n_tiles,
+            int(hardware.num_compute_units) * ctas_per_unit),
         tokens_per_expert=local_counts,
         capacity_bytes=int(hardware.l2_replacement_capacity_bytes),
         residency_profile=hardware.l2_replacement_residency_profile)
@@ -4153,27 +4327,14 @@ def _attach_resident_operand_pipeline(inp, kernel, hardware):
     panel = (tm + tn) * tk * _gpu_operand_element_bytes(kernel)
     if shared != depth * panel or shared > hardware.max_smem_per_block_bytes:
         return inp
-    if "registers_per_thread" in kernel.launch.parameters:
-        registers = kernel.launch.parameters["registers_per_thread"]
-        shared += kernel.launch.parameters["static_shared_bytes"]
-        if shared > hardware.max_smem_per_block_bytes:
-            raise ValueError("FUSED_MOE observed CTA exceeds block shared capacity")
-        warps = math.ceil(kernel.launch.block_size / hardware.parallel_width)
-        unit = hardware.register_allocation_unit_per_warp
-        registers_per_warp = math.ceil(registers * hardware.parallel_width / unit) * unit
-        residents = min(hardware.max_blocks_per_unit,
-            hardware.max_smem_per_unit_bytes // int(shared),
-            hardware.max_regs_per_unit // (warps * registers_per_warp),
-            hardware.max_threads_per_unit // kernel.launch.block_size,
-            hardware.max_warps_per_unit // warps)
-        if residents < 1:
-            raise ValueError("FUSED_MOE observed CTA exceeds unit capacity")
-    elif shared > hardware.max_smem_per_unit_bytes // 2:
-        # The shared allocation alone proves at most one CTA/SM. Older callers
-        # carry no register observation, so smaller allocations stay aggregate.
-        residents = 1
-    else:
-        return inp
+    residents = _gpu_observed_resident_ctas(kernel, hardware)
+    if residents is None:
+        if shared > hardware.max_smem_per_unit_bytes // 2:
+            # Older callers carry no register observation; only a one-CTA
+            # shared-memory proof can admit their operand pipeline.
+            residents = 1
+        else:
+            return inp
     if {d.resource_role for d in inp.compute_demands} != {"compute_tensor"}:
         return inp
     reads = tuple(path for path in inp.memory_paths if path.access_kind == "read")
@@ -4199,6 +4360,7 @@ def _attach_resident_operand_pipeline(inp, kernel, hardware):
             panel_bytes=panel, buffer_slots=depth, resident_ctas_per_unit=residents,
             k_tiles=math.ceil(k / tk))
     output_relayout_bytes = 0.0
+    output_conversion_warp_instructions = 0
     if "registers_per_thread" in kernel.launch.parameters:
         per_task_bytes = observed_fused_moe_output_relayout_bytes(kernel, hardware)
         if per_task_bytes is not None:
@@ -4213,21 +4375,59 @@ def _attach_resident_operand_pipeline(inp, kernel, hardware):
             inp = dataclasses.replace(inp, demand_per_resource=demand,
                 limitations=inp.limitations + (
                     "moe_output_full_tile_shared_relayout_before_global_store",
-                    "moe_output_conversion_and_shared_bank_barrier_services_unpriced",))
+                    "moe_output_conversion_execution_and_shared_bank_barrier_services_unpriced",))
+    startup_issue = (None if merged.access_class_demands
+        else observed_fused_moe_startup_entry_issue(kernel, hardware,
+            assignment_mode="naive" if _gpu_uses_naive_assignment(kernel) else "aligned"))
+    source_shared_work = None
+    if depth == 1 and output_relayout_bytes == 0:
+        shared_work = observed_fused_moe_operand_shared_work(kernel, hardware,
+            assignment_mode="naive" if _gpu_uses_naive_assignment(kernel) else "aligned")
+        if shared_work is not None:
+            read_per_k, write_per_k, prologue_write, output_read, output_write = shared_work
+            k_tiles = math.ceil(k / tk)
+            source_shared_work = (tasks * (write_per_k * k_tiles + prologue_write),
+                                  tasks * read_per_k * k_tiles,
+                                  tasks * (output_read + output_write))
+            demand = dict(inp.demand_per_resource)
+            demand["smem"] = math.fsum(source_shared_work)
+            inp = dataclasses.replace(inp, demand_per_resource=demand,
+                limitations=inp.limitations + (
+                    "moe_single_panel_shared_work_from_compiled_LDSM_LDGSTS_STSM_LDS",
+                    "moe_single_panel_output_shared_read_is_full_tile_upper_bound",))
+    per_task_conversion = source_fused_moe_output_conversion_warp_instructions(
+        kernel, hardware)
+    if per_task_conversion is not None:
+        output_conversion_warp_instructions = tasks * per_task_conversion
     if depth == 1 and output_relayout_bytes == 0:
         coarse = attach_single_panel_matmul_pipeline(inp, hardware,
             task_count=tasks, dtype=kernel.dtype, tile_m=tm, tile_k=tk,
             panel_bytes=tn * tk * _gpu_operand_element_bytes(kernel),
             resident_ctas_per_unit=residents, row_stride_bytes=k * _gpu_operand_element_bytes(kernel),
-            read_path_name=merged.name, write_path_name=writes[0].name)
+            read_path_name=merged.name, write_path_name=writes[0].name,
+            startup_entry_warp_instructions=startup_issue,
+            source_shared_work=source_shared_work,
+            output_conversion_warp_instructions=output_conversion_warp_instructions)
         if coarse is not inp:
             return coarse
+        if source_shared_work is not None:
+            inp = dataclasses.replace(inp, limitations=inp.limitations + (
+                "single_panel_compiled_shared_work_is_aggregate_without_cohort_admission",))
     inp = attach_recurrent_matmul_pipeline(inp, hardware,
         task_count=tasks, k_tiles=math.ceil(k / tk), buffer_slots=depth,
         read_path_name=merged.name, write_path_name=writes[0].name,
         resident_ctas_per_unit=residents, output_relayout_bytes=output_relayout_bytes,
-        task_memory_bytes=_grouped_task_memory_bytes(kernel))
+        output_conversion_warp_instructions=output_conversion_warp_instructions,
+        task_memory_bytes=_grouped_task_memory_bytes(kernel),
+        startup_entry_warp_instructions=startup_issue,
+        matrix_preparation_source_work=(
+            None if merged.access_class_demands else
+            observed_fused_moe_matrix_preparation_issue(kernel, hardware,
+                assignment_mode="naive" if _gpu_uses_naive_assignment(kernel) else "aligned")))
     return dataclasses.replace(inp, limitations=inp.limitations + (
+        ("moe_startup_entry_issue_is_conservative_static_lower_count"
+         if startup_issue is not None else "moe_startup_entry_issue_unbound"),
+        "moe_entry_startup_bulk_cta_stage_is_analytical",
         "moe_uniform_cta_worker_assignment_is_analytical",
         "moe_resident_cta_lanes_share_unit_capacity_equally",
         "moe_source_ordered_valid_rows_partition_operand_and_output_bytes",
@@ -4619,10 +4819,123 @@ def _cann_grouped_matmul_envelope_demand(
 
 
 
+def _attach_prepared_expert_operand_pipeline(inp, kernel, hardware):
+    """Coarse local-CTA progress with all original EP output traffic retained."""
+    if (hardware.prepared_moe_operand_resources is None or kernel.dtype != "bf16"
+            or kernel.launch.algorithm not in (
+                "vllm_0_30_sm90_unquantized_aligned_w1", "vllm_0_30_sm90_unquantized_aligned_w2")
+            or kernel.attributes["expert_parallel_size"] != 2):
+        return inp
+    parameters = kernel.launch.parameters
+    required = ("registers_per_thread", "static_shared_bytes", "dynamic_shared_memory_bytes")
+    if any(name not in parameters for name in required):
+        return dataclasses.replace(inp, limitations=inp.limitations + (
+            "moe_prepared_resident_operand_resource_class_unbound",))
+    tm, tn, tk = _tile(kernel)
+    depth = kernel.launch.tiling.pipeline_depth
+    shared = parameters["dynamic_shared_memory_bytes"]
+    if depth is None or shared != depth * (tm + tn) * tk * _gpu_operand_element_bytes(kernel):
+        raise ValueError("prepared expert physical ring does not conserve shared memory")
+    shared += parameters["static_shared_bytes"]
+    if not 0 < shared <= hardware.max_smem_per_block_bytes:
+        raise ValueError("prepared expert CTA exceeds shared-memory capacity")
+    warps = math.ceil(kernel.launch.block_size / hardware.parallel_width)
+    unit = hardware.register_allocation_unit_per_warp
+    registers_per_warp = math.ceil(parameters["registers_per_thread"] * hardware.parallel_width / unit) * unit
+    residents = min(hardware.max_blocks_per_unit, hardware.max_smem_per_unit_bytes // int(shared),
+        hardware.max_regs_per_unit // (warps * registers_per_warp),
+        hardware.max_threads_per_unit // kernel.launch.block_size, hardware.max_warps_per_unit // warps)
+    if residents < 1:
+        raise ValueError("prepared expert CTA has no architectural residency")
+    _, local_counts = _routing(kernel)
+    _, _, k, n = _projection(kernel)
+    tasks = sum(math.ceil(count / tm) for count in local_counts) * math.ceil(n / tn)
+    if not tasks:
+        return dataclasses.replace(inp, limitations=inp.limitations + (
+            "moe_prepared_no_local_matrix_tasks_retains_aggregate_zero_output",))
+    if inp.pipeline_plan is not None or {d.resource_role for d in inp.compute_demands} != {"compute_tensor"}:
+        raise NotImplementedError("prepared expert recurrent progress requires one unassigned Tensor stage")
+    reads = tuple(path for path in inp.memory_paths if path.access_kind == "read")
+    writes = tuple(path for path in inp.memory_paths if path.access_kind == "write")
+    if len(reads) != 2 or len(writes) != 1 or writes[0].access_class_demands:
+        raise NotImplementedError("prepared expert recurrent progress requires A/B ingress and one untyped output")
+    merged = merge_operand_read_paths(reads)
+    structured = dataclasses.replace(inp, memory_paths=(merged, *writes))
+    structured = attach_recurrent_matmul_pipeline(structured, hardware,
+        task_count=tasks, k_tiles=math.ceil(k / tk), buffer_slots=depth,
+        read_path_name=merged.name, write_path_name=writes[0].name,
+        resident_ctas_per_unit=residents)
+    return dataclasses.replace(structured, limitations=structured.limitations + (
+        "moe_prepared_operand_resource_class_modeled_not_native_attestation",
+        "moe_prepared_uniform_local_CTA_cohort_and_equal_unit_capacity_share",
+        "moe_prepared_global_nonlocal_zero_output_bytes_amortized_over_local_matrix_tasks",
+        "moe_prepared_inactive_CTA_placement_output_conversion_and_control_unbound"))
+
+
+def _prepared_ep_reference_prediction(kernel, hardware):
+    """Price the declared mathematical aggregate through a scoped source recipe.
+
+    Prepared probabilities/IDs already exist. The wrapper remains one
+    analytical call; its source stages use the shared public predictors.
+    This does not certify a native provider or synthesize routing state.
+    """
+    if (hardware.prepared_moe_operand_resources is None or kernel.dtype != "bf16"
+            or kernel.attributes["mathematical_program"] != "unquantized_bf16_grouped_swiglu_v1"
+            or kernel.attributes["expert_parallel_size"] != 2
+            or kernel.attributes["routed_weight_dtype"] != "bf16"
+            or kernel.attributes["routed_scaling_factor"] != 1.0
+            or kernel.attributes["swiglu_limit"] is not None):
+        return None
+    reference = hardware.prepared_moe_operand_resources
+    if reference is None:
+        return None
+    domain = reference["domain"]
+    if (not domain["minimum_tokens"] <= kernel.shape["tokens"] <= domain["maximum_tokens"]
+            or len(kernel.attributes["owned_experts"]) != domain["local_experts"]
+            or any(kernel.shape[name] != domain[name] for name in (
+                "experts", "topk", "hidden", "intermediate"))):
+        return None
+    from src.kernel.fused_moe_physical_specs import build_fused_moe_physical_specs
+    from src.kernel.kernel_base import predict
+    attributes = {name: kernel.attributes[name] for name in (
+        "tokens_per_expert", "local_tokens_per_expert", "expert_parallel_size", "expert_rank",
+        "owned_experts", "expert_weight_tile_rows")}
+    selection = {**attributes, "launch_policy": "analytical_launch", "model_execution_version": "vllm_0_30_0",
+        "source_moe_config": "bundled_or_default", "source_routing": "softmax", "source_batch_invariant": False,
+        "source_has_expert_map": True, "source_input_layout": "contiguous_aligned_16", "source_topk_id_dtype": "int32",
+        "source_router_state": "prepared_topk_weights_and_ids", "tensor_iterator_source": "pytorch_2_13_sm90",
+        "routed_weight_dtype": "bf16", "routing_input_dtype": "bf16", "routing_weight_dtype": "fp32"}
+    specs = build_fused_moe_physical_specs(hardware_id=hardware.hardware_id, shape=kernel.shape, dtype=kernel.dtype,
+        prediction_attributes=attributes, selection_attributes=selection, hardware=hardware)
+    parts = []
+    for spec in specs:
+        role = spec.variant
+        if role == "elementwise":
+            if spec.kind is not KernelKind.VECTOR or spec.launch.algorithm != "pytorch_2_13_sm90_fill_bf16":
+                raise NotImplementedError("prepared BF16 reference has an unknown elementwise source stage")
+            role = "moe_zero_output"
+        parts.append((role, predict(spec, hardware, "midlayer")))
+    names = tuple(name for name, _ in parts)
+    if len(set(names)) != len(names):
+        raise ValueError("prepared expert source stages must have unique roles")
+    seconds = {name: value.t_total_s for name, value in parts}
+    limitations = tuple(dict.fromkeys(item for _, value in parts
+        for item in value.diagnostics.limitations)) + (
+        "moe_prepared_BF16_source_recipe_is_an_analytical_reference_not_provider_attestation",
+        "moe_prepared_stage_predictions_are_serial_inside_one_mathematical_aggregate",
+        "moe_prepared_external_router_is_retained_outside_this_prepared_recipe")
+    return dataclasses.replace(prediction_from_ns(math.fsum(seconds.values()) * 1e9, "prepared_expert_reference"),
+        t_per_group=seconds, t_per_resource=seconds, bottleneck_group=max(seconds, key=seconds.__getitem__),
+        diagnostics=PredictionDiagnostics(compute_time_s={}, memory=(), memory_access_classes=(), memory_arbitration=(),
+            pipeline=None, critical_path=names, support_level="partial", limitations=limitations))
+
+
 def _grouped_matmul_phase_ledger(
         inp: PredictionInput, *,
         memory_paths: Optional[Tuple[MemoryPathDemand, ...]] = None,
-        compute_demands: Optional[Tuple[ComputeDemand, ...]] = None
+        compute_demands: Optional[Tuple[ComputeDemand, ...]] = None,
+        matrix_preparation_issue_operations: float = 0.0,
+        output_conversion_issue_operations: float = 0.0,
         ) -> AnalyticalPhaseLedger:
     """Build the hardware-neutral grouped-projection semantic ledger.
 
@@ -4639,12 +4952,16 @@ def _grouped_matmul_phase_ledger(
     if compute_demands is None:
         compute_demands = inp.compute_demands
     return _grouped_matmul_phase_ledger_from_demands(
-        memory_paths, compute_demands)
+        memory_paths, compute_demands,
+        matrix_preparation_issue_operations=matrix_preparation_issue_operations,
+        output_conversion_issue_operations=output_conversion_issue_operations)
 
 
 def _grouped_matmul_phase_ledger_from_demands(
         memory_paths: Tuple[MemoryPathDemand, ...],
-        compute_demands: Tuple[ComputeDemand, ...]
+        compute_demands: Tuple[ComputeDemand, ...], *,
+        matrix_preparation_issue_operations: float = 0.0,
+        output_conversion_issue_operations: float = 0.0,
         ) -> AnalyticalPhaseLedger:
     """Build the shared projection ledger from completed resource demands."""
 
@@ -4652,6 +4969,18 @@ def _grouped_matmul_phase_ledger_from_demands(
         raise TypeError("FUSED_MOE phase-ledger memory paths must be a tuple")
     if not isinstance(compute_demands, tuple):
         raise TypeError("FUSED_MOE phase-ledger compute demands must be a tuple")
+    preparation_work = matrix_preparation_issue_operations
+    if (isinstance(preparation_work, bool) or not isinstance(preparation_work, (int, float))
+            or not math.isfinite(preparation_work) or preparation_work < 0):
+        raise ValueError("matrix preparation ledger requires finite nonnegative work")
+    conversion_work = output_conversion_issue_operations
+    if (isinstance(conversion_work, bool) or not isinstance(conversion_work, (int, float))
+            or not math.isfinite(conversion_work) or conversion_work < 0):
+        raise ValueError("output conversion ledger requires finite nonnegative work")
+    issue_work = math.fsum(d.operations for d in compute_demands
+        if d.resource_role == "warp_issue")
+    if preparation_work + conversion_work > issue_work:
+        raise ValueError("matrix preparation and output conversion exceed conserved issue work")
     read_paths = tuple(
         path for path in memory_paths if path.access_kind == "read")
     write_paths = tuple(
@@ -4702,6 +5031,7 @@ def _grouped_matmul_phase_ledger_from_demands(
         "compute_tensor": "grouped_matrix_multiply",
         "compute_fma": "finite_group_scan_control",
         "compute_alu": "routed_weight_scale",
+        "warp_issue": "conservative_entry_startup_issue",
     }
     if any(
             demand.resource_role not in operation_by_resource
@@ -4725,6 +5055,18 @@ def _grouped_matmul_phase_ledger_from_demands(
     matrix_demands = tuple(
         demand for demand in phase_compute_demands
         if demand.resource_role == "compute_tensor")
+    startup_demands = tuple(
+        dataclasses.replace(demand,
+            operations=demand.operations-preparation_work-conversion_work)
+        for demand in phase_compute_demands
+        if demand.resource_role == "warp_issue"
+        and demand.operations > preparation_work + conversion_work)
+    preparation_demands = ((PhaseComputeDemand(
+        resource_role="warp_issue", operation="conservative_matrix_preparation_issue",
+        operations=preparation_work),) if preparation_work else ())
+    conversion_demands = ((PhaseComputeDemand(
+        resource_role="warp_issue", operation="packed_output_BF16_conversion",
+        operations=conversion_work),) if conversion_work else ())
     if not matrix_demands:
         raise ValueError(
             "FUSED_MOE grouped projection requires Tensor matrix work")
@@ -4744,6 +5086,19 @@ def _grouped_matmul_phase_ledger_from_demands(
         ),)
         if control_demands else ())
     ingress_predecessors = (("group_list_scan",) if control_demands else ())
+    startup_phase = (
+        (AnalyticalPhase(
+            name="source_entry_issue",
+            predecessors=ingress_predecessors,
+            compute_demands=startup_demands,
+            memory_demands=(),
+        ),) if startup_demands else ())
+    if startup_demands:
+        ingress_predecessors = ("source_entry_issue",)
+    preparation_phase = ((AnalyticalPhase(
+        name="matrix_preparation_issue", predecessors=("operand_ingress",),
+        compute_demands=preparation_demands, memory_demands=()),)
+        if preparation_demands else ())
     routed_weight_read_phase = (
         (AnalyticalPhase(
             name="routed_weight_read",
@@ -4761,23 +5116,28 @@ def _grouped_matmul_phase_ledger_from_demands(
         ),)
         if routed_weight_scale_demands else ())
     output_predecessor = (
-        "routed_weight_scale"
-        if routed_weight_scale_demands else "matrix_multiply")
+        "routed_weight_scale" if routed_weight_scale_demands else
+        "output_conversion" if conversion_demands else "matrix_multiply")
+    conversion_phase = ((AnalyticalPhase(
+        name="output_conversion", predecessors=("matrix_multiply",),
+        compute_demands=conversion_demands, memory_demands=()),)
+        if conversion_demands else ())
     return AnalyticalPhaseLedger(
-        phases=control_phase + (
+        phases=control_phase + startup_phase + (
             AnalyticalPhase(
                 name="operand_ingress",
                 predecessors=ingress_predecessors,
                 compute_demands=(),
                 memory_demands=memory_demands(ingress_read_paths),
             ),
-            AnalyticalPhase(
+        ) + preparation_phase + (AnalyticalPhase(
                 name="matrix_multiply",
-                predecessors=("operand_ingress",),
+                predecessors=(("matrix_preparation_issue",)
+                    if preparation_demands else ("operand_ingress",)),
                 compute_demands=matrix_demands,
                 memory_demands=(),
             ),
-        ) + routed_weight_read_phase + scale_phase + (
+        ) + routed_weight_read_phase + scale_phase + conversion_phase + (
             AnalyticalPhase(
                 name="output_writeback",
                 predecessors=(output_predecessor,),
@@ -6551,6 +6911,10 @@ def _routed_experts_model(
 
 # wp11_moe_fp8: vLLM 0.24 FP8 block-quantized Triton grouped GEMM (H200).
 _FP8_BLOCK_ALGORITHM_PREFIX = "vllm_triton_fused_moe_fp8_block128"
+_FP8_BLOCK_SOURCE_ALGORITHM_PREFIXES = (
+    "vllm_0_30_sm90_fp8_block128_swap_ab",
+    "vllm_0_30_sm90_fp8_block128",
+)
 _FP8_BLOCK_SIZE = 128
 _FP8_SCALE_BYTES = 4
 
@@ -6562,7 +6926,8 @@ _SGLANG_FP8_BLOCK_ALGORITHM_PREFIX = "sglang_triton_fused_moe_fp8_block128"
 
 def _is_fp8_block_launch(kernel: KernelSpec) -> bool:
     return kernel.launch.algorithm.startswith(
-        (_FP8_BLOCK_ALGORITHM_PREFIX, _SGLANG_FP8_BLOCK_ALGORITHM_PREFIX))
+        (_FP8_BLOCK_ALGORITHM_PREFIX, _SGLANG_FP8_BLOCK_ALGORITHM_PREFIX,
+         *_FP8_BLOCK_SOURCE_ALGORITHM_PREFIXES))
 
 
 def _is_sglang_fp8_block_launch(kernel: KernelSpec) -> bool:
@@ -6588,10 +6953,11 @@ def _fp8_block_assignment(kernel: KernelSpec) -> str:
         _sglang_fp8_block_uses_tma(kernel)
         return "aligned"
     variant = kernel.variant.lower()
-    for assignment in ("naive", "aligned"):
-        if kernel.launch.algorithm == (
-                f"{_FP8_BLOCK_ALGORITHM_PREFIX}_{assignment}_{variant}"):
-            return assignment
+    for prefix in (_FP8_BLOCK_ALGORITHM_PREFIX,
+            *_FP8_BLOCK_SOURCE_ALGORITHM_PREFIXES):
+        for assignment in ("naive", "aligned"):
+            if kernel.launch.algorithm == f"{prefix}_{assignment}_{variant}":
+                return assignment
     raise ValueError(
         "FP8 block FUSED_MOE algorithm must name the naive or aligned "
         f"{variant} source program: {kernel.launch.algorithm!r}")
@@ -6617,30 +6983,114 @@ def _fp8_block_counts(kernel: KernelSpec) -> Tuple[Tuple[int, ...], int]:
     return tuple(local_counts), topk
 
 
-def _fp8_block_tile_pipeline(kernel: KernelSpec, hardware):
-    """Return the measured FP8 tile-program row selected by the launch."""
+def _fp8_block_launch_invariants(kernel):
+    """Validate launch facts that do not depend on any measured mechanism row.
 
-    tile_m, tile_n, tile_k = _tile(kernel)
+    Source program identity, CTA thread count, complete tile/shape geometry
+    and the grid's fixed relationship to the expanded-row schedule are
+    properties of the launch itself; a malformed value is a broken contract
+    and must raise regardless of whether the hardware family carries the
+    matching mechanism row. Only the missing row is a measured-pipeline
+    gap. Routing conservation and EP scope are kernel-owned and validated
+    by the traffic owner.
+    """
+    if not _is_fp8_block_launch(kernel):
+        raise ValueError(
+            "FP8 block FUSED_MOE requires its source algorithm identity")
+    _fp8_block_assignment(kernel)
     parameters = kernel.launch.parameters
     warps, stages = (
         int(parameters[name]) for name in ("num_warps", "num_stages"))
+    if kernel.launch.block_size != 32 * warps:
+        raise ValueError(
+            "FP8 block FUSED_MOE block must equal 32 x num_warps")
+    variant, _, projection_k, projection_n = _projection(kernel)
+    tile_m, tile_n, tile_k = _tile(kernel)
+    sglang = _is_sglang_fp8_block_launch(kernel)
+    allowed_tile_k = (64, _FP8_BLOCK_SIZE) if sglang else (_FP8_BLOCK_SIZE,)
+    if tile_k not in allowed_tile_k or projection_k % _FP8_BLOCK_SIZE:
+        raise ValueError(
+            "FP8 block FUSED_MOE requires complete 128-wide K blocks")
+    if projection_n % _FP8_BLOCK_SIZE:
+        raise ValueError(
+            "FP8 block FUSED_MOE requires complete 128-wide N blocks")
+    local_counts, kernel_topk = _fp8_block_counts(kernel)
+    routed_rows = sum(local_counts)
+    if routed_rows != int(kernel.shape["tokens"]) * kernel_topk:
+        raise ValueError(
+            "FP8 block FUSED_MOE routing does not conserve tokens * topk")
+    if _fp8_block_assignment(kernel) == "naive":
+        populated_m_tiles = routed_rows
+    else:
+        populated_m_tiles = sum(
+            math.ceil(count / tile_m) for count in local_counts if count > 0)
+    # The grid must be a whole multiple of the N-tile count, its M-tile
+    # factor must reproduce the padded_rows schedule, and the grid must
+    # cover every populated M tile the routing actually produces. These
+    # are launch-owned facts: they hold for every source algorithm the
+    # launch can name, so a violation is a broken contract regardless of
+    # whether the hardware family carries the matching mechanism row.
+    n_tiles = math.ceil(projection_n / tile_n)
+    grid_m_tiles, remainder = divmod(kernel.launch.grid_size, n_tiles)
+    expanded_m_tiles = math.ceil(int(parameters["padded_rows"]) / tile_m)
+    if remainder or grid_m_tiles != expanded_m_tiles:
+        raise ValueError(
+            "FP8 block FUSED_MOE grid disagrees with its expanded rows")
+    if populated_m_tiles > grid_m_tiles:
+        raise ValueError(
+            "FP8 block FUSED_MOE populated tiles exceed the launch grid")
+    return tile_m, tile_n, tile_k, warps, stages
+
+
+def _fp8_block_tile_program(kernel, family):
+    """Resolve the measured FP8 tile-program name for this launch.
+
+    vLLM 0.30 SM90 launches use the native ``bm*_bn*_bk*_w*_s*`` program
+    whenever the family carries it; the measured SGLang BN64 row is the
+    fallback only when the native program has no mechanism. SGLang launches
+    always resolve through their own algorithm prefix. The same mapping
+    feeds support-reason checks, stage pricing and launch selection, so a
+    hardware family with only the native row is never rewritten onto the
+    SGLang row it does not carry.
+    """
+    tile_m, tile_n, tile_k, warps, stages = _fp8_block_launch_invariants(kernel)
     program = f"bm{tile_m}_bn{tile_n}_bk{tile_k}_w{warps}_s{stages}"
     if _is_sglang_fp8_block_launch(kernel):
         prefix = "sgl_tma_" if _sglang_fp8_block_uses_tma(kernel) else "sgl_"
-        program = prefix + program
+        return prefix + program
+    if (tile_n == 64
+            and kernel.launch.algorithm.startswith(
+                _FP8_BLOCK_SOURCE_ALGORITHM_PREFIXES)
+            and (family is None or program not in family)):
+        return "sgl_" + program
+    return program
+
+
+def fp8_block_tile_support_reason(kernel: KernelSpec, hardware):
+    """Return only the measured-pipeline gap; malformed launches still fail."""
     family = hardware.grouped_gemm_fp8_block_tile_pipelines
+    program = _fp8_block_tile_program(kernel, family)
     if family is None or program not in family:
-        raise NotImplementedError(
-            "FP8 block FUSED_MOE tile program has no measured pipeline "
-            f"mechanism on {hardware.hardware_id}: {program}")
+        return ("FP8 block FUSED_MOE tile program has no measured pipeline "
+                f"mechanism on {hardware.hardware_id}: {program}")
     row = family[program]
     if kernel.launch.block_size != row["threads_per_cta"]:
         raise ValueError("FP8 block FUSED_MOE block disagrees with its program")
-    if (int(parameters["dynamic_shared_memory_bytes"])
+    if (int(kernel.launch.parameters["dynamic_shared_memory_bytes"])
             != row["dynamic_shared_memory_bytes_per_cta"]):
         raise ValueError(
             "FP8 block FUSED_MOE shared memory disagrees with its program")
-    return program, row
+    return None
+
+
+def _fp8_block_tile_pipeline(kernel: KernelSpec, hardware):
+    """Return the measured FP8 tile-program row selected by the launch."""
+    reason = fp8_block_tile_support_reason(kernel, hardware)
+    if reason is not None:
+        raise NotImplementedError(reason)
+    program = _fp8_block_tile_program(
+        kernel, hardware.grouped_gemm_fp8_block_tile_pipelines)
+    return program, hardware.grouped_gemm_fp8_block_tile_pipelines[program]
 
 
 def _fp8_block_traffic(kernel: KernelSpec) -> Tuple[_GpuGroupedGemmTraffic, int]:
@@ -6680,11 +7130,15 @@ def _fp8_block_traffic(kernel: KernelSpec) -> Tuple[_GpuGroupedGemmTraffic, int]
     if global_counts != local_counts:
         raise ValueError(
             "FP8 block FUSED_MOE without EP must own every routed row")
+    variant, _, projection_k, projection_n = _projection(kernel)
+    sglang = _is_sglang_fp8_block_launch(kernel)
+    # The launch-owned grid/padded_rows/populated-tile invariants were
+    # validated up front by _fp8_block_launch_invariants, so a malformed
+    # grid fails closed even when the measured-pipeline gap diverts the
+    # Serving path onto mathematical partial.
+    tile_m, tile_n, tile_k, _, _ = _fp8_block_launch_invariants(kernel)
     local_counts, kernel_topk = _fp8_block_counts(kernel)
     routed_rows = sum(local_counts)
-    if routed_rows != int(kernel.shape["tokens"]) * kernel_topk:
-        raise ValueError(
-            "FP8 block FUSED_MOE routing does not conserve tokens * topk")
     if variant == "w2":
         source_rows = routed_rows
     assignment = _fp8_block_assignment(kernel)
@@ -6694,14 +7148,6 @@ def _fp8_block_traffic(kernel: KernelSpec) -> Tuple[_GpuGroupedGemmTraffic, int]
         populated_m_tiles = sum(
             math.ceil(count / tile_m) for count in local_counts if count > 0)
     n_tiles = math.ceil(projection_n / tile_n)
-    grid_m_tiles, remainder = divmod(kernel.launch.grid_size, n_tiles)
-    if remainder or grid_m_tiles != math.ceil(
-            int(kernel.launch.parameters["padded_rows"]) / tile_m):
-        raise ValueError(
-            "FP8 block FUSED_MOE grid disagrees with its expanded rows")
-    if populated_m_tiles > grid_m_tiles:
-        raise ValueError(
-            "FP8 block FUSED_MOE populated tiles exceed the launch grid")
     k_blocks = projection_k // _FP8_BLOCK_SIZE
     k_rounds = projection_k // tile_k
     active_experts = sum(1 for count in local_counts if count > 0)
@@ -6759,6 +7205,23 @@ def _fp8_block_traffic(kernel: KernelSpec) -> Tuple[_GpuGroupedGemmTraffic, int]
     )
     validated_l2_miss_rate(traffic.dram_total_bytes, traffic.l2_total_bytes)
     return traffic, populated_m_tiles
+
+
+def fp8_block_traffic_diagnostics(kernel: KernelSpec):
+    """Expose the predictor's physical traffic and active/empty CTA geometry."""
+    traffic, populated_m_tiles = _fp8_block_traffic(kernel)
+    variant, _, _, projection_n = _projection(kernel)
+    n_tiles = math.ceil(projection_n / _tile(kernel)[1])
+    active_ctas = populated_m_tiles * n_tiles
+    return {
+        "traffic_bytes": dataclasses.asdict(traffic),
+        "l2_total_bytes": traffic.l2_total_bytes,
+        "dram_total_bytes": traffic.dram_total_bytes,
+        "compulsory_bytes": traffic.compulsory_bytes,
+        "populated_m_tiles": populated_m_tiles,
+        "active_ctas": active_ctas,
+        "empty_ctas": kernel.launch.grid_size - active_ctas,
+    }
 
 
 def _fp8_block_model(kernel: KernelSpec, hardware) -> Tuple[PredictionInput, float]:
@@ -7419,6 +7882,11 @@ def _model(
             limitations += (
                 "moe_naive_assignment_preserves_one_matrix_tile_per_route",
                 "moe_naive_token_order_expert_ids_unbound_compulsory_dram_lower_bound",)
+        elif any(local_counts):
+            limitations += ((
+                "moe_cache_replay_uses_observed_resident_capacity_in_uniform_k_waves"
+                if _gpu_observed_resident_ctas(kernel, hardware) is not None else
+                "moe_cache_replay_one_cta_window_without_complete_resource_observation"),)
     else:
         raise AssertionError(
             f"unhandled FUSED_MOE memory model: {memory_model!r}")
@@ -7523,7 +7991,10 @@ def _model(
         tm, tn, tk = _tile(kernel)
         depth = kernel.launch.tiling.pipeline_depth
         parameters = kernel.launch.parameters
-        valid_rows = _gpu_valid_tile_rows(kernel, global_counts)
+        # Only rank-local routes issue operand reads. Nonlocal zero-fill
+        # output remains in the original write path and cannot qualify a
+        # cold B-read mechanism for an empty local expert rank.
+        valid_rows = _gpu_valid_tile_rows(kernel, local_counts)
         if (depth is not None and valid_rows
                 and all(1 <= row <= tm for row in valid_rows)
                 and "dynamic_shared_memory_bytes" in parameters
@@ -7535,23 +8006,32 @@ def _model(
                 panel_bytes=tn * tk * _gpu_operand_element_bytes(kernel),
                 buffer_slots=depth,
                 row_stride_bytes=projection_k * _gpu_operand_element_bytes(kernel))
-            service_name = (f"coalesced_async_copy_threads{kernel.launch.block_size}"
-                f"_slots{depth}_b{tn*tk*_gpu_operand_element_bytes(kernel)}_fanout1")
+            progress_residents=_gpu_observed_resident_ctas(kernel,hardware)
+            if (progress_residents is None and parameters['dynamic_shared_memory_bytes']
+                    > hardware.max_smem_per_unit_bytes/2):
+                # Preserve the old shared-only proof for legacy callers.
+                progress_residents=1
+            progress_available=False
+            if progress_residents is not None:
+                resident_tag='' if progress_residents==1 else f'_resident{progress_residents}'
+                service_name = (f"coalesced_async_copy_threads{kernel.launch.block_size}"
+                    f"_slots{depth}_b{tn*tk*_gpu_operand_element_bytes(kernel)}{resident_tag}_fanout1")
+                progress_available=any(s.service==service_name for s in hardware.memory_access_class_services)
             if (kernel.attributes["expert_parallel_size"] == 1
                     and not _gpu_uses_naive_assignment(kernel)
-                    and parameters["dynamic_shared_memory_bytes"] > hardware.max_smem_per_unit_bytes/2
-                    and any(s.service == service_name for s in hardware.memory_access_class_services)):
+                    and progress_available):
                 requesting, unique, maximum = _compulsory_weight_request_topology(
                     local_counts, tile_m=tm, tile_n=tn,
                     projection_k=projection_k,projection_n=projection_n,
                     element_bytes=_gpu_operand_element_bytes(kernel),
                     group_size_m=int(parameters["group_size_m"]),
-                    wave_width=int(hardware.num_compute_units))
+                    wave_width=int(hardware.num_compute_units)*progress_residents)
                 structured = attach_coalesced_async_copy_progress_floor(
                     structured,hardware,read_path_name="weight_read",dtype=kernel.dtype,
                     tile_m=tm,tile_k=tk,panel_bytes=tn*tk*_gpu_operand_element_bytes(kernel),
                     buffer_slots=depth,row_stride_bytes=projection_k*_gpu_operand_element_bytes(kernel),
-                    requesting_B_bytes=requesting,unique_B_bytes=unique,maximum_fanout=maximum)
+                    requesting_B_bytes=requesting,unique_B_bytes=unique,maximum_fanout=maximum,
+                    resident_ctas_per_unit=progress_residents)
         if routed_rows > 0:
             structured = _attach_gpu_gather_service(
                 structured,
@@ -7564,10 +8044,33 @@ def _model(
                 element_bytes=_gpu_operand_element_bytes(kernel),
             )
     structured = dataclasses.replace(structured, pipeline_plan=pipeline_plan)
+    structured = _attach_prepared_expert_operand_pipeline(structured, kernel, hardware)
     if pipeline_plan is None:
         structured = _attach_resident_operand_pipeline(structured, kernel, hardware)
+    preparation_operations = 0.0
+    if "matmul_post_wait_matrix_preparation_issue_from_source" in structured.limitations:
+        preparation = observed_fused_moe_matrix_preparation_issue(kernel, hardware,
+            assignment_mode="naive" if _gpu_uses_naive_assignment(kernel) else "aligned")
+        if preparation is None or active_workgroups is None:
+            raise ValueError("source-bound matrix preparation lost its physical work contract")
+        count, _ = preparation
+        preparation_operations = float(count * active_workgroups
+            * math.ceil(projection_k/tile_k)
+            * math.ceil(kernel.launch.block_size/hardware.parallel_width))
+    conversion_operations = 0.0
+    if "matmul_output_packed_conversion_issue_from_compiled_source" in structured.limitations:
+        per_task_conversion = source_fused_moe_output_conversion_warp_instructions(
+            kernel, hardware)
+        if per_task_conversion is None or active_workgroups is None:
+            raise ValueError("compiled output conversion lost its physical work contract")
+        conversion_operations = float(active_workgroups * per_task_conversion)
     structured = dataclasses.replace(structured,
-        phase_ledger=_grouped_matmul_phase_ledger(structured))
+        phase_ledger=_grouped_matmul_phase_ledger(structured,
+            matrix_preparation_issue_operations=preparation_operations,
+            output_conversion_issue_operations=conversion_operations))
+    structured, router_compulsory = _attach_gpu_bf16_w2_router_epilogue(
+        structured, kernel, hardware)
+    compulsory += router_compulsory
     return structured, compulsory
 
 
@@ -7580,6 +8083,10 @@ class FusedMoEPredictor(KernelPredictor):
         self._cached_resource_value = None
 
     def analytical_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "routed_experts" and "mathematical_program" in kernel.attributes:
+            prepared = _prepared_ep_reference_prediction(kernel, hardware)
+            if prepared is not None:
+                return prepared
         if kernel.attributes.get("mathematical_program") == "glm_flashinfer_block128_deferred_ep_v1":
             return dataclasses.replace(self.roofline_without_launch(kernel, hardware), bottleneck_group="analytical_glm_flashinfer_fp8_source")
         if kernel.attributes.get("mathematical_program") == "v3_fp8_dispatched_ep_fused_quant_v1":
@@ -7613,6 +8120,40 @@ class FusedMoEPredictor(KernelPredictor):
         value = _routed_public_resource_input(self, kernel, hardware)
         _retain_public_resource_input(kernel, hardware, value)
         return value
+
+    def forward_resource_input(self, kernel: KernelSpec, hardware):
+        # These prepared source stages have only the generic logical-dot
+        # projection: its materialized TilePrograms supply exactly projection
+        # dimensions and the unchanged global/local histograms to _model.
+        # None of their selected views, event names or logical read/write
+        # totals enter the numerical price. Keep that public source projection
+        # available, while Forward evaluates its identical numeric contract.
+        # Explicit operand bindings and an enclosing source-work producer must
+        # retain their ordinary boundary checks.
+        from contextvars import copy_context
+        from src.kernel.memory_access_builder import _PREDICTION_MEMORY_BINDINGS
+        from src.kernel.memory_fused_moe import _SOURCE_WORK
+        context = copy_context()
+        unbound = _PREDICTION_MEMORY_BINDINGS not in context
+        if not unbound:
+            invocation = context[_PREDICTION_MEMORY_BINDINGS]
+            unbound = (invocation is not None and invocation.implicit
+                and invocation.kernel is kernel and invocation.bindings is None)
+        if (type(kernel) is KernelSpec and type(hardware) is HWSpec
+                and hardware.hardware_id == kernel.hardware_id
+                and hardware.prepared_moe_operand_resources is not None
+                and kernel.dtype == "bf16" and kernel.variant in ("w1", "w2")
+                and kernel.execution_support == "supported" and kernel.launch is not None
+                and kernel.launch.algorithm == f"vllm_0_30_sm90_unquantized_aligned_{kernel.variant}"
+                and kernel.attributes["expert_parallel_size"] == 2
+                and all(name in kernel.launch.parameters for name in (
+                    "registers_per_thread", "static_shared_bytes", "dynamic_shared_memory_bytes"))
+                and unbound and _SOURCE_WORK not in context):
+            from src.kernel.prediction_cache import _retain_public_resource_input
+            value = self._resource_input(kernel, hardware)
+            _retain_public_resource_input(kernel, hardware, value)
+            return value
+        return self.resource_input(kernel, hardware)
 
     def _source_resource_input(self, kernel: KernelSpec, hardware):
         from src.kernel.memory_fused_moe import has_fused_moe_source, fused_moe_source_work
@@ -7822,7 +8363,7 @@ class FusedMoEPredictor(KernelPredictor):
                     limitations=aggregate_full.diagnostics.limitations + (
                         "aggregate_launch_boundary_is_exposed_increment_not_another_physical_kernel",)))
             return sum_serial_kernel_predictions((("aggregate_launch", aggregate_launch), *stages))
-        inp, _ = self.resource_input(kernel, hardware)
+        inp, _ = self.forward_resource_input(kernel, hardware)
         return PerformanceFormula(hardware).predict_kernel(
             _with_graph_regime(inp, kernel))
 

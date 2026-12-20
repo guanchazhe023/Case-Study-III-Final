@@ -1657,7 +1657,7 @@ memory_subsystem:
   ldgsts_finite_resident_affine_startup_cycles: 12495.166942907046
   ldgsts_finite_resident_affine_panel_cycles: 4150.234554751573
   ldgsts_finite_resident_maximum_panels: 64
-  ldgsts_finite_resident_reference_sha256: f8b856a0404d5b140ccdc97af7f9bcc3da100b0dcbed60d5ed103d86136f785b
+  ldgsts_finite_resident_reference_sha256: ed79a41e52004a9d68fc069195f74c0c09914cfa09c1765d28ea4c2bd8720212
   # The source-exact Q64/KV128 causal period (1,1,2,2,3,3,4,4) reaches a
   # converged queued-cohort frontend capacity by 2,048 CTAs.  The retained
   # rate is the lower direct median of the 2,048- and 4,096-CTA cells,
@@ -1668,7 +1668,7 @@ memory_subsystem:
   ldgsts_queued_steady_maximum_panels_per_cta: 4
   ldgsts_queued_steady_average_panels_per_cta: 2.5
   ldgsts_queued_steady_full_chip_initial_32b_transactions_per_cycle: 65.56537328723269
-  ldgsts_queued_steady_reference_sha256: 0a8c9d87b1a41afdbba128dbf3dfb8144c36d6d3d78e6d2d6f97773fa800ef34
+  ldgsts_queued_steady_reference_sha256: 925c13b36f3d3943d28edc60561eb6f5db19022af90e1a96488ad88215fc998f
 
 # ─── Scheduling ──────────────────────────────────────────
 scheduling:
@@ -1726,7 +1726,7 @@ scheduling:
     launch_lifetime_maximum_gamma_bytes: 4096
     maximum_evidenced_gamma_bytes: 32768
     upstream_source_sha256: fb3b6102d6c0efdf66ed7a2030d0bebf6a25aa46e07fe7274ec545f39e200409
-    reference_sha256: 5518967fe82df3b33cddce3345381831665361d6c2f56188c5e6590c5322b222
+    reference_sha256: 0c783f1122ec94791c1ec0c2e8e95700fb9d7fb5a1826879a7baa5e1117bfe82
   add_rmsnorm_source_round_pipeline:
     model: sm80_bf16_add_rmsnorm_block1024_one_wave_v8
     software_revision: vllm_0.11.0_cuda_12.2_sm80
@@ -1754,7 +1754,7 @@ scheduling:
     resident_ctas_per_sm: 2
     maximum_one_wave_grid_blocks: 108
     production_function_sass_sha256: b1f9aaf1a8a221567499e1214b053592c62ff594815742bdc881b912e971cf4b
-    reference_sha256: ae451229e9df1ff2188360c57595ec8881dba461b2621a5efd74ae0bd07760fd
+    reference_sha256: e991f0f4d9ec74ba4b1ce9b83a4176fd76e4fff79310c923409b51b939835f52
     fourth_additional_reference_sha256: 6b662e88eded3e485e64a77c18085f97315bdbabfcd46d10e13c829030c9e1df
     h4096_grid64_cold_entry_reference_sha256: a1a7e9cb79a764cfd542e92d674dcbc6625ae4e14c237067ee2e6ed0234de23e
   add_rmsnorm_block256_source_round_pipeline:
@@ -1771,10 +1771,10 @@ scheduling:
     minimum_grid_blocks: 1
     maximum_grid_blocks: 864
     full_tail_pair_active_threads: [64, 128]
-    service_reference_sha256: 905f7c38a43ff93b68dd514a91cb885237465535a2336a1da8ac1d1b480b9509
+    service_reference_sha256: eec85c453649bfc859c16f91575c96d15c885fc359559fcc672e34c3f92ca4b2
     full_tail_pair_reference_sha256: b08a6fd59765d150cbd556ca118f00c0a9af119e3977918d5fda650d1b012108
     production_function_sass_sha256: b1f9aaf1a8a221567499e1214b053592c62ff594815742bdc881b912e971cf4b
-    reference_sha256: 0fbfceb6e830b4ecb6236eb520c11fd500cf9da176611568dc16d8ba351a274c
+    reference_sha256: cdedc251ab4244ed3a7804cd84bdc6ab492ca88270a3a5a7739625c9934d2695
   # BM16 grouped GEMM uses two 6-KiB operand slots.  The conservative
   # 48-register W2 launch limits an SM to 10 resident CTAs (W1 uses 40
   # registers); this is a static launch fact, not achieved occupancy.  The
@@ -1819,8 +1819,8 @@ scheduling:
     long_k_round_interval_ns: 1056.000124663
     production_source_sha256: 8be8477a653894194ef5c5095afc287b0409a51d980590a36dd43c8471f6740e
     reference_sha256: 3b88019e30e31695eac9267acfcc27f4f275b6b1d43eb846eed910653d686143
-    empty_tail_reference_sha256: 65ccecb7dee7b7e363240c393d581e7ff6048777e70f38928cb290dacbc8d644
-    long_k_reference_sha256: c5405045d295fc890aff1651fc2c1f260b614faebdd7a774017d033e94806a34
+    empty_tail_reference_sha256: 35c3f5d1f2c2a9cae6ace8022c1cbbec66965bbefa058c619636f1e54ebfcd2f
+    long_k_reference_sha256: 4efdd9fa868739d8ebf561c43a06866d5e558d0561c655036851cc4e7d9e1f2a
     sparse_refill_reference_sha256: 1753b477f2848e29891c012926e848b084ca5f8080e7fe6786b8ca085e8977f6
   # This is a finite asynchronous operand-stream capability, not a GEMM
   # source-program identity. The copy-only probe fixes the physical envelope:
@@ -1844,7 +1844,7 @@ scheduling:
     threads_per_cta: 128
     in_flight_bytes_per_cta: 65536
     reference_path: microbench/nvidia_a800/references/dram_finite_read_stream_ramp_sm80.json
-    reference_sha256: 7b1c2c8e34aafdb96840aa55f5f6e771cf87782e768e7f53a1deb8a64d43626b
+    reference_sha256: ad499f8f9ed8efcb2997d5cbf0bacbe37d8ed69f3479c45ae4ab1aec455fb626
     production_or_evaluation_duration_consumed: false
   # Measured L2 operand-residency curve of a repeated same-operand single-pass
   # stream.  An independent copy-only 2R1W probe re-executes one stream over
@@ -1864,7 +1864,7 @@ scheduling:
     stream: two_read_one_write_vec4
     threads_per_cta: 128
     reference_path: microbench/nvidia_a800/references/l2_operand_residency_curve_sm80.json
-    reference_sha256: c832a845bc4bf970fc15d7656fe4eca1e09029640433092b3d8f568edaf68846
+    reference_sha256: dd11f5eba10e03778d4903e002f446e41873c4b1709daa3cbe3a0c7fb63e488e
     production_or_evaluation_duration_consumed: false
   finite_async_operand_stream_completion:
     model: finite_async_operand_stream_completion_v1
@@ -2090,7 +2090,7 @@ scheduling:
     quad_reduction_width: 4
     source_sha256: 098f4ac45412f4f1b040002d5497da8c10be11f3527a12cef9d04a5ae38dd662
     report_sha256: 905ad8af9f363ab034fe31f1db9702b9d68bc2e980f8ac4bfd4ce02925cb3f0c
-    two_resident_reference_sha256: f647d759360d05439ea9f389f9a54b2e17d2d8a138ba5d14c506e1587284d62b
+    two_resident_reference_sha256: c0886079b17992992e852caa55a79144ee486a145f985842e651a6f94a2c8bf0
     entries:
       - lane_local_rows_per_thread: 2
         score_values_per_lane_local_row: 32

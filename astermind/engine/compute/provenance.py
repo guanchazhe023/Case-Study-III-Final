@@ -38,7 +38,7 @@ def inputs(root,cells):
         native_source_commit=manifest['source_commit'],native_source_config_tree_sha256=manifest['source_config_tree_sha256'],
         cells=identities,assumptions=[
             'Length-only requests use the upstream synthetic token IDs and explicit MoE routing seed.',
-            'DP input distribution assumes each replica leader already has its input; only intra-replica broadcast is charged.',
-            'Intra communication predictions do not compete globally or reprice mid-flight.',
+            'Replica leaders own their input. Only a distribution spanning satellites adds a network transfer.',
+            'Uni3Sim prices local communication and schedules the all-local device DAG. ISL operations bind at release.',
             'Cross-satellite communication requires all selected path resources simultaneously; no store-and-forward.',
         ])

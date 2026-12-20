@@ -2728,6 +2728,15 @@ void simulate_cann_grouped_moe_operands(
  * A K-split slice past the first also reads the partial C tile it updates
  * when the launch accumulates in place.
  */
+static int32_t gemm_tile_slice_edge(
+    int32_t index, int32_t steps, int32_t splits, int32_t uniform
+) {
+    int64_t edge = uniform
+        ? (int64_t)index * ((steps + splits - 1) / splits)
+        : (int64_t)index * steps / splits;
+    return edge < steps ? (int32_t)edge : steps;
+}
+
 void simulate_gemm_tile_program(
     const int32_t *schedule_mnz,
     int32_t n_ctas,
@@ -2741,6 +2750,7 @@ void simulate_gemm_tile_program(
     int32_t b_element_bytes,
     int32_t c_element_bytes,
     int32_t split_k,
+    int32_t uniform_split_k_tiles,
     int32_t accumulate_in_place,
     int32_t wave_size,
     int64_t capacity_bytes,
@@ -2752,7 +2762,8 @@ void simulate_gemm_tile_program(
     if (n_ctas <= 0 || m_extent <= 0 || n_extent <= 0 || k_extent <= 0
             || tile_m <= 0 || tile_n <= 0 || tile_k <= 0
             || a_element_bytes <= 0 || b_element_bytes <= 0
-            || c_element_bytes <= 0 || split_k <= 0 || wave_size <= 0) {
+            || c_element_bytes <= 0 || split_k <= 0 || wave_size <= 0
+            || (uniform_split_k_tiles != 0 && uniform_split_k_tiles != 1)) {
         fail_loud("GEMM tile program dimensions are invalid");
     }
     int32_t total_k_steps = (k_extent + tile_k - 1) / tile_k;
@@ -2776,10 +2787,10 @@ void simulate_gemm_tile_program(
         if (slice < 0 || slice >= split_k) {
             fail_loud("GEMM tile program slice is out of range");
         }
-        int32_t begin = (int32_t)(
-            (int64_t)slice * total_k_steps / split_k);
-        int32_t end = (int32_t)(
-            (int64_t)(slice + 1) * total_k_steps / split_k);
+        int32_t begin = gemm_tile_slice_edge(
+            slice, total_k_steps, split_k, uniform_split_k_tiles);
+        int32_t end = gemm_tile_slice_edge(
+            slice + 1, total_k_steps, split_k, uniform_split_k_tiles);
         references += 2 * (int64_t)(end - begin);
         references += (slice > 0 && accumulate_in_place) ? 2 : 1;
     }
@@ -2808,9 +2819,10 @@ void simulate_gemm_tile_program(
         int32_t longest = 0;
         for (int32_t index = start; index < end_cta; index++) {
             int32_t slice = schedule_mnz[index * 3 + 2];
-            int32_t begin = (int32_t)((int64_t)slice * total_k_steps / split_k);
-            int32_t stop = (int32_t)(
-                (int64_t)(slice + 1) * total_k_steps / split_k);
+            int32_t begin = gemm_tile_slice_edge(
+                slice, total_k_steps, split_k, uniform_split_k_tiles);
+            int32_t stop = gemm_tile_slice_edge(
+                slice + 1, total_k_steps, split_k, uniform_split_k_tiles);
             if (stop - begin > longest) longest = stop - begin;
         }
         for (int32_t step = 0; step < longest; step++) {
@@ -2818,10 +2830,10 @@ void simulate_gemm_tile_program(
                 int32_t mi = schedule_mnz[index * 3];
                 int32_t ni = schedule_mnz[index * 3 + 1];
                 int32_t slice = schedule_mnz[index * 3 + 2];
-                int32_t begin = (int32_t)(
-                    (int64_t)slice * total_k_steps / split_k);
-                int32_t stop = (int32_t)(
-                    (int64_t)(slice + 1) * total_k_steps / split_k);
+                int32_t begin = gemm_tile_slice_edge(
+                    slice, total_k_steps, split_k, uniform_split_k_tiles);
+                int32_t stop = gemm_tile_slice_edge(
+                    slice + 1, total_k_steps, split_k, uniform_split_k_tiles);
                 if (begin + step >= stop) continue;
                 int32_t k_index = begin + step;
                 int32_t logical_m = m_extent - mi * tile_m;
@@ -2962,11 +2974,16 @@ void simulate_moe_tile_program(
     }
     if (scheduled <= 0) fail_loud("MoE tile program schedules no program");
 
+    int32_t tail_columns = n_extent % block_n;
     int64_t references = (int64_t)scheduled * (2 * (int64_t)k_steps + 1);
     int64_t object_bound =
         ((int64_t)populated + (int64_t)expert_count * n_tiles)
             * (int64_t)k_steps
         + (int64_t)populated * n_tiles;
+    if (tail_columns > 0 && n_tiles > 1) {
+        references += 2 * (int64_t)populated * k_steps;
+        object_bound += (int64_t)expert_count * k_steps;
+    }
     if (object_bound > 4000000) object_bound = 4000000;
     MissCore core;
     miss_core_init_sized(
@@ -2986,11 +3003,9 @@ void simulate_moe_tile_program(
                 int32_t expert = expert_of_tile[tile_m];
                 int32_t logical_k = k_extent - step * block_k;
                 if (logical_k > block_k) logical_k = block_k;
-                /* A tail N program still issues its complete tile width,
-                 * but the wrapped columns address bytes the row already
-                 * carries, so the physical object is the logical width. */
                 int32_t logical_n = n_extent - tile_n * block_n;
                 if (logical_n > block_n) logical_n = block_n;
+                int32_t tail_columns = n_extent % block_n;
                 int32_t a_bytes =
                     element_bytes * logical_k * rows_of_tile[tile_m];
                 int32_t b_bytes = element_bytes * logical_k * logical_n;
@@ -2999,15 +3014,39 @@ void simulate_moe_tile_program(
                 uint64_t b_key = (1ULL << 62) | ((uint64_t)expert << 44)
                     | ((uint64_t)tile_n << 24) | (uint64_t)step;
                 a_l2 += a_bytes;
-                b_l2 += b_bytes;
                 a_dram += miss_core_touch(&core, a_key, a_bytes);
-                b_dram += miss_core_touch(&core, b_key, b_bytes);
+                if (tail_columns > 0 && n_tiles > 1 && tile_n == 0) {
+                    int32_t prefix_columns = block_n - tail_columns;
+                    int32_t prefix_bytes = element_bytes * logical_k * prefix_columns;
+                    int32_t suffix_bytes = element_bytes * logical_k * tail_columns;
+                    b_l2 += prefix_bytes + suffix_bytes;
+                    b_dram += miss_core_touch(&core, b_key, prefix_bytes);
+                    b_dram += miss_core_touch(&core, b_key | (1ULL << 61), suffix_bytes);
+                } else if (tail_columns > 0 && n_tiles > 1 && tile_n == n_tiles - 1) {
+                    int32_t wrapped_columns = block_n - logical_n;
+                    int32_t wrapped_bytes = element_bytes * logical_k * wrapped_columns;
+                    uint64_t first_key = (1ULL << 62) | ((uint64_t)expert << 44)
+                        | (uint64_t)step;
+                    b_l2 += b_bytes + wrapped_bytes;
+                    b_dram += miss_core_touch(&core, b_key, b_bytes);
+                    b_dram += miss_core_touch(&core, first_key, wrapped_bytes);
+                } else {
+                    b_l2 += b_bytes;
+                    b_dram += miss_core_touch(&core, b_key, b_bytes);
+                }
             }
         }
         for (int32_t index = start; index < end; index++) {
             int32_t tile_m = schedule[index * 2];
             int32_t tile_n = schedule[index * 2 + 1];
-            int32_t c_bytes = c_row_bytes * rows_of_tile[tile_m];
+            int32_t logical_n = n_extent - tile_n * block_n;
+            if (logical_n > block_n) logical_n = block_n;
+            __int128 c_bytes_wide = (__int128)c_row_bytes
+                * rows_of_tile[tile_m] * logical_n / block_n;
+            if (c_bytes_wide > INT32_MAX) {
+                fail_loud("MoE output tile bytes exceed the C ABI range");
+            }
+            int32_t c_bytes = (int32_t)c_bytes_wide;
             uint64_t c_key = (2ULL << 62)
                 | ((uint64_t)tile_m << 24) | (uint64_t)tile_n;
             c_l2 += c_bytes;

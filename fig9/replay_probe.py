@@ -135,17 +135,10 @@ _cpu.wrap(request_runner, "_admit", "admit")
 _cpu.wrap(request_runner.steps, "native_step", "audit_step")
 _cpu.wrap(request_runner.backend, "complete_step", "complete")
 _cpu.wrap(type(control_plane), "plan_step", "plan")
-_cpu.wrap(cell_compute.predictor, "estimate", "compute")
-_cpu.wrap(cell_compute.network, "price", "local_comm")
-_cpu.wrap(cell_compute.network, "runtime_plan", "local_plan")
-from astermind.engine.compute.fast_mode import quote as _quote
-_cpu.wrap(_quote.BatchCommunication, "__call__", "operator_quote")
+_cpu.wrap(cell_compute.execution, "predict_plan", "compute")
+_cpu.wrap(request_runner.transport, "submit", "local_plan")
+import astermind.engine.comm.planner as _quote
 _cpu.wrap(_quote, "plan_communication", "comm_planner")
-_cpu.wrap(cell_compute.network.pricing, "quote_batch", "rank_quote")
-_bound = cell_compute.network.bound
-if _bound is not None:
-    _cpu.wrap(_bound, "_evaluate", "bound_eval")
-    _cpu.wrap(_bound._partial, "price", "partial_lookup")
 _predict = _cpu.timed("predict_other", _predict)
 _cpu.wrap(cell_compute, "predict", "batch_digest")
 _cpu.wrap(request_runner, "advance", "local_loop")
@@ -174,7 +167,7 @@ _quote.plan_communication = _observe_plan
         close = '        elif name == "close":\n'
         save = """if request_runner is not None:
     _intervals.close()
-    _summary = dict(cpu=_cpu.ns, calls=_cpu.calls, bound=dict(_bound.stats) if _bound is not None else None,
+    _summary = dict(cpu=_cpu.ns, calls=_cpu.calls, bound=None,
                     planner_ns=_op_time, planner_counts=_op_counts)
     Path(f"fresh/worker-{os.getpid()}.json").write_text(json.dumps(dict(
         pid=os.getpid(), replay=_summary, counts=dict(advance=_cpu.calls["local_loop"]))))
@@ -190,7 +183,7 @@ _quote.plan_communication = _observe_plan
         ('            _stamp("advance")', indent(setup, "                ") + '            _stamp("advance")'),
         (line, "            _begin = perf_counter_ns()\n" + line +
          '\n            _intervals.append((_begin, perf_counter_ns(), result["counts"]["batches"]))'),
-        (anchor, "                replay=dict(cpu=_cpu.ns, calls=_cpu.calls, intervals=_intervals, bound=dict(_bound.stats) if _bound is not None else None),\n" + anchor),
+        (anchor, "                replay=dict(cpu=_cpu.ns, calls=_cpu.calls, intervals=_intervals, bound=None),\n" + anchor),
     ])
 
 

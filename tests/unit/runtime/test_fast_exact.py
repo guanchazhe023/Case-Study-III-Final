@@ -1,4 +1,4 @@
-"""Guard exact Fast reuse against shape collisions and stale physical or KV state."""
+"""Guard KV publication and offline summary boundaries."""
 from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import patch
@@ -6,61 +6,9 @@ from unittest.mock import patch
 from astermind.common.bootstrap import activate
 
 activate()
-from astermind.engine.compute.fast_mode.comm_reuse import BoundCommunicationPlan, UnsupportedFormation
-from astermind.engine.compute.fast_mode.communication import Transfer
-from astermind.engine.compute.fast_mode.summary import FastSummary
+from astermind.engine.compute.offline.summary import FastSummary
 from astermind.engine.compute.native_cell_storage import StorageControlPlane
 from astermind.engine.compute.latest_vllm_backend import LatestControlPlane
-
-
-class Policy:
-    def __init__(self):
-        self.intra_hierarchy = None
-        self.rates = {"a": 1}
-
-    def model_dump_json(self):
-        return "{}"
-
-
-class BoundPrices(TestCase):
-    def setUp(self):
-        routes = NS(frame=NS(revision=1))
-        runtime = NS(policy=Policy(), static_timing=True, active=False, tasks={},
-                     capacities={}, _refresh=lambda: routes)
-        self.plan = p = BoundCommunicationPlan(NS(runtime=runtime, program=NS(tp=2, dp=2, experts=((),))))
-        p.routes, p.capacities, p.deadline, p.revision = routes, runtime.capacities, 30, 1
-        p._lane_ticks = {}
-        p._cacheable = True
-        p.inputs = ()
-        p.direct = None
-        p.boundaries = p.maxima = ((),)
-        def ticks(size, frames):
-            return size * 10**18
-        first = Transfer("all_reduce", "p", (0, 1), 7, 0)
-        last = Transfer("all_gather", "logits", (2, 3), 3, 1, logits=True)
-        p.stages = ((((first, ticks), 2), ((last, ticks), 1)),)
-        self.batch = NS(replica_tokens=(2, 9), replica_logits=(1, 1))
-
-    def test_split_logits_and_observer(self):
-        p,b = self.plan,self.batch
-        self.assertEqual(p.price(b), (28,30))
-        self.assertEqual(p.price(b), (28,30))
-        self.assertEqual(p.price(NS(replica_tokens=(1,10), replica_logits=(1,1))), (14,30))
-        b.replica_logits = (1,8)
-        b.replica_tokens = (1,10)
-        self.assertEqual(p.price(b), (24,30))
-        visits = []
-        self.assertEqual(p.price(b,lambda op,n,t: visits.append(n)), (24,30))
-        self.assertEqual(visits,[7,24])
-        self.assertEqual(p.stats["shape_hits"],1)
-
-    def test_changes_guard_even_hot_shapes(self):
-        p = self.plan
-        p.price(self.batch)
-        for obj,name,value in [(p.runtime,"active",True),(p.routes.frame,"revision",2),
-                               (p.runtime,"capacities",{}),(p.runtime.policy,"rates",{"a":2})]:
-            with patch.object(obj,name,value), self.assertRaises(UnsupportedFormation):
-                p.price(self.batch)
 
 
 class PublishTests(TestCase):

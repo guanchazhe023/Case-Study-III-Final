@@ -43,7 +43,7 @@
     "benchmark_scope_limit": "the probe isolates the paired MTE2 completion and omits the following BF16-to-FP32 casts and residual add"
   },
   "capture_baseline": "e9a48e25c11b88c81d6b990d6ea1366645b857f2",
-  "source_snapshot_path": "/gpfs/midlayer_yxh/source_snapshots/add_rmsnorm_input_pair_row32_e9a48e25_20260905",
+  "source_snapshot_path": "/capture-workspace/source_snapshots/add_rmsnorm_input_pair_row32_e9a48e25_20260905",
   "source_snapshot_files_sha256": {
     "CMakeLists.txt": "8cec0ce137cd51a8bf905b64e5330ed7630b4fa1c4cbb7bcb9a5750b67c4cfed",
     "add_rmsnorm_input_pair_kernel.cpp": "3ca9d04d7d71f9a2333afd3edbd19ff455ee42e7783a8d15aa8dc18d6b41a06e",
@@ -53,22 +53,22 @@
   },
   "analysis_report_sha256": "80ee0e1946f2622abcca16058153595b92fb70476f612fb5c066219df94744b3",
   "benchmark_binary_sha256": "6a00371b1247523d1b1c18ea8841dab6698df647d57e4d43a680da0e20b19eed",
-  "capture_command": "python3 -c 'import add_rmsnorm_input_pair_runner as r; r.BLOCK_DIMS=(32,); r.CELLS=tuple((32,p,o) for p in r.PAYLOAD_BYTES for o in r.PAIR_ORDERS); raise SystemExit(r.main())' --binary /mnt/gpfs/midlayer_yxh/source_snapshots/add_rmsnorm_input_pair_row32_e9a48e25_20260905/build2/add_rmsnorm_input_pair_bench --device-id 7 --trials 20 --run-id <run_id>",
+  "capture_command": "python3 -c 'import add_rmsnorm_input_pair_runner as r; r.BLOCK_DIMS=(32,); r.CELLS=tuple((32,p,o) for p in r.PAYLOAD_BYTES for o in r.PAIR_ORDERS); raise SystemExit(r.main())' --binary /capture-workspace/midlayer_capture/source_snapshots/add_rmsnorm_input_pair_row32_e9a48e25_20260905/build2/add_rmsnorm_input_pair_bench --device-id 7 --trials 20 --run-id <run_id>",
   "raw_artifacts": [
     {
-      "path": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run4.csv",
+      "path": "/capture-workspace/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run4.csv",
       "sha256": "67bd23f9607667ddc799e3366c35d2dd898347979db506d59425c229850d1d66",
       "device_id": 7,
       "run_id": "add-rms-row32-e9a48e25-r4"
     },
     {
-      "path": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run5.csv",
+      "path": "/capture-workspace/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run5.csv",
       "sha256": "64b18b61916f8245f0a8c7d56af833ebc228accae090817ab770017323b5f91e",
       "device_id": 7,
       "run_id": "add-rms-row32-e9a48e25-r5"
     },
     {
-      "path": "/gpfs/midlayer_yxh/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run6.csv",
+      "path": "/capture-workspace/profiler_output/microbench/ascend_910b/add_rmsnorm_input_pair_row32_e9a48e25_20260905/run6.csv",
       "sha256": "0453aab202fc86aaaeb98756244b1169cdd72a30265684e985168bf6a9598084",
       "device_id": 7,
       "run_id": "add-rms-row32-e9a48e25-r6"

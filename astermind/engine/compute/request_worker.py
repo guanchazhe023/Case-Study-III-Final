@@ -6,14 +6,10 @@ from itertools import count
 from types import SimpleNamespace
 
 from astermind.engine.clock import Time
-from astermind.engine.comm.operator import OperatorEstimate
-from astermind.engine.timeline import nanoseconds
 from src.serving.request_gen.request_stream import RequestSpec
 
-from .fast_mode.executor import FastModeExecutor
 from .batch_executor import RuntimeBatchExecutor
-from .cell_compute import DetailCompute
-from .fast_mode.summary import count_step
+from .offline.summary import count_step
 from .serving import ServingScheduler
 
 
@@ -63,24 +59,12 @@ class LocalCommunication:
         self.network, self.policy = net.network, net.policy
         self.tasks = {}
         self.releases = []
-        self.private_gpu_paths = True
 
-    def _refresh(self):
-        return self.net.routes
-
-    def submit(self, op, done, failed, *, task_id, prepared=None):
-        if self.net.external(op):
-            self.tasks[task_id] = done, failed
-            self.releases.append((self.loop.now_s, task_id, op))
-            return
-        plan = prepared or self.net.detail_plan(op)
-        ticks = self.net.local_ticks(op, plan)
-        if ticks is None:
-            raise ValueError("intra-satellite communication requires a private GPU path")
-        duration = Time.from_ticks(ticks)
-        e = plan.estimate
-        result = OperatorEstimate(nanoseconds(duration), e.rounds, e.flow_count, 0, 0)
-        self.loop.schedule(self.loop.now_s + duration, 1, "local_transfer", lambda: done(result))
+    def submit(self, op, done, failed, *, task_id):
+        if not self.net.external(op):
+            raise ValueError("same-satellite communication belongs to the Uni3Sim timeline")
+        self.tasks[task_id] = done, failed
+        self.releases.append((self.loop.now_s, task_id, op))
 
     def cancel(self, identity):
         self.tasks.pop(identity, None)
@@ -127,30 +111,24 @@ class RequestWorker(ServingScheduler):
         self.audit_device = audit_device
         net = compute.network
         net.request_mode = True
-        detail = isinstance(compute, DetailCompute)
-        net.preserve_wave_limits = detail
         loop = LocalQueue()
         self.transport = LocalCommunication(net, loop)
-        executor_type = RuntimeBatchExecutor if detail else FastModeExecutor
-        executor = executor_type(net.cell_id, loop, self.transport, net.placements,
-                                 on_batch_complete=self._batch)
+        executor = RuntimeBatchExecutor(net.cell_id, loop, self.transport, net.placements,
+                                        on_batch_complete=self._batch)
+        self.fast_plans = getattr(compute.execution, "fast_plans", None)
+        executor.fast_summary = self.fast_plans is not None
+        self.reported_stats = Counter()
         executor.records = deque(maxlen=0)
         executor.input_distributions = deque(maxlen=0)
-        if not detail:
-            executor.private_completion = self._complete_private_batch
-            executor.link_contention = net.live
-            executor.compute_timing_reference = None
-            executor.portable_hardware = False
         backend = LocalBackend(control, compute)
-        super().__init__(net.cell_id, loop, backend, compute.execution if detail else None,
+        super().__init__(net.cell_id, loop, backend, compute.execution,
                          self._finish_request, max_model_len=options["max_model_len"],
                          on_output=self._token_output if options.get("stream_outputs", False) else None,
                          storage_enabled=options["storage"], compact_session_storage=True,
                          hybrid_kv_capacity=options["capacity"], batch_executor=executor,
                          on_failure=self._failure)
         self.cell_worker = backend
-        if detail:
-            self.detail_config = compute.config
+        self.detail_config = compute.config
         self._native_fast_plan = True
         self.steps = SimpleNamespace(count=0, native_step=self._step)
         self.on_first_execution = self._started
@@ -175,15 +153,12 @@ class RequestWorker(ServingScheduler):
     def _batch(self, record):
         if record.get("status") != "failed":
             self.counts["batches"] += 1
-            self.counts[record.get("communication_pricing", "detail")] += 1
-
-    def _complete_private_batch(self):
-        # Same ordering as _publish_completed_batch, with no discarded trace.
-        self.batch_executor._active.remove("main")
-        self._complete_step(self.loop.now_s)
-        self.counts["batches"] += 1
-        self.counts["cell"] += 1
-        self._continue_batch()
+            self.counts["fast" if self.batch_executor.fast_summary else "detail"] += 1
+            if self.fast_plans is not None:
+                stats = self.fast_plans.stats
+                for key, value in stats.items():
+                    self.counts["fast_" + key] += value - self.reported_stats[key]
+                self.reported_stats = stats.copy()
 
     def _step(self, step):
         self.audit_device()

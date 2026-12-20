@@ -5,7 +5,7 @@
  "compute_capability": "sm_90",
  "software_revision": "vllm_0.24.0_triton_3.6_sm90",
  "environment": {
-  "python": "/mnt/public/yangxinhao/envs/vllm024/bin/python",
+  "python": "/capture-public/envs/vllm024/bin/python",
   "torch": "2.11.0+cu129",
   "triton": "3.6.0",
   "driver": "575.57.08"
@@ -16,11 +16,11 @@
  "capture_driver": "microbench/nvidia_h200/operators/fused_moe/sm90_fp8_block_tile_pipeline_capture.sh",
  "capture_driver_sha256": "91fc70d8fbb8cfb9ac1de4123493d40aac4c6e56ac856787f826959d806a12bb",
  "derivation": "microbench/nvidia_h200/operators/fused_moe/sm90_fp8_block_tile_pipeline_reference.py",
- "derivation_sha256": "53be3eed43fd5e985ab03b204fa617afa378b8e05da63e4cb502cd5edcd657b3",
- "production_source": "/mnt/public/yangxinhao/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
+ "derivation_sha256": "b282069d4b54c6d97b9d629e14943cce72b727d12e06a66103ec9b6041ef3924",
+ "production_source": "/capture-public/envs/vllm024/lib/python3.12/site-packages/vllm/model_executor/layers/fused_moe/fused_moe.py",
  "production_source_sha256": "57a3f7efc9624f5c437908892ed5109a81ba0dbf45e1c6ac8a1438a23131f207",
  "tuned_config_reference": "microbench/nvidia_h200/references/fused_moe_tuned_config_vllm_0_24_0_h200.json",
- "tuned_config_reference_sha256": "5a679095c7c90f5c622a8406076016ce31bc0778e00a667d78b623869030d8f9",
+ "tuned_config_reference_sha256": "c14a4ac2d5e5fa88794c7d9fb9ea6d70460f08c5d42b9ca8d9c4be1d196b80c8",
  "clock_gate": "nvidia-smi clocks.sm every 50 ms over the timed section of each process; accepted only if every sample reads >= 1980 MHz",
  "programs": {
   "bm16_bn128_bk128_w4_s3": {
@@ -131,7 +131,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "75a981e4015e0a3a444438f29dfda6d674d95f2601dbfa59f6bfa5fa0b9ac65a",
      "gpu": "gpu0",
      "process": "p1",
@@ -172,7 +172,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "b4df54ccff43cbdd5c7501a7beb48bc373708c2ec279e244990c230b530d0877",
      "gpu": "gpu0",
      "process": "p2",
@@ -213,7 +213,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "20e7b8127b2d66bb32d02938ba4c045dfc9f63cb600810e3ecb60e876bef0ddb",
      "gpu": "gpu3",
      "process": "p1",
@@ -254,7 +254,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "49fc1b3cf70a6248642c3ca993d6de643e99a860d04d9c4d0c248b707c9f0868",
      "gpu": "gpu3",
      "process": "p2",
@@ -349,7 +349,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p1_a1.csv",
      "raw_sha256": "10322ae1cf237033bf0306cedbf2698482278a6c9b01127e8880f3f9221cd4ab",
      "gpu": "gpu0",
      "process": "p1",
@@ -390,7 +390,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w8_s4_p2_a1.csv",
      "raw_sha256": "ad2b4364a18c438b64c99e623768835262fe80777287335361702948f43c57d4",
      "gpu": "gpu0",
      "process": "p2",
@@ -431,7 +431,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p1_a1.csv",
      "raw_sha256": "9997b503e166ebca629e35f2298113ae1dbb3e560dc749719faa30f0c9104358",
      "gpu": "gpu3",
      "process": "p1",
@@ -472,7 +472,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w8_s4_p2_a1.csv",
      "raw_sha256": "811fd46648d913f13d836f8dcecb89a42146000defba672ec88dcc5f0fa627bb",
      "gpu": "gpu3",
      "process": "p2",
@@ -591,7 +591,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p1_a1.csv",
      "raw_sha256": "0b17173f2becda32750c54976c03aaffcfe8eae61bc6e0550f569bd1e793afb9",
      "gpu": "gpu0",
      "process": "p1",
@@ -632,7 +632,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s4_p2_a1.csv",
      "raw_sha256": "cd12cc4722bda2e5f6170d00bb621548bf0caa60fac1cf4b02580f412fd578b7",
      "gpu": "gpu0",
      "process": "p2",
@@ -673,7 +673,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p1_a1.csv",
      "raw_sha256": "db24dcbc75d535f2a1550ff6e16fe40fea370f62ce5f8c8963411d2dd4349922",
      "gpu": "gpu3",
      "process": "p1",
@@ -714,7 +714,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s4_p2_a1.csv",
      "raw_sha256": "c111e7d0cf539a1fddb3007fc71ac2c4ba1bff667900ae5096eeb0531dadc309",
      "gpu": "gpu3",
      "process": "p2",
@@ -809,7 +809,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p1_a1.csv",
      "raw_sha256": "9150f0a2729cc5b874d65e2697cbf1b4a00c4269a9930626ed5221f457713c90",
      "gpu": "gpu0",
      "process": "p1",
@@ -850,7 +850,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm16_bn128_bk128_w4_s5_p2_a1.csv",
      "raw_sha256": "3e7d3335357383d81d3e3b91fd144e9ba1c14f7e8b98b0cd000cc963db1232ae",
      "gpu": "gpu0",
      "process": "p2",
@@ -891,7 +891,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p1_a1.csv",
      "raw_sha256": "ad1b21e1a4af55638cabb16c1b062bf00866e8b2be21044e6ff220778df85e09",
      "gpu": "gpu3",
      "process": "p1",
@@ -932,7 +932,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm16_bn128_bk128_w4_s5_p2_a1.csv",
      "raw_sha256": "c09f0d5dae78c7787401f9820c85ead3d2e1de5fa83faff9f4cbd187b8935641",
      "gpu": "gpu3",
      "process": "p2",
@@ -1027,7 +1027,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "cb6db76956de40693b2e7a6bbfff4150f482e11a0d26dc21bd5509d4ae7dd22f",
      "gpu": "gpu0",
      "process": "p1",
@@ -1068,7 +1068,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm32_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "43f2e6f8828009375293beb6dea154db71a55a4f27d1039e0b1dcde3d43979d8",
      "gpu": "gpu0",
      "process": "p2",
@@ -1109,7 +1109,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "79882673015320ae7394e045690a29fd9b58f8448fd7c84b1849c3f87e035f5c",
      "gpu": "gpu3",
      "process": "p1",
@@ -1150,7 +1150,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm32_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "9e12028f32db6b8b5825c7ae724194bf61365651ff4fdfa9fe24cd5a6d60f032",
      "gpu": "gpu3",
      "process": "p2",
@@ -1269,7 +1269,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p1_a1.csv",
      "raw_sha256": "6f41dcbd41f51de7df815321834057f646d03bc31b4684953845683dfd093873",
      "gpu": "gpu0",
      "process": "p1",
@@ -1310,7 +1310,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s4_p2_a1.csv",
      "raw_sha256": "f0f49ac1fb5e15cbdfb19b5fe07f4349d0a46405cc989dbb7914f40e5bb64871",
      "gpu": "gpu0",
      "process": "p2",
@@ -1351,7 +1351,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p1_a1.csv",
      "raw_sha256": "51d3c3fff7ff208e8f9fe9c966e6c98c49ccb6c2f730620b1cde5beab8df64cd",
      "gpu": "gpu3",
      "process": "p1",
@@ -1392,7 +1392,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s4_p2_a1.csv",
      "raw_sha256": "9f6ceabcf49f615b64413dcaf414a3057a1018e0edc3b3d8d33b28ebee202134",
      "gpu": "gpu3",
      "process": "p2",
@@ -1487,7 +1487,7 @@
    "captures": [
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "4ad5e73dbf55056c2f5df272b166818b0b5c69533c47687e01927c23c505a976",
      "gpu": "gpu0",
      "process": "p1",
@@ -1528,7 +1528,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu0_bm64_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "a0853bb4fbc5c46fcab86c35e8f8da1fc60216adb49ac2dff256946355e1262c",
      "gpu": "gpu0",
      "process": "p2",
@@ -1569,7 +1569,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p1_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p1_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p1_a1.csv",
      "raw_sha256": "dd1a8e636c4c0844c665a2719e0946a6e1d9c71147e116dcffcb18e391e89d62",
      "gpu": "gpu3",
      "process": "p1",
@@ -1610,7 +1610,7 @@
     },
     {
      "path": "profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p2_a1.csv",
-     "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p2_a1.csv",
+     "remote_path": "/capture-public/h200_microbench/wp11_moe_fp8/runs/tile_pipeline_r2/gpu3_bm64_bn128_bk128_w4_s3_p2_a1.csv",
      "raw_sha256": "a165fd3e2c3503d3ab30ddccf051fd40047f1ddfdef5a39164cf85ac0a1d32ba",
      "gpu": "gpu3",
      "process": "p2",
@@ -1660,7 +1660,7 @@
  },
  "empty_tail": {
   "reused_reference": "microbench/nvidia_h200/references/bm16_grouped_gemm_empty_tail_sm90.json",
-  "reused_reference_sha256": "0a2c519470033848928d937acc16fe88f7ad6cc20ac97ad692859722b66fd1ab",
+  "reused_reference_sha256": "c93c2d0644fa784a2db103499554d114981535e82e0b09fd24901a5c18b7c8f1",
   "empty_tail_round_ns": 79.06276150627615,
   "reuse_basis": "the vLLM 0.24 FP8 kernel keeps the source early-return `if pid_m * BLOCK_SIZE_M >= num_tokens_post_padded: return` before any operand load, launched with the same 128 threads per CTA as the zero-work probe; only its per-132-CTA retire cost is reused"
  },

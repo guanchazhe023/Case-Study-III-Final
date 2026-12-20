@@ -82,7 +82,10 @@ def audit(result):
     for batch in result['batches']:
         failed=batch.get('status')=='failed'
         counts['failed_batches']+=failed
-        assert batch.get('native_communication_duration_charged_s',0)==0
+        if not failed:
+            native_comm = sum(c['native_prediction_s'] for c in batch['calls']
+                              if c.get('communication_backend') == 'uni3sim')
+            assert batch.get('native_communication_duration_charged_s',0) == native_comm
         if batch.get('mode') in fast_modes and not failed:
             assert result['configuration']['compute_mode'] in fast_modes, batch
             assert not batch['calls'], batch
@@ -115,14 +118,25 @@ def audit(result):
                 assert predecessor['end_time_ns'] is not None,call
                 assert start>=int(predecessor['end_time_ticks'])+int(call['launch_gap_ticks']),call
                 counts['dependencies']+=1
-            if call['communication']:
+            if 'native_interval_s' in call:
+                left, right = call['native_interval_s']
+                base = int(batch['start_time_ticks'])
+                assert (start, end) == (base + Time(left).ticks, base + Time(right).ticks), call
+            if call.get('communication_backend') == 'uni3sim':
+                assert call['communication'] and 'communication_estimate' not in call, call
+                assert isfinite(call['native_prediction_s']) and call['native_prediction_s'] >= 0, call
+                if 'native_interval_s' not in call:
+                    assert end-start == Time(call['native_prediction_s']).ticks, call
+                counts['communications']+=1
+            elif call['communication']:
                 assert 'communication_estimate' in call,call
                 audit_estimate(call['communication_estimate'])
                 projected=(end-start+10**9-1)//10**9
                 assert call['communication_estimate']['duration_ns']==projected,call
                 counts['communications']+=1
             else:
-                assert end-start==Time(call['native_prediction_s']).ticks,call
+                if 'native_interval_s' not in call:
+                    assert end-start==Time(call['native_prediction_s']).ticks,call
                 counts['kernels']+=1
         if not failed:
             assert int(batch['end_time_ticks'])==max(int(c['end_time_ticks']) for c in calls.values())

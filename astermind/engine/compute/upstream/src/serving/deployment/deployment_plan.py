@@ -13,6 +13,7 @@ from .deployment_config import (
     DeploymentConfig,
     PipelineP2PConfig,
     RouterConfig,
+    normalize_worker_node_ids,
 )
 
 
@@ -27,8 +28,10 @@ class WorkerPool:
     collectives: Tuple[CollectiveConfig, ...] = ()
     pipeline_p2p: Tuple[PipelineP2PConfig, ...] = ()
     kv_transfer_layout: str | None = None
+    node_ids: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "node_ids", normalize_worker_node_ids(self.node_ids, len(self.ranks)))
         if self.kv_transfer_layout not in (None, "BLHNC", "BLNHC", "LBHNC"):
             raise ValueError("unknown declared KV transfer layout")
         pipeline_size = self.parallel_plan.config.pipeline_parallel_size
@@ -63,6 +66,11 @@ class WorkerPool:
                 f"physical rank {physical_rank} is not assigned to pool "
                 f"{self.name!r}")
         return self.ranks.index(physical_rank)
+
+    def node_id_for_physical_rank(self, physical_rank: int) -> str:
+        if not self.node_ids:
+            raise ValueError("physical node placement is unknown; explicit node_ids required")
+        return self.node_ids[self.logical_rank_for_physical_rank(physical_rank)]
 
     def physical_ranks_for_pipeline_stage(
         self,
@@ -150,6 +158,7 @@ def pd_kv_transfer_rank_pairs(
     num_key_value_heads: int,
     *, source_data_parallel_rank: int | None = None, destination_data_parallel_rank: int | None = None,
     attention_layout: str = "standard_gqa",
+    kv_transport_scope: str = "shared_fabric",
 ) -> Tuple[PDKVTransferRankPair, ...]:
     """Intersect cache ownership, selecting each physical source copy once.
 
@@ -221,11 +230,12 @@ def pd_kv_transfer_rank_pairs(
             yield logical, physical, head_range(lane, tp), (layers[0], layers[-1] + 1)
 
     mappings = []
-    # Replica choice is local to a PP stage/head interval. Only the first
-    # source copy is sent, while every destination copy receives its data.
+    # First enumerate disjoint PP/head intervals. Below, equal-TP compressed
+    # caches select a matching source replica for each destination copy.
     source_owners = []
     seen = set()
-    for owner in owners(source, selected[0]):
+    all_source_owners = tuple(owners(source, selected[0]))
+    for owner in all_source_owners:
         identity = owner[2:]
         if identity not in seen:
             seen.add(identity)
@@ -242,6 +252,38 @@ def pd_kv_transfer_rank_pairs(
                     head_start, head_end, layer_start, layer_end))
     if not mappings:
         raise RuntimeError("PD KV transfer produced no ownership edges")
+    if (attention_layout in ("mla", "dsa_mla")
+            and source_parallelism.tensor_parallel_size == destination_parallelism.tensor_parallel_size):
+        # Complete compressed caches exist on every TP rank. Select the
+        # matching local replica, independently of whether the NIC fabric
+        # is shared or per-rank. Replication does not imply a P0 broadcast.
+        tp = source_parallelism.tensor_parallel_size
+        paired = []
+        for pair in mappings:
+            candidates = tuple(owner for owner in all_source_owners
+                if owner[0] % tp == pair.destination_logical_rank % tp
+                and owner[2][0] <= pair.kv_head_start < pair.kv_head_end <= owner[2][1]
+                and owner[3][0] <= pair.layer_start < pair.layer_end <= owner[3][1])
+            if not candidates:
+                raise ValueError("matching TP replica does not own the complete KV interval")
+            logical, physical, _, _ = candidates[0]
+            paired.append(replace(pair, source_logical_rank=logical, source_rank=physical))
+        mappings = paired
+    if kv_transport_scope == "tp_rank_paired_links":
+        if (attention_layout not in ("mla", "dsa_mla")
+                or source_parallelism.tensor_parallel_size != destination_parallelism.tensor_parallel_size
+                or any(config.pipeline_parallel_size != 1 or config.data_parallel_size != 1
+                    or config.context_parallel_size != 1
+                    for config in (source_parallelism, destination_parallelism))
+                or len(mappings) != destination_parallelism.tensor_parallel_size):
+            raise NotImplementedError("rank-paired KV links require equal-TP PP1/DP1/CP1 complete MLA replicas")
+        # Select each matching complete source replica without changing the
+        # destination's payload or its head/layer ownership interval.
+        mappings = [replace(pair, source_logical_rank=pair.destination_logical_rank,
+            source_rank=source.physical_rank_for_logical_rank(pair.destination_logical_rank))
+            for pair in mappings]
+    elif kv_transport_scope != "shared_fabric":
+        raise ValueError("unknown KV transport scope")
     return tuple(mappings)
 
 
@@ -256,6 +298,16 @@ class TransferRoute:
     resource_id: str
     backend: str
     backend_config_sha256: str | None
+    kv_transport_scope: str = "shared_fabric"
+
+    def physical_resource_id(self, tp_local_rank: int) -> str:
+        if type(tp_local_rank) is not int or tp_local_rank < 0:
+            raise ValueError("link mapping requires a nonnegative TP local rank")
+        if self.kv_transport_scope == "shared_fabric":
+            return self.resource_id
+        if self.kv_transport_scope == "tp_rank_paired_links":
+            return f"{self.resource_id}:tp-rank-{tp_local_rank}"
+        raise ValueError("unknown KV transport scope")
 
 
 @dataclass(frozen=True)
@@ -314,6 +366,19 @@ class DeploymentPlan:
                 raise ValueError(f"unknown source pool {route.source_pool!r}")
             if route.destination_pool not in self.worker_pools:
                 raise ValueError(f"unknown destination pool {route.destination_pool!r}")
+            if route.kv_transport_scope not in ("shared_fabric", "tp_rank_paired_links"):
+                raise ValueError("unknown KV transport scope")
+            if route.kv_transport_scope == "tp_rank_paired_links":
+                if self.mode != "pd_disagg":
+                    raise NotImplementedError("rank-paired KV links require plain PD deployment")
+                if route.payload != "kv" or route.link != "infiniband" or route.backend != "analytical_roofline_v1":
+                    raise ValueError("rank-paired KV links require analytical InfiniBand KV transport")
+                source = self.worker_pools[route.source_pool].parallel_plan.config
+                destination = self.worker_pools[route.destination_pool].parallel_plan.config
+                if (source.tensor_parallel_size != destination.tensor_parallel_size
+                        or any(config.pipeline_parallel_size != 1 or config.data_parallel_size != 1
+                            or config.context_parallel_size != 1 for config in (source, destination))):
+                    raise NotImplementedError("rank-paired links require equal-TP PP1/DP1/CP1 pools")
         collective_resource_contracts = {}
         physical_resource_contracts = {}
         operation_profile_contracts = {}
@@ -402,41 +467,46 @@ class DeploymentPlan:
                 route.backend,
                 route.backend_config_sha256,
             )
-            if route.resource_id in resource_contracts:
-                if resource_contracts[route.resource_id] != contract:
-                    raise ValueError(
-                        f"communication resource {route.resource_id!r} has "
-                        "inconsistent hardware/link/backend contracts")
-            else:
-                resource_contracts[route.resource_id] = contract
-            physical_contract = (
-                tuple(sorted(set((
-                    source_hardware,
-                    destination_hardware,
-                )))),
-                route.link,
-                route.backend,
-            )
-            if route.resource_id in physical_resource_contracts:
-                if (physical_resource_contracts[route.resource_id]
-                        != physical_contract):
-                    raise ValueError(
-                        "communication resource "
-                        f"{route.resource_id!r} has inconsistent "
-                        "cross-category physical contracts")
-            else:
-                physical_resource_contracts[
-                    route.resource_id] = physical_contract
-            profile_key = (route.resource_id, "send_recv")
-            if profile_key in operation_profile_contracts:
-                if (operation_profile_contracts[profile_key]
-                        != route.backend_config_sha256):
-                    raise ValueError(
-                        "communication resource operation has inconsistent "
-                        f"backend profiles: {profile_key!r}")
-            else:
-                operation_profile_contracts[profile_key] = (
-                    route.backend_config_sha256)
+            resources = ((route.resource_id,)
+                if route.kv_transport_scope == "shared_fabric" else tuple(
+                    route.physical_resource_id(i) for i in range(
+                        self.worker_pools[route.source_pool].parallel_plan.config.tensor_parallel_size)))
+            for link_resource_id in resources:
+                if link_resource_id in resource_contracts:
+                    if resource_contracts[link_resource_id] != contract:
+                        raise ValueError(
+                            f"communication resource {link_resource_id!r} has "
+                            "inconsistent hardware/link/backend contracts")
+                else:
+                    resource_contracts[link_resource_id] = contract
+                physical_contract = (
+                    tuple(sorted(set((
+                        source_hardware,
+                        destination_hardware,
+                    )))),
+                    route.link,
+                    route.backend,
+                )
+                if link_resource_id in physical_resource_contracts:
+                    if (physical_resource_contracts[link_resource_id]
+                            != physical_contract):
+                        raise ValueError(
+                            "communication resource "
+                            f"{link_resource_id!r} has inconsistent "
+                            "cross-category physical contracts")
+                else:
+                    physical_resource_contracts[
+                        link_resource_id] = physical_contract
+                profile_key = (link_resource_id, "send_recv")
+                if profile_key in operation_profile_contracts:
+                    if (operation_profile_contracts[profile_key]
+                            != route.backend_config_sha256):
+                        raise ValueError(
+                            "communication resource operation has inconsistent "
+                            f"backend profiles: {profile_key!r}")
+                else:
+                    operation_profile_contracts[profile_key] = (
+                        route.backend_config_sha256)
 
     def pools_for_role(self, role: str) -> Tuple[WorkerPool, ...]:
         return tuple(pool for pool in self.worker_pools.values() if pool.role == role)
@@ -455,6 +525,7 @@ def deployment_plan_manifest(plan: DeploymentPlan) -> dict[str, object]:
             "role": pool.role,
             "hardware_id": pool.hardware_id,
             "ranks": list(pool.ranks),
+            **({"node_ids": list(pool.node_ids)} if pool.node_ids else {}),
             "kv_transfer_layout": pool.kv_transfer_layout,
             "parallelism": asdict(pool.parallel_plan.config),
             "kv_cache": (
@@ -479,7 +550,8 @@ def deployment_plan_manifest(plan: DeploymentPlan) -> dict[str, object]:
             ],
         })
     routes = [
-        asdict(route)
+        {key: value for key, value in asdict(route).items()
+            if key != "kv_transport_scope" or value != "shared_fabric"}
         for route in sorted(
             plan.routes,
             key=lambda route: (
@@ -512,10 +584,15 @@ def build_deployment_plan(config: DeploymentConfig, *, num_layers: int,
     # The optional layout's None value denotes the unchanged legacy logical
     # contract, so preserve pre-extension deployment identities in that case.
     for pool_fields in config_fields["worker_pools"]:
+        if not pool_fields["node_ids"]:
+            del pool_fields["node_ids"]
         if pool_fields["kv_transfer_layout"] is None:
             del pool_fields["kv_transfer_layout"]
         if pool_fields["pipeline_layer_partition"] is None:
             del pool_fields["pipeline_layer_partition"]
+    for route_fields in config_fields["routes"]:
+        if route_fields["kv_transport_scope"] == "shared_fabric":
+            del route_fields["kv_transport_scope"]
     if pipeline_layer_partition is None:
         config_identity = config_fields
     else:
@@ -575,6 +652,9 @@ def build_deployment_plan(config: DeploymentConfig, *, num_layers: int,
                 collectives=pool_config.collectives,
                 pipeline_p2p=pool_config.pipeline_p2p,
                 kv_transfer_layout=pool_config.kv_transfer_layout,
+                node_ids=(pool_config.node_ids[replica_index * local_parallel.worker_count:
+                    (replica_index + 1) * local_parallel.worker_count]
+                    if split_dp else pool_config.node_ids),
             )
     routes = []
     for route in config.routes:

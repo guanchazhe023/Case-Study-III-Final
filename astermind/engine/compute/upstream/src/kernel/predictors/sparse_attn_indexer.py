@@ -12,6 +12,7 @@ from src.kernel.predictors.common import (
     causal_attention_pairs,
     prediction_from_ns,
     roofline_ns,
+    source_stage_roofline_ns,
 )
 
 
@@ -287,6 +288,382 @@ def dsv4_indexer_logical_work(kernel: KernelSpec):
             "scope": "serial useful mathematical FLOPs/role-use bytes; not full indexer source/native acceptance or a hardware latency bound"}
 
 
+def _dsa_decode_selection_actions(kernel, stride, cluster):
+    topk = kernel.attributes["topk_capacity"]
+    actions = {name: 0 for name in ("histogram_atomic_updates", "scatter_bin_comparisons",
+        "threshold_prefix_values", "refinement_histogram_scatter_actions",
+        "refinement_prefix_values", "scatter_output_atomic_updates")}
+    routes = {"trivial": 0, "single_cta_histogram": 0,
+        "cluster_fused": 0, "cluster_streaming_two_pass": 0}
+    score_reads = tie_values = 0
+    per_block = -(-stride // cluster)
+    fused_capacity = (2 if cluster == 8 else 3) * 16384
+    # Each causal query row of a request runs the selector over its own
+    # visible score range (cooperative_topk.cu is invoked per logits row);
+    # a multi-row verify window therefore expands selection work by row.
+    for q, length in zip(kernel.attributes["q_lens"], kernel.attributes["kv_lens"],
+            strict=True):
+        for offset in range(q):
+            visible = length - q + offset + 1
+            if visible <= topk:
+                routes["trivial"] += 1
+                continue
+            score_reads += visible
+            actions["histogram_atomic_updates"] += visible
+            actions["scatter_bin_comparisons"] += visible
+            actions["threshold_prefix_values"] += 4096 if visible <= 16384 else 1024
+            actions["refinement_histogram_scatter_actions"] += 8 * topk
+            actions["refinement_prefix_values"] += 4 * 256
+            actions["scatter_output_atomic_updates"] += 2 * topk
+            if visible <= 16384:
+                routes["single_cta_histogram"] += 1
+            else:
+                tie_values += topk
+                if per_block <= fused_capacity:
+                    routes["cluster_fused"] += 1
+                else:
+                    routes["cluster_streaming_two_pass"] += 1
+                    score_reads += visible
+    return actions, routes, score_reads, tie_values
+
+
+def _dsa_filtered_selection_actions(kernel, vector):
+    """FilteredTopK source actions from persistent_topk.cuh/topk_histogram_4096.cuh.
+
+    One CTA per row. Routes follow the source exactly: trivial fill for
+    rowLen<=topk; the register-resident histogram_4096 single-pass path for
+    rowLen<=32768; otherwise the coarse 8-bit histogram plus up to four
+    8-bit refinement rounds over a shared-memory candidate set capped at
+    16K entries. Counts are capacity bounds on source loops; shared-memory
+    traffic is reported separately because the kernel services it from
+    dynamic/static smem, not DRAM.
+    """
+    topk = kernel.attributes["topk_capacity"]
+    actions = {name: 0 for name in ("trivial_fill_output_writes",
+        "histogram_atomic_updates", "threshold_prefix_values",
+        "scatter_bin_comparisons", "refinement_score_values",
+        "refinement_histogram_scatter_actions", "scatter_output_atomic_updates")}
+    routes = {"trivial": 0, "filtered_short_histogram": 0, "filtered_long_refined": 0}
+    score_reads = tie_values = smem_traffic = 0
+    for q, length in zip(kernel.attributes["q_lens"], kernel.attributes["kv_lens"],
+            strict=True):
+        for offset in range(q):
+            visible = length - q + offset + 1
+            if visible <= topk:
+                routes["trivial"] += 1
+                actions["trivial_fill_output_writes"] += topk
+                continue
+            if visible <= 32768:
+                # histogram_4096_topk: one RF-resident pass (load, histogram,
+                # threshold scan, scatter, bounded tie sort over tie_buffer).
+                routes["filtered_short_histogram"] += 1
+                score_reads += visible
+                actions["histogram_atomic_updates"] += visible
+                actions["threshold_prefix_values"] += 4096
+                actions["scatter_bin_comparisons"] += visible
+                actions["scatter_output_atomic_updates"] += 2 * topk
+                ties = topk  # capacity bound: min(num_equal, TopK)
+                tie_values += ties
+                actions["refinement_histogram_scatter_actions"] += 8 * ties
+                smem_traffic += (4 * visible                      # histogram updates
+                    + 4 * 4096                                 # threshold scan
+                    + 4 * visible                              # scatter bin compares
+                    + 8 * 2 * ties)                            # tie buffer rw bound
+            else:
+                # Coarse pass + filter pass (two full score reads), then up to
+                # four refinement rounds over <=16K shared candidates.
+                routes["filtered_long_refined"] += 1
+                candidates = min(visible - topk, 16384)
+                score_reads += visible                    # coarse histogram pass
+                score_reads += visible                    # filter pass
+                score_reads += 4 * candidates             # refinement score[idx]
+                actions["histogram_atomic_updates"] += visible
+                actions["scatter_bin_comparisons"] += visible
+                actions["threshold_prefix_values"] += 2560   # 8x256 cumsum + 512 scan
+                actions["refinement_score_values"] += 4 * candidates
+                actions["refinement_histogram_scatter_actions"] += 8 * candidates
+                actions["scatter_output_atomic_updates"] += 2 * topk
+                tie_values += candidates
+                smem_traffic += (4 * visible               # coarse histogram updates
+                    + 4 * 2048                            # cumsum read/write traffic
+                    + 4 * visible                         # filter pass compares
+                    + 4 * 8 * candidates)                 # refinement buffer rw bound
+    return actions, routes, score_reads, tie_values, smem_traffic
+
+
+def dsa_decode_source_stage_work(kernel: KernelSpec, hardware):
+    """Serial DeepGEMM/decode-TopK source work with bounded tie refinement."""
+    if (kernel.kind is not KernelKind.SPARSE_ATTN_INDEXER
+            or kernel.variant != "dsa_indexer_decode"
+            or kernel.attributes["mathematical_program"] not in ("dsa_weighted_relu_topk_v1",
+                "dsa_weighted_relu_specdecode_v1")
+            or kernel.attributes["source_cost_model"] != "vllm_0_30_bounded_stage_roofline_v1"
+            or kernel.attributes["source_tie_refinement_policy"] != "capacity_bound"):
+        raise ValueError("DSA decode source work requires its explicit bounded GLM program")
+    spec_decode = kernel.attributes["mathematical_program"] == "dsa_weighted_relu_specdecode_v1"
+    if spec_decode and (type(kernel.attributes["num_speculative_tokens"]) is not int
+            or kernel.attributes["num_speculative_tokens"] < 1
+            or type(kernel.attributes["decode_threshold"]) is not int
+            or kernel.attributes["decode_threshold"] != kernel.attributes["num_speculative_tokens"] + 1):
+        raise ValueError("DSA specdecode source work requires its explicit positive depth+1 threshold")
+    rows = sum(kernel.attributes["q_lens"])
+    heads, dim = kernel.shape["num_query_heads"], kernel.shape["head_dim"]
+    topk = kernel.attributes["topk_capacity"]
+    stride = -(-kernel.attributes["source_max_model_len"] // 256) * 256
+    pairs = causal_attention_pairs(kernel.attributes["q_lens"], kernel.attributes["kv_lens"])
+    arithmetic = _indexer_arithmetic(pairs, heads, dim)
+    score = {"stage": "scores", "demand": _indexer_demand(
+        arithmetic["qk_dot_flops"], arithmetic["head_weight_multiplications"]
+        + arithmetic["head_sum_additions"] + arithmetic["key_scale_multiplications"]),
+        "operands": [
+            _indexer_operand("prepared_q", "fp8", rows * heads * dim, "read"),
+            _indexer_operand("index_cache_values", "fp8", pairs * dim, "read"),
+            _indexer_operand("index_cache_scales", "fp32", pairs, "read"),
+            _indexer_operand("folded_weights", "fp32", rows * heads, "read"),
+            _indexer_operand("score_effective_context_lengths", "int32", rows, "read"),
+            _indexer_operand("score_backing", "fp32", rows * stride, "write")]}
+    route = kernel.attributes["source_topk_route"]
+    if not isinstance(route, dict) or route["route"] not in ("cooperative", "filtered_persistent"):
+        raise ValueError("DSA decode source work requires its launch-bound TopK route facts")
+    if route["route"] == "cooperative":
+        cluster = route["cluster"]
+        actions, routes, score_reads, tie_values = _dsa_decode_selection_actions(kernel, stride, cluster)
+        selection_smem_bytes = 0
+        workspace_traffic_bytes = 16 * tie_values
+        tie_operands = (
+            _indexer_operand("tie_workspace", "uint8", 8 * tie_values, "write"),
+            _indexer_operand("tie_workspace", "uint8", 8 * tie_values, "read"))
+        action_sources = {
+            "histogram_atomic_updates": "cooperative_topk.cuh:tma_stream_pass/fused histogram; topk_histogram_4096.cuh:Phase1",
+            "scatter_bin_comparisons": "cooperative_topk.cuh:fused/scatter pass; topk_histogram_4096.cuh:Phase3",
+            "threshold_prefix_values": "cooperative_topk.cuh:find_threshold/DSMEM; topk_histogram_4096.cuh:Phase2",
+            "refinement_histogram_scatter_actions": "topk_histogram_4096.cuh:tie_handle_large four rounds, two actions per active tie",
+            "refinement_prefix_values": "topk_histogram_4096.cuh:tie_handle_large four 256-bin prefix scans",
+            "scatter_output_atomic_updates": "cooperative_topk.cuh:counter_gt/counter_eq capacity-bounded output cohort"}
+    else:
+        cluster = None
+        vector = route["vector_width"]
+        (actions, routes, score_reads, tie_values,
+            selection_smem_bytes) = _dsa_filtered_selection_actions(kernel, vector)
+        # FilteredTopKUnifiedKernel/histogram_4096_topk take no global
+        # workspace argument and service every tie/refinement buffer from
+        # static/dynamic shared memory; the caller's arena stays resident
+        # but unaccessed, so it contributes zero traffic on this route.
+        workspace_traffic_bytes = 0
+        tie_operands = ()
+        action_sources = {
+            "trivial_fill_output_writes": "persistent_topk.cuh:FilteredTopKUnifiedKernel trivial length<=topk output fill",
+            "histogram_atomic_updates": "persistent_topk.cuh:s_histogram_buf coarse updates; topk_histogram_4096.cuh:Phase1",
+            "scatter_bin_comparisons": "persistent_topk.cuh:coarse/filter passes; topk_histogram_4096.cuh:Phase3",
+            "threshold_prefix_values": "persistent_topk.cuh:run_cumsum; topk_histogram_4096.cuh:Phase2",
+            "refinement_score_values": "persistent_topk.cuh:four refinement rounds over <=16K shared candidates",
+            "refinement_histogram_scatter_actions": "persistent_topk.cuh:refinement rounds; topk_histogram_4096.cuh:tie_handle(_large)",
+            "scatter_output_atomic_updates": "persistent_topk.cuh:s_counter/s_indices output cohort"}
+    comparisons = sum(actions.values())
+    selection_demand = _indexer_demand()
+    selection_demand["compute_alu"] = comparisons
+    select = {"stage": "select", "demand": selection_demand, "operands": [
+            _indexer_operand("active_scores", "fp32", score_reads, "read"),
+            _indexer_operand("topk_context_lengths", "int32", rows, "read"),
+            *tie_operands,
+            _indexer_operand("selected_indices", "int32", rows * topk, "write")]}
+    if selection_smem_bytes:
+        # FilteredTopK services histogram/refinement traffic from shared
+        # memory (static + 128 KiB dynamic), not L2/DRAM. The helper returns
+        # one total service byte figure; price it once against the smem
+        # capacity, never as a read+write pair.
+        select["shared_memory_service_bytes"] = selection_smem_bytes
+    stages = (score, select)
+    for stage in stages:
+        stage["read_write_bytes"] = {access: sum(op["bytes"] for op in stage["operands"]
+            if op["access"] == access) for access in ("read", "write")}
+    arithmetic["topk_selection_comparisons"] = comparisons
+    smem = hardware.resource_by_role("smem")
+    if smem.capacity <= 0:
+        raise ValueError("decode selection shared-memory service requires a positive smem capacity")
+    stage_ns = []
+    for stage in stages:
+        l2_dram_ns = source_stage_roofline_ns(stage["demand"], hardware,
+            sum(stage["read_write_bytes"].values()), sum(stage["read_write_bytes"].values()))
+        if "shared_memory_service_bytes" in stage:
+            smem_ns = stage["shared_memory_service_bytes"] / smem.capacity * 1e9
+            l2_dram_ns = max(l2_dram_ns, smem_ns)
+        stage_ns.append(l2_dram_ns)
+    return {"stages": stages, "predicted_stage_ns": tuple(stage_ns), "predicted_ns": sum(stage_ns),
+        "arithmetic": arithmetic, "active_pairs": pairs,
+        "score_stride": stride, "score_backing_bytes": 4 * rows * stride,
+        "index_cache_read_bytes": pairs * (dim + 4), "topk_routes": routes,
+        "selection_actions": actions,
+        "selection_action_sources": action_sources,
+        "selection_tie_values_capacity_bound": tie_values,
+        "selection_workspace_allocated_bytes": 1024 * 1024,
+        "selection_workspace_traffic_bytes": workspace_traffic_bytes,
+        "selection_shared_memory_service_bytes": selection_smem_bytes,
+        "analytical_live_capacity_bytes": 4 * rows * stride + 1024 * 1024 + 4 * rows * topk,
+        "capacity_scope": "per-layer score backing, fixed TopK arena and selected-index output; not allocator peak",
+        "source_topk_cluster_size": cluster,
+        "source_topk_route": route,
+        "limitations": ("serial_source_stage_roofline_not_native_pipeline_overlap",
+            "capacity_bound_tie_refinement_not_observed_score_values",
+            "logical_role_traffic_with_full_score_backing_not_measured_dram",
+            "compiler_instruction_issue_and_launch_latency_not_replayed")}
+
+
+def dsa_prefill_source_stage_work(kernel: KernelSpec, hardware):
+    """Chunked prefill gather/logits/TopK plus the optional native decode suffix."""
+    if (kernel.kind is not KernelKind.SPARSE_ATTN_INDEXER
+            or kernel.variant not in ("dsa_indexer_prefill", "dsa_indexer_mixed")
+            or kernel.attributes["mathematical_program"] not in (
+                "dsa_weighted_relu_force_mqa_v1", "dsa_weighted_relu_dense_mha_v1")
+            or kernel.attributes["source_cost_model"] != "vllm_0_30_bounded_stage_roofline_v1"
+            or kernel.attributes["source_tie_refinement_policy"] != "capacity_bound"
+            or kernel.attributes["source_chunk_policy"] != "one_request_per_chunk_analytical"):
+        raise ValueError("DSA prefill source work requires its explicit bounded chunk program")
+    from dataclasses import replace
+    q_lens, kv_lens = kernel.attributes["q_lens"], kernel.attributes["kv_lens"]
+    phases = kernel.attributes["request_phases"]
+    rows = sum(q_lens)
+    decode_rows = sum(q for q, phase in zip(q_lens, phases, strict=True) if phase == "decode")
+    heads, dim = kernel.shape["num_query_heads"], kernel.shape["head_dim"]
+    topk = kernel.attributes["topk_capacity"]
+    stages = []
+    active_pairs = score_backing = index_reads = comparisons = tie_traffic = 0
+    selection_actions = {name: 0 for name in ("histogram_atomic_updates", "scatter_bin_comparisons",
+        "threshold_prefix_values", "insertion_sort_comparisons", "radix_sort_actions")}
+    routes = {"trivial": 0, "insertion": 0, "radix": 0}
+    cursor = decode_rows
+    for chunk_index, chunk in enumerate(kernel.attributes["source_prefill_chunks"]):
+        start, end, kv = (chunk[field] for field in ("token_start", "token_end", "kv_rows"))
+        if start != cursor or not start < end <= rows or kv <= 0:
+            raise ValueError("DSA source chunks must partition the actual prefill suffix")
+        cursor = end
+        q = end - start
+        pairs = causal_attention_pairs((q,), (kv,))
+        active_pairs += pairs
+        arithmetic = _indexer_arithmetic(pairs, heads, dim)
+        if not chunk["skip_kv_gather"]:
+            _, gather = _prefill_gather_work((kv,), dim)
+            gather["stage"] = f"prefill_{chunk_index}_cache_gather"
+            gather["read_write_bytes"] = {access: sum(op["bytes"] for op in gather["operands"]
+                if op["access"] == access) for access in ("read", "write")}
+            stages.append(gather)
+            index_reads += sum(gather["read_write_bytes"].values())
+        block_q = 128 // heads
+        padded_rows = -(-q // block_q) * block_q
+        stride = -(-(kv + 256) // 256) * 256
+        query_tiles = padded_rows // block_q
+        cache_role_rows = kv * query_tiles
+        index_reads += cache_role_rows * (dim + 4)
+        score_backing += 4 * padded_rows * stride
+        stages.append({"stage": f"prefill_{chunk_index}_scores", "demand": _indexer_demand(
+            arithmetic["qk_dot_flops"], arithmetic["head_weight_multiplications"]
+            + arithmetic["head_sum_additions"] + arithmetic["key_scale_multiplications"]),
+            "operands": [
+                _indexer_operand("prepared_q", "fp8", q * heads * dim, "read"),
+                _indexer_operand("index_cache_values", "fp8", cache_role_rows * dim, "read"),
+                _indexer_operand("index_cache_scales", "fp32", cache_role_rows, "read"),
+                _indexer_operand("folded_weights", "fp32", q * heads, "read"),
+                _indexer_operand("score_row_starts_and_ends", "int32", 2 * q, "read"),
+                _indexer_operand("score_backing", "fp32", padded_rows * stride, "write")]})
+        score_reads = 0
+        chunk_comparisons = 0
+        shared_scratch_rows = 0
+        for offset in range(q):
+            length = kv - q + offset + 1
+            if length <= topk:
+                routes["trivial"] += 1
+                continue
+            score_reads += 8 * length
+            selection_actions["histogram_atomic_updates"] += 4 * length
+            selection_actions["scatter_bin_comparisons"] += 4 * length
+            selection_actions["threshold_prefix_values"] += 4 * 2048
+            shared_scratch_rows += 1
+            if start + offset < 12288:
+                routes["insertion"] += 1
+                selection_actions["insertion_sort_comparisons"] += topk * topk
+                chunk_comparisons += 8 * length + 4 * 2048 + topk * topk
+            else:
+                routes["radix"] += 1
+                selection_actions["radix_sort_actions"] += 4 * topk
+                chunk_comparisons += 8 * length + 4 * 2048 + 4 * topk
+        comparisons += chunk_comparisons
+        demand = _indexer_demand()
+        demand["compute_alu"] = chunk_comparisons
+        shared_scratch_bytes = 16 * topk * shared_scratch_rows
+        select_stage = {"stage": f"prefill_{chunk_index}_select", "demand": demand,
+            "operands": [
+                _indexer_operand("active_scores", "fp32", score_reads, "read"),
+                _indexer_operand("row_starts_and_ends", "int32", 2 * q, "read"),
+                _indexer_operand("selected_indices", "int32", q * topk, "write")],
+            # Sort/insertion scratch is a shared-memory service (DSMEM on
+            # Hopper), not an L2/DRAM traffic flow; it is priced separately
+            # below against the smem resource.
+            "shared_memory_bytes": {"read": shared_scratch_bytes, "write": shared_scratch_bytes},
+            "read_write_bytes": {"read": score_reads * 4 + 8 * q,
+                "write": q * topk * 4}}
+        stages.append(select_stage)
+    if cursor != rows:
+        raise ValueError("DSA source chunks do not cover the actual prefill suffix")
+    decode_work = None
+    if decode_rows:
+        indexes = tuple(index for index, phase in enumerate(phases) if phase == "decode")
+        decode_q = tuple(q_lens[index] for index in indexes)
+        decode_kv = tuple(kv_lens[index] for index in indexes)
+        decode_kernel = replace(kernel, variant="dsa_indexer_decode",
+            shape={**dict(kernel.shape), "batch": len(indexes), "q_len": 1,
+                "kv_len": max(decode_kv), "topk": min(topk, max(decode_kv))},
+            attributes={**dict(kernel.attributes), "q_lens": decode_q, "kv_lens": decode_kv,
+                "request_phases": ("decode",) * len(indexes),
+                "mathematical_program": "dsa_weighted_relu_topk_v1"})
+        decode_work = dsa_decode_source_stage_work(decode_kernel, hardware)
+        for stage in decode_work["stages"]:
+            stages.append({**stage, "stage": "decode_" + stage["stage"]})
+        active_pairs += decode_work["active_pairs"]
+        score_backing += decode_work["score_backing_bytes"]
+        index_reads += decode_work["index_cache_read_bytes"]
+        comparisons += decode_work["arithmetic"]["topk_selection_comparisons"]
+        tie_traffic += decode_work["selection_workspace_traffic_bytes"]
+    for stage in stages:
+        if "read_write_bytes" not in stage:
+            stage["read_write_bytes"] = {access: sum(op["bytes"] for op in stage["operands"]
+                if op["access"] == access) for access in ("read", "write")}
+    smem = hardware.resource_by_role("smem")
+    if smem.capacity <= 0:
+        raise ValueError("prefill selection shared-memory service requires a positive smem capacity")
+    stage_ns = []
+    for stage in stages:
+        l2_dram_ns = source_stage_roofline_ns(stage["demand"], hardware,
+            sum(stage["read_write_bytes"].values()), sum(stage["read_write_bytes"].values()))
+        if "shared_memory_bytes" in stage:
+            smem_bytes = stage["shared_memory_bytes"]
+            # HWSpec exposes one smem capacity resource; price the total
+            # service bytes (16*topk*rows per direction, 32*topk*rows total).
+            smem_ns = (smem_bytes["read"] + smem_bytes["write"]) / smem.capacity * 1e9
+            l2_dram_ns = max(l2_dram_ns, smem_ns)
+        stage_ns.append(l2_dram_ns)
+    gather_capacity = sum(stage["read_write_bytes"]["write"] for stage in stages
+        if stage["stage"].endswith("cache_gather"))
+    live_capacity = (score_backing + gather_capacity + rows * topk * 4
+        + (1024 * 1024 if decode_work is not None else 0))
+    return {"stages": stages, "predicted_stage_ns": stage_ns, "predicted_ns": sum(stage_ns),
+        "analytical_live_capacity_bytes": live_capacity,
+        "capacity_scope": "per-layer score/gather/TopK/decode arena; not allocator peak",
+        "active_pairs": active_pairs, "score_backing_bytes": score_backing,
+        "index_cache_and_gather_traffic_bytes": index_reads,
+        "topk_routes": routes, "selection_comparisons_capacity_bound": comparisons,
+        "prefill_selection_actions": selection_actions,
+        "decode_selection_actions": None if decode_work is None else decode_work["selection_actions"],
+        "selection_shared_scratch_read_write_bytes": 32 * topk * (routes["insertion"] + routes["radix"]),
+        "selection_shared_scratch_service_bytes": 32 * topk * (routes["insertion"] + routes["radix"]),
+        "selection_workspace_traffic_bytes": tie_traffic,
+        "decode_topk_routes": None if decode_work is None else decode_work["topk_routes"],
+        "limitations": ("serial_source_stage_roofline_not_native_pipeline_overlap",
+            "one_request_per_chunk_analytical_not_automatic_runtime_chunk_choice",
+            "four_refinement_passes_and_sort_capacity_bounds_not_observed_score_values",
+            "query_tile_cache_role_traffic_not_measured_l2_or_dram",
+            "decode_tie_workspace_capacity_bound_carried_from_decode_path")}
+
+
 def _model(kernel: KernelSpec, hardware):
     if kernel.variant == "dsa_index_reuse":
         return None, 0.0
@@ -348,6 +725,9 @@ class SparseAttentionIndexerPredictor(KernelPredictor):
         return self.roofline_without_launch(kernel, hardware)
 
     def roofline_without_launch(self, kernel: KernelSpec, hardware):
+        if kernel.variant == "projected_attention_path":
+            from src.kernel.predictors.projected_attention import source_prediction
+            return source_prediction(kernel, hardware)
         if (HWSpec.source_contract_supported("multistage_attention_indexer_unbound_source_math", hardware.hardware_id)
                 or HWSpec.source_contract_supported("deepseek_v4_portable_roofline", hardware.hardware_id)) and kernel.variant in (
                 "dsv4_indexer_prefill", "dsv4_indexer_decode"):
@@ -370,6 +750,14 @@ class SparseAttentionIndexerPredictor(KernelPredictor):
             if missing:
                 raise NotImplementedError(f"BW1100 indexer source Roofline requires {tuple(missing)}; native launch and complete selection service remain separate")
             return self.roofline(kernel, hardware)
+        if (kernel.variant in ("dsa_indexer_prefill", "dsa_indexer_mixed")
+                and kernel.attributes["source_cost_model"] == "vllm_0_30_bounded_stage_roofline_v1"):
+            work = dsa_prefill_source_stage_work(kernel, hardware)
+            return prediction_from_ns(work["predicted_ns"], "roofline")
+        if (kernel.variant == "dsa_indexer_decode"
+                and kernel.attributes["source_cost_model"] == "vllm_0_30_bounded_stage_roofline_v1"):
+            work = dsa_decode_source_stage_work(kernel, hardware)
+            return prediction_from_ns(work["predicted_ns"], "roofline")
         if (kernel.variant in ("dsa_indexer_decode", "dsa_indexer_prefill", "dsa_indexer_mixed")
                 and kernel.attributes["mathematical_program"] in (
                     "dsa_weighted_relu_topk_v1", "dsa_weighted_relu_force_mqa_v1", "dsa_weighted_relu_dense_mha_v1", "dsa_weighted_relu_specdecode_v1")):

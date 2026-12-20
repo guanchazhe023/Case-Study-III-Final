@@ -18,9 +18,9 @@ def activate(root=None):
     if not (root / "src/serving/execution.py").is_file():
         raise ValueError(f"Missing M-L snapshot: {root}")
     marker=root/'.orbitserve_snapshot.json'
-    expected='2e66b9c300efce1d80de158bd519e00e6e95ec797c9262a14b94cf3a25ae251e'
+    expected='8a85dc9bc1a4ded9bdb7f5960b32a51be7f45b5911e5a09b77be2d3e6279c6ae'
     if not marker.is_file() or json.loads(marker.read_text()).get('source_config_tree_sha256')!=expected:
-        raise ValueError('Use the pinned Communication_backend native snapshot; old compute snapshots are retired')
+        raise ValueError('Use the pinned Uni3Sim native snapshot; old compute snapshots are retired')
     if "src.kernel.hardware_spec" in sys.modules:
         loaded = (
             Path(sys.modules["src.kernel.hardware_spec"].__file__).resolve().parents[2]

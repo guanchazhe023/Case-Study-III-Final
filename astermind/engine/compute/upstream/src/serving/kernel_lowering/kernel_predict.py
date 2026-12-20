@@ -1,7 +1,7 @@
 """Public KernelPlan prediction entry point."""
 
 from collections import OrderedDict
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from enum import Enum
 from typing import Mapping
 
@@ -380,32 +380,116 @@ def _predict_with_memory(kernel_spec, hardware, method, memory_bindings):
     return predict(kernel_spec, hardware, method, memory_bindings=memory_bindings)
 
 
+def _bound_fp8_source_call(call, method):
+    kernel = call.kernel_spec
+    return (method == "midlayer" and call.source_launches is not None
+        and kernel.kind is KernelKind.FUSED_MOE and kernel.variant == "routed_experts"
+        and kernel.attributes["routed_weight_dtype"] == "fp8"
+        and "mathematical_program" in kernel.attributes
+        and kernel.attributes["mathematical_program"] == "block_fp8_swiglu_v1")
+
+
+def _fp8_diagnostics(predictions, scope, gaps):
+    from src.kernel.model_contract import PredictionDiagnostics
+    compute = {}
+    memory = []
+    access_classes = []
+    limitations = [scope, *gaps]
+    for role, prediction in predictions:
+        for resource, seconds in prediction.diagnostics.compute_time_s.items():
+            compute[resource] = (compute[resource] if resource in compute else 0.0) + seconds
+        memory.extend(prediction.diagnostics.memory)
+        access_classes.extend(prediction.diagnostics.memory_access_classes)
+        for limitation in prediction.diagnostics.limitations:
+            if limitation not in limitations:
+                limitations.append(limitation)
+    return PredictionDiagnostics(
+        compute_time_s=compute,
+        memory=tuple(memory),
+        memory_access_classes=tuple(access_classes),
+        memory_arbitration=(),
+        pipeline=None,
+        critical_path=tuple(role for role, _ in predictions),
+        support_level="partial",
+        limitations=tuple(limitations))
+
+
+def _predict_bound_fp8_source_call(call, hardware, method, predict_stage):
+    from src.kernel.fused_moe_physical_specs import build_bound_fp8_expert_stage_specs
+    from src.kernel.kernel_spec import KernelPrediction
+    from src.kernel.predictors.fused_moe import fp8_block_tile_support_reason
+    stages = build_bound_fp8_expert_stage_specs(call.kernel_spec, call.source_launches)
+    for role, spec in stages:
+        if role not in ("w1", "w2"):
+            continue
+        reason = fp8_block_tile_support_reason(spec, hardware)
+        if reason is not None:
+            fallback = _predict_with_memory(
+                call.kernel_spec, hardware, method, call.memory_bindings)
+            return replace(fallback, diagnostics=_fp8_diagnostics((),
+                "fp8_expert_mathematical_scope_no_physical_tile", (reason,)))
+    predictions = tuple((role, predict_stage(spec)) for role, spec in stages)
+    per_group = {f"fp8_expert/{role}": prediction.t_total_s
+        for role, prediction in predictions}
+    per_resource = {}
+    for _, prediction in predictions:
+        for role, seconds in prediction.t_per_resource.items():
+            per_resource[role] = (per_resource[role] if role in per_resource else 0.0) + seconds
+    bottleneck = max(predictions, key=lambda item: item[1].t_total_s)[0]
+    return KernelPrediction(
+        t_total_s=sum(prediction.t_total_s for _, prediction in predictions),
+        t_per_group=per_group,
+        t_launch_s=sum(prediction.t_launch_s for _, prediction in predictions),
+        bottleneck_group=f"fp8_expert/{bottleneck}",
+        t_per_resource=per_resource,
+        diagnostics=_fp8_diagnostics(predictions,
+            "fp8_expert_physical_stage_service",
+            ("serial_stage_service_sum_not_device_utilization",)))
+
+
 @memory_prediction_source_scope()
 def predict_kernel_plan(plan: KernelPlan, hardware_by_id: Mapping[str, object],
                         method: str = "midlayer",
                         memo: KernelPredictionMemo | None = None, *,
-                        include_communication: bool = True):
+                        communication=None, external_ids=None):
+    """Predict every call. An external transport may bind its own network nodes.
+
+    The default is the native CommunicationPredictor. Never memoize external
+    operations: equal specs can run on different links or at different times.
+    """
     if memo is not None and not isinstance(memo, KernelPredictionMemo):
         raise TypeError("kernel prediction memo must be KernelPredictionMemo")
-    retained_groups = None if memo is None else memo.plan_identity_groups(plan, hardware_by_id)
+    # Group reuse needs this classification only for actual source-bound MoE
+    # candidates. Ordinary calls still follow their complete prediction path.
+    has_bound_fp8 = (memo is not None and method == "midlayer" and any(
+        call.source_launches is not None and call.kernel_spec.kind is KernelKind.FUSED_MOE
+        and _bound_fp8_source_call(call, method) for call in plan.calls))
+    retained_groups = (None if memo is None or has_bound_fp8
+        else memo.plan_identity_groups(plan, hardware_by_id))
     ordered_calls = () if retained_groups is not None else plan.topological_order()
-    from .attention_memory_bindings import fa3_plan_call_groups, predict_fa3_plan_call
-    fa3_groups = fa3_plan_call_groups(ordered_calls)
-    if not include_communication:
-        ordered_calls = tuple(call for call in ordered_calls if call.kernel_spec.kind is not KernelKind.COMMUNICATION)
-        if retained_groups is not None:
-            retained_groups = [group for group in retained_groups if group[0].kind is not KernelKind.COMMUNICATION]
+    from .attention_memory_bindings import _FA3SourceCallContext, fa3_plan_call_groups, predict_fa3_plan_call
+    fa3_context = _FA3SourceCallContext(ordered_calls)
+    fa3_groups = fa3_plan_call_groups(ordered_calls, source_context=fa3_context)
     if memo is None:
         predictions = {}
         for call in ordered_calls:
+            if (communication is not None and call.kernel_spec.kind is KernelKind.COMMUNICATION
+                    and (external_ids is None or call.call_id in external_ids)):
+                predictions[call.call_id] = communication(call.call_id, call.kernel_spec)
+                continue
             if call.call_id in fa3_groups:
                 predictions[call.call_id] = predict_fa3_plan_call(
                     call, fa3_groups[call.call_id], hardware_for_call(call, hardware_by_id), method,
-                    _predict_with_memory)
+                    _predict_with_memory, source_calls=fa3_context)
+                continue
+            hardware = hardware_for_call(call, hardware_by_id)
+            if _bound_fp8_source_call(call, method):
+                predictions[call.call_id] = _predict_bound_fp8_source_call(
+                    call, hardware, method,
+                    lambda spec: _predict_with_memory(spec, hardware, method, None))
                 continue
             predictions[call.call_id] = _predict_with_memory(
-                call.kernel_spec,
-                hardware_for_call(call, hardware_by_id), method, call.memory_bindings)
+                call.kernel_spec, hardware, method, call.memory_bindings)
         return predictions
 
     # The plan still carries every rank-local call and dependency.  Only the
@@ -415,10 +499,19 @@ def predict_kernel_plan(plan: KernelPlan, hardware_by_id: Mapping[str, object],
     identity_groups = {}
     predictions = {}
     for call in ordered_calls:
+        if (communication is not None and call.kernel_spec.kind is KernelKind.COMMUNICATION
+                    and (external_ids is None or call.call_id in external_ids)):
+            predictions[call.call_id] = communication(call.call_id, call.kernel_spec)
+            continue
         hardware = hardware_for_call(call, hardware_by_id)
         if call.call_id in fa3_groups:
             predictions[call.call_id] = predict_fa3_plan_call(
-                call, fa3_groups[call.call_id], hardware, method, memo.predict)
+                call, fa3_groups[call.call_id], hardware, method, memo.predict, source_calls=fa3_context)
+            continue
+        if _bound_fp8_source_call(call, method):
+            predictions[call.call_id] = _predict_bound_fp8_source_call(
+                call, hardware, method,
+                lambda spec: memo.predict(spec, hardware, method))
             continue
         if call.memory_bindings is not None:
             predictions[call.call_id] = memo.predict(
@@ -434,6 +527,16 @@ def predict_kernel_plan(plan: KernelPlan, hardware_by_id: Mapping[str, object],
 
     groups = {}
     for kernel_spec, hardware, call_ids in (identity_groups.values() if retained_groups is None else retained_groups):
+        if communication is not None and kernel_spec.kind is KernelKind.COMMUNICATION:
+            local_ids = []
+            for call_id in call_ids:
+                if external_ids is None or call_id in external_ids:
+                    predictions[call_id] = communication(call_id, kernel_spec)
+                else:
+                    local_ids.append(call_id)
+            if not local_ids:
+                continue
+            call_ids = local_ids
         contract_key = memo.contract_key(kernel_spec)
         group_key = (method, id(hardware), contract_key)
         if group_key not in groups:

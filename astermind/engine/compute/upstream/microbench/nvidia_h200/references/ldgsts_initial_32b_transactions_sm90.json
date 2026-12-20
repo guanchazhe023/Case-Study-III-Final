@@ -170,7 +170,7 @@
     "source": "microbench/nvidia_h200/memory/dram/cp_async_bw.cu",
     "source_sha256": "8270bcb4c8228eab54f22bae0c0942368b03265b05a45976949b85b46960b275",
     "runner": "microbench/nvidia_h200/memory/dram/cp_async_bw_runner.py",
-    "runner_sha256": "164e28e9deb9e22e2efca42c3bfdecf09bffef12aa6d737a99750b3ab9eac108",
+    "runner_sha256": "444438e417f34a2ef5ff324328cb46e0e1c20890e772bbaa0935a943625bbafd",
     "sm_clock_hz": 1980000000.0,
     "clock_gate": {
       "rule": "every probe process runs under nvidia-smi -lms 50; a process is accepted only if it shows a busy sample and every busy sample is >= 1980 MHz, otherwise it is rejected and re-run",
@@ -181,6 +181,6 @@
       "accepted_busy_samples": 16,
       "rejected_busy_sm_clock_min_mhz": []
     },
-    "remote_raw_root": "/mnt/public/yangxinhao/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
+    "remote_raw_root": "/capture-public/h200_microbench/wp3_ldgsts/repo/profiler_output/microbench/nvidia_h200"
   }
 }

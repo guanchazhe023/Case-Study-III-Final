@@ -43,7 +43,7 @@
     "generic_complete_memory_task_replaced": true,
     "aggregate_l2_dram_capacity_envelope_retained": true,
     "reduction_reference": "microbench/nvidia_h200/references/block_reduce_latency_sm90.json",
-    "reduction_report_sha256": "d9d61a18895d663fb1836f97d950df6b7115840cf4b2e0522dbaeb793391b5c9"
+    "reduction_report_sha256": "509bc6da10c6cf28fd4efe7438fda06e6248abefdcefd60dda9c9e6846619039"
   },
   "decision": {
     "status": "accepted_after_pipeline_composition_review",
@@ -61,14 +61,14 @@
     "source": "microbench/nvidia_h200/compute/sfu/add_rmsnorm_round_service.cu",
     "source_sha256": "c36a23e5cf552022a3e517fe9d36e2f0989422afd84c1c8d9032c903b00e75a8",
     "runner": "microbench/nvidia_h200/compute/sfu/add_rmsnorm_round_service_runner.py",
-    "runner_sha256": "cf909fff39fb74c59cae060de4a69214001538503f172f5304e105ed41941876",
+    "runner_sha256": "b14531c50fb59781f22e6eac8be0f7596db98ecd81e8688b18b555f740c11b65",
     "helper_sha256": "f001aca483d0276f8150dbf5be325e8754afa5846e06f4a74962d371706e2480",
     "baseline_commit": "8e7ae7db16ecc531a87f394a6a229514f2a3f919",
     "probe_binary_sha256": "e8f00a50822b2a68f4e32bdcd4c38d9df98425477f295622764dc63da611a741",
     "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86",
     "ptxas_verbose": "ptxas info    : 0 bytes gmem\nptxas info    : Compiling entry function '_Z25add_rmsnorm_round_serviceIL13RoundFunction1EEvPK4PackPS1_S3_S4_PfiPmS6_Pj' for 'sm_90'\nptxas info    : Function properties for _Z25add_rmsnorm_round_serviceIL13RoundFunction1EEvPK4PackPS1_S3_S4_PfiPmS6_Pj\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 32 registers, used 1 barriers\nptxas info    : Compile time = 8.303 ms\nptxas info    : Compiling entry function '_Z25add_rmsnorm_round_serviceIL13RoundFunction0EEvPK4PackPS1_S3_S4_PfiPmS6_Pj' for 'sm_90'\nptxas info    : Function properties for _Z25add_rmsnorm_round_serviceIL13RoundFunction0EEvPK4PackPS1_S3_S4_PfiPmS6_Pj\n    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\nptxas info    : Used 29 registers, used 1 barriers\nptxas info    : Compile time = 5.537 ms\n",
     "raw_dir": "profiler_output/microbench/nvidia_h200/h200_add_rmsnorm_round_service_b5f13ef0_20260925_gpu3_r2",
-    "remote_raw_dir": "h200-tmp:/mnt/public/yangxinhao/h200_microbench/wp5_vector/runs/h200_add_rmsnorm_round_service_b5f13ef0_20260925_gpu3_r2",
+    "remote_raw_dir": "h200-capture-host:/capture-public/h200_microbench/wp5_vector/runs/h200_add_rmsnorm_round_service_b5f13ef0_20260925_gpu3_r2",
     "raw_sha256": "577e6139118bc99b5635d080c4977fc2d8d4159ca83a66db9bb0f79a39f12910",
     "clock_gate": {
       "gate": "every busy nvidia-smi sample (50 ms) >= 1980 MHz; a window without busy samples requires every sample >= boost",

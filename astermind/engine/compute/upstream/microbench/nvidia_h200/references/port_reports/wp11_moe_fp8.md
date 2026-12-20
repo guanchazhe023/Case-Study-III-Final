@@ -1,6 +1,6 @@
 # WP11 (wp11_moe_fp8) report: H200 FP8 block-quantised Triton fused-MoE
 
-Branch `h200-port-wp11_moe_fp8`, baseline `89f80345b0321681caa7a86049475f84f0e0cc52`. Hardware: h200-tmp GPUs 0 and 3 only. Remote run root `/mnt/public/yangxinhao/h200_microbench/wp11_moe_fp8/` (`src/` execution copies, `runs/`, `logs/`, `eval/`). Local raw copies (gitignored): `profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/`, `profiler_output/microbench/nvidia_h200/wp11_fp8_tile_wave_refill_r2/`; evaluation records (gitignored): `experiment_logs/h200_wp11_moe_fp8/`.
+Branch `h200-port-wp11_moe_fp8`, baseline `89f80345b0321681caa7a86049475f84f0e0cc52`. Hardware: the capture host GPUs 0 and 3 only. Remote run root `<public-root>/h200_microbench/wp11_moe_fp8/` (`src/` execution copies, `runs/`, `logs/`, `eval/`). Local raw copies (gitignored): `profiler_output/microbench/nvidia_h200/wp11_fp8_tile_pipeline_r2/`, `profiler_output/microbench/nvidia_h200/wp11_fp8_tile_wave_refill_r2/`; evaluation records (gitignored): `experiment_logs/h200_wp11_moe_fp8/`.
 
 Status: all five hard gates pass (evidence below). Goal completed.
 
@@ -143,7 +143,7 @@ Development history relevant to the evaluation (no parameter was changed by it):
 - Family prefill comparison: the baseline method compares the simulated 4-prompt step with the real window average over 1-, 3- and 4-prompt steps (188.7 ms); against the matching 4-prompt step (276.7 ms) the MoE family is -6.8 %.
 - MoE routing (`moe_align`/`count_and_sort`, 130 us at C=1 in sim vs 0 real) is out of scope: vLLM 0.24 skips `moe_align_block_size` in the naive assignment (C <= 8), which the projected A800 recipe does not represent.
 
-## Decisions needed from the main agent
+## Decisions needed from the maintainer
 
 1. Out-of-domain H200 FUSED_MOE requests keep the projected vLLM 0.11 launch by restating the A800 selector body (generic W1/W2 rule, bundled-key guard, INT4 `routed_experts` Marlin rule) inside the H200 package, because `_OWN_PACKAGE_SELECTORS` routes the whole `select_fused_moe_launch` function and packages cannot import each other. A test pins the two equal. wp12 (GEMM) faces the same choice; a dispatcher-level "domain predicate" would avoid the duplication if preferred.
 2. The Serving FP8 contract records both per-tensor and 128x128 block scaling as `weight_group_size = 0`. The selector therefore enters the FP8 block path from the enumerated (E=256, top-8, H=7168, N in {512, 256}) domain, which the model contract admits only for DeepSeek-V3 (block [128,128] required by its schema). A scale-granularity attribute would make this explicit.

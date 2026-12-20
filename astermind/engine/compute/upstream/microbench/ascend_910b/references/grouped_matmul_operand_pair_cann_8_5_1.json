@@ -3,7 +3,7 @@
   "hardware_id": "ascend_910b",
   "software_revision": "CANN 8.5.1",
   "capture_baseline": "307c7887f9bf34108f7c28bea6030773f5f626e1",
-  "capture_source_snapshot": "/gpfs/midlayer_yxh/execution_snapshots/grouped_operand_pair_307c7887_20260830",
+  "capture_source_snapshot": "/capture-workspace/execution_snapshots/grouped_operand_pair_307c7887_20260830",
   "service": "grouped_fused_moe_operand_read",
   "service_time_unit": "ns_per_128x64_A_plus_64x256_B_pair_per_aic",
   "scope": "24_aic_full_chip_l2_resident",
@@ -48,7 +48,7 @@
     "independent_runs": 5,
     "iterations_per_run": 1024,
     "command": "./aic_mte2_nd2nz --batch 64 128 64 1 24 1024 64 256 1 24 1024 128 64 3 24 1024",
-    "raw_path": "/gpfs/midlayer_yxh/execution_snapshots/grouped_operand_pair_307c7887_20260830/raw_l2resident.csv",
+    "raw_path": "/capture-workspace/execution_snapshots/grouped_operand_pair_307c7887_20260830/raw_l2resident.csv",
     "raw_sha256": "e0d7b3c9c7d3b9a9d3ac5d1df3dc96050e7c48514b9347a377957d497460e4a4",
     "benchmark_binary_sha256": "9cab01b1bdbfa40825d68ba8dc892170a5106c98c42f3d8e6d62f2f3ae93b72f",
     "benchmark_source_sha256": {
@@ -60,7 +60,7 @@
   "dram_miss_measurement": {
     "device_id": 7,
     "owner": "kernel_accuracy_goal",
-    "source_snapshot": "/gpfs/midlayer_yxh/execution_snapshots/kernel_accuracy_307c7887_mte2_pair_cold_20260830",
+    "source_snapshot": "/capture-workspace/execution_snapshots/kernel_accuracy_307c7887_mte2_pair_cold_20260830",
     "independent_runs_per_cell": 5,
     "commands": {
       "l2_resident_control": "./build/aic_mte2_nd2nz --batch 64 [128 64 3 24 57]x5",
@@ -95,7 +95,7 @@
     "kernel_tiling.h": "0f50fe7d81d4e01f80b62c19d816ad28151ac1502f708b70454efc8599ddaf44"
   },
   "production_tiling_capture": {
-    "snapshot": "/gpfs/midlayer_yxh/execution_snapshots/kernel_accuracy_307c7887_gemm_tiling_20260830",
+    "snapshot": "/capture-workspace/execution_snapshots/kernel_accuracy_307c7887_gemm_tiling_20260830",
     "interposer_source": "microbench/ascend_910b/operators/fused_moe/tiling_capture_interposer.cpp",
     "interposer_source_sha256": "ccb147157b1a1ce3ee7229edd89cff1527d0440cc5c018200f7a0886a328d756",
     "interposer_binary_sha256": "4eab4bd176de043ff86a0443274ddaabcb31bd49d3f94c6b532cfb9f54d81953",

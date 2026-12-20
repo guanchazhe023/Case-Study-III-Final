@@ -10,7 +10,11 @@ from types import MappingProxyType
 from typing import Callable, Iterable, Mapping, Optional
 
 from src.kernel.hardware_spec import HWSpec
-from src.serving.kv_cache.model_residency import dsv4_model_buffer_bytes, dsv4_parallel_model_buffer_bytes, model_rank_residencies
+from src.serving.kv_cache.model_residency import (
+    dsv4_model_buffer_bytes, dsv4_parallel_model_buffer_bytes,
+    glm_block_fp8_constructor_buffer_bytes, glm_block_fp8_moe_workspace_bytes,
+    model_rank_residencies,
+)
 from src.serving.kv_cache.vllm_allocation import (
     VLLMKVAllocation,
     allocate_vllm_kv_cache,
@@ -1007,8 +1011,31 @@ def resolve_analytical_kv_capacity_plan(
     if scheduler_version == "0.30.0":
         if allocator is allocate_vllm_kv_cache:
             raise NotImplementedError("0.30 analytical KV capacity requires an explicit native 0.30 allocator")
-        if include_mtp:
-            raise NotImplementedError("0.30 MTP normal capacity requires a complete startup activation ledger and runtime reserves; the conditional constructor-sized GLM target/drafter source program does not establish all-routing workspace bounds, sparse-index-group/speculative metadata, library/compiler state or allocator reservation")
+        # MTP-on normal capacity is admitted only for the user-corrected
+        # decode-stage GLM FP8 scenario: the prefill pool stays MTP-off, and
+        # the decode pool binds the appended drafter layer's weights and its
+        # own full indexer cache through the same analytical budget. The
+        # startup source program for that scenario covers the constructor
+        # sizes; provider/library state and inherited external reserves keep
+        # their explicit unverified grade.
+        glm_fp8_decode_mtp = (
+            model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
+            and bool(model.quantized_weight_targets)
+            and model.mtp_architecture == "glm_moe_dsa_mtp"
+            and model.num_mtp_layers == 1
+            and model.index_share_for_mtp_iteration
+            and hardware.hardware_id == "nvidia_h200"
+            and deployment == "pd_disagg" and worker_role == "decode"
+            and parallelism.tensor_parallel_size == 8
+            and parallelism.pipeline_parallel_size == 1
+            and parallelism.data_parallel_size == 1
+            and parallelism.context_parallel_size == 1
+            and parallelism.sequence_parallel_size == 1
+            and not parallelism.enable_expert_parallel)
+        if include_mtp and not glm_fp8_decode_mtp:
+            raise NotImplementedError("0.30 MTP normal capacity requires the exact GLM FP8 H200 PD decode-stage source profile; the conditional constructor-sized GLM target/drafter source program does not establish all-routing workspace bounds, sparse-index-group/speculative metadata, library/compiler state or allocator reservation for other deployments")
+        if include_mtp and pipeline_layer_partition is not None:
+            raise NotImplementedError("0.30 GLM decode MTP capacity requires the whole-model PP1 layer placement")
         source_pp = (((deployment == "colocated" and worker_role == "colocated"
                 and hardware.hardware_id in ("nvidia_a800", "nvidia_h200"))
             or (deployment == "pd_disagg" and worker_role in ("prefill", "decode")
@@ -1094,6 +1121,11 @@ def resolve_analytical_kv_capacity_plan(
         residency_options["model_execution_version"] = "vllm_0_30_0"
     if v4_weight_storage_profile is not None:
         residency_options["v4_weight_storage_profile"] = v4_weight_storage_profile
+    if (model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
+            and model.quantized_weight_targets):
+        if hardware.hardware_id != "nvidia_h200":
+            raise NotImplementedError("official GLM FP8 residency requires H200 SM90")
+        residency_options["glm_weight_storage_profile"] = "sm90_deepgemm"
     if pipeline_layer_partition is not None:
         residency_options["pipeline_layer_partition"] = pipeline_layer_partition
     residencies = model_rank_residencies(model, parallelism, **residency_options)
@@ -1132,12 +1164,26 @@ def resolve_analytical_kv_capacity_plan(
     # Receipts stay native CP1 facts, with physical replication reported below.
     cp = parallelism.context_parallel_size
     tp = parallelism.tensor_parallel_size
-    allocations = tuple(allocator(model, local_parallelism,
-        kv_block_size_tokens=kv_block_size_tokens, max_model_len=max_model_len,
-        **({"pipeline_layer_partition": pipeline_layer_partition} if pipeline_layer_partition is not None else {}),
-        available_memory_by_rank=tuple(min(rank_budgets[
+    def _allocator_with_role(replica):
+        budgets = tuple(min(rank_budgets[
             replica * local_rank_count * cp + (lane // tp * cp + context_rank) * tp + lane % tp
-        ].available_kv_bytes for context_rank in range(cp)) for lane in range(local_rank_count)))
+        ].available_kv_bytes for context_rank in range(cp)) for lane in range(local_rank_count))
+        kwargs = {"available_memory_by_rank": budgets}
+        if pipeline_layer_partition is not None:
+            kwargs["pipeline_layer_partition"] = pipeline_layer_partition
+        if include_mtp:
+            # The decode-stage GLM MTP scope requires the native 0.30
+            # allocator, which understands worker_role; synthetic test
+            # allocators do not accept it.
+            kwargs["worker_role"] = policy.binding.worker_role
+            return allocator(model, local_parallelism,
+                kv_block_size_tokens=kv_block_size_tokens, max_model_len=max_model_len,
+                pipeline_layer_partition=None,
+                **kwargs)
+        return allocator(model, local_parallelism,
+            kv_block_size_tokens=kv_block_size_tokens, max_model_len=max_model_len,
+            **kwargs)
+    allocations = tuple(_allocator_with_role(replica)
         for replica in range(parallelism.data_parallel_size))
     if any(not isinstance(allocation, VLLMKVAllocation) for allocation in allocations):
         raise TypeError("native KV allocator must return VLLMKVAllocation")
@@ -1189,7 +1235,7 @@ def resolve_analytical_kv_capacity_plan(
     logical_rate = max(rank_kv_bytes_per_token)
     kv_bytes_per_token = -(-logical_rate.numerator // logical_rate.denominator) if model.model_type == "deepseek_v4" else logical_rate
     kv_block_bytes = kv_block_size_tokens * kv_bytes_per_token
-    if model.model_type == "deepseek_v4" or k3_source:
+    if model.model_type == "deepseek_v4" or k3_source or include_mtp:
         row_sizes = tuple(divmod(size, receipt.num_kv_blocks) for receipt in allocations
             for size in receipt.worker_allocated_tensor_bytes)
         if not row_sizes or any(remainder or row <= 0 for row, remainder in row_sizes):
@@ -1197,7 +1243,10 @@ def resolve_analytical_kv_capacity_plan(
         # PP changes actual hybrid-cache ownership and row widths. The native
         # allocator reconciles block counts, not physical bytes per worker.
         kv_block_bytes = max(row for row, _ in row_sizes)
-        if k3_source:
+        if k3_source or include_mtp:
+            # The appended decode-stage MTP layer owns real MLA+indexer pages
+            # inside the native mixed arena; the logical per-token rate must
+            # equal that physical arena row (never the bare target rate).
             kv_bytes_per_token = -(-kv_block_bytes // kv_block_size_tokens)
         if any(size > budget.available_kv_bytes for size, budget in zip(
                 allocated_bytes_by_rank, rank_budgets, strict=True)):
@@ -1216,7 +1265,7 @@ def resolve_analytical_kv_capacity_plan(
                     f"model={kv_block_size_tokens * bytes_per_token}")
     for budget, allocated_bytes, bytes_per_token in zip(rank_budgets,
             allocated_bytes_by_rank, rank_kv_bytes_per_token, strict=True):
-        if model.model_type == "deepseek_v4" or k3_source:
+        if model.model_type == "deepseek_v4" or k3_source or include_mtp:
             # Native mixed groups have different logical token block sizes;
             # the full arena/row validation above owns physical capacity.
             continue
@@ -1248,6 +1297,267 @@ def resolve_analytical_kv_capacity_plan(
         pipeline_layer_partition=pipeline_layer_partition,
         v4_weight_storage_profile=v4_weight_storage_profile,
     )
+
+
+def resolve_glm_block_fp8_kv_capacity_plan(
+    policy: RuntimeMemoryPolicy,
+    *,
+    model: ModelConfig,
+    parallelism: ParallelConfig,
+    hardware: HWSpec,
+    hardware_config_sha256: str,
+    allocator: Callable[..., VLLMKVAllocation],
+    expert_routing,
+    mtp_num_speculative_tokens: int = 0,
+) -> tuple[RuntimeMemoryPolicy, KVCapacityPlan, dict[str, object]]:
+    """Bind GLM FP8 source residency and small/large-M peaks to normal KV.
+
+    The base framework reserve covers non-Torch runtime state. Source-retained
+    constructor state is added once; weights remain a separate rank budget.
+    Shared MoE workspace is charged once alongside the larger of the M=1
+    Triton and maximum-M DeepGEMM nonretained startup peaks. Other reserves
+    stay explicit scenario inputs and retain their unverified evidence grade.
+    A positive MTP depth is accepted only for the decode-stage pool of the
+    user-corrected PD scenario: the prefill pool always resolves with depth
+    zero and no appended drafter weights, cache or startup state.
+    """
+    from src.serving.kv_cache.activation_memory import symbolic_glm_startup_activation_peak
+    if not isinstance(policy, RuntimeMemoryPolicy):
+        raise TypeError("GLM FP8 capacity requires RuntimeMemoryPolicy")
+    if type(mtp_num_speculative_tokens) is not int or mtp_num_speculative_tokens < 0:
+        raise ValueError("GLM FP8 capacity requires an explicit nonnegative MTP depth")
+    if mtp_num_speculative_tokens and mtp_num_speculative_tokens != 5:
+        raise NotImplementedError("GLM FP8 decode MTP capacity supports the declared K5 proposer depth only")
+    binding = policy.binding
+    include_mtp = mtp_num_speculative_tokens > 0
+    if (hardware.hardware_id != "nvidia_h200"
+            or model.model_type != "glm_moe_dsa" or model.weight_dtype != "fp8"
+            or not model.quantized_weight_targets
+            or model.mtp_architecture != "glm_moe_dsa_mtp" or model.num_mtp_layers != 1
+            or not model.index_share_for_mtp_iteration
+            or parallelism.tensor_parallel_size != 8
+            or parallelism.pipeline_parallel_size != 1
+            or parallelism.data_parallel_size != 1
+            or parallelism.context_parallel_size != 1
+            or parallelism.sequence_parallel_size != 1
+            or parallelism.enable_expert_parallel
+            or binding.deployment not in ("colocated", "pd_disagg")
+            or binding.worker_role not in ("colocated", "prefill", "decode")):
+        raise NotImplementedError(
+            "GLM FP8 normal capacity requires H200 TP8/PP1/DP1/CP1/SP1 EP-off "
+            "target-only pools with the shared-index MTP checkpoint")
+    if include_mtp and (binding.deployment != "pd_disagg" or binding.worker_role != "decode"):
+        raise NotImplementedError(
+            "GLM FP8 MTP capacity is decode-stage only; prefill keeps the "
+            "ordinary target load with no appended MTP weights or cache")
+    if include_mtp and binding.pipeline_layer_partition is not None:
+        raise NotImplementedError(
+            "0.30 GLM decode MTP capacity requires the whole-model PP1 layer placement")
+    maximum_tokens = binding.max_batched_tokens
+    workspace_by_tokens = {
+        tokens: glm_block_fp8_moe_workspace_bytes(
+            model, parallelism, hardware_id=hardware.hardware_id, tokens=tokens)
+        for tokens in (1, maximum_tokens)
+    }
+    common = dict(
+        model=model, parallelism=parallelism, hardware=hardware,
+        pool_name=policy.pool_name, source_max_model_len=binding.max_model_len,
+        source_profile="vllm_0_30_v32_fp8_sync_explicit_allreduce",
+        indexer_max_logits_mb=512, expert_routing=expert_routing)
+    large = symbolic_glm_startup_activation_peak(
+        tokens=maximum_tokens, max_requests=binding.max_requests,
+        workspace_initial_capacity_bytes=(workspace_by_tokens[maximum_tokens][
+            "worker.shared_moe_workspace"],) * parallelism.worker_count,
+        include_mtp=include_mtp, num_speculative_tokens=mtp_num_speculative_tokens,
+        **common)
+    small = symbolic_glm_startup_activation_peak(
+        tokens=1, max_requests=1,
+        workspace_initial_capacity_bytes=(workspace_by_tokens[1][
+            "worker.shared_moe_workspace"],) * parallelism.worker_count,
+        include_mtp=include_mtp, num_speculative_tokens=mtp_num_speculative_tokens,
+        **common)
+    large_nonretained = max(
+        row["profile_storage_measurements"]["nonretained_source_peak_bytes"]
+        for row in large["ranks"].values())
+    small_nonretained = max(
+        row["profile_storage_measurements"]["nonretained_source_peak_bytes"]
+        for row in small["ranks"].values())
+    shared_workspace_bytes = max(
+        row["source_workspace_capacity_bytes"]["worker.workspace"]
+        for prediction in (large, small) for row in prediction["ranks"].values())
+    target_moe_layers = sum(model.layer_uses_moe(layer) for layer in range(model.num_hidden_layers))
+    retained_parameter_bytes = (model.num_experts * 4) * target_moe_layers
+    if include_mtp and mtp_num_speculative_tokens:
+        mtp_moe_layers = sum(model.mtp_layer_uses_moe(index) for index in range(model.num_mtp_layers))
+        retained_parameter_bytes += (model.num_experts * 4) * mtp_moe_layers
+
+    def retained_without_owned(row):
+        source_parameters = sum(item["bytes"] for item in row["persistent_source_objects"]
+            if item["allocation_id"].endswith(":mlp:route:correction-bias"))
+        target_parameters = retained_parameter_bytes
+        if source_parameters > target_parameters:
+            raise RuntimeError("GLM retained parameter objects exceed the postload target ownership")
+        after = row["profile_storage_measurements"]["after_profile_source_bytes"]
+        workspace = row["source_workspace_capacity_bytes"]["worker.workspace"]
+        if after < workspace + source_parameters:
+            raise RuntimeError("GLM retained source is smaller than its owned workspace/parameters")
+        return after - workspace - source_parameters
+
+    source_retained = max(
+        retained_without_owned(row) for row in large["ranks"].values())
+    source_retained = max(source_retained,
+        max(retained_without_owned(row) for row in small["ranks"].values()))
+    base_framework = next(
+        reserve.bytes for reserve in policy.non_kv_reserves if reserve.kind == "framework")
+    framework_bytes = base_framework + source_retained
+    activation_bytes = shared_workspace_bytes + max(large_nonretained, small_nonretained)
+    activation_evidence = CapacityEvidence(
+        "framework_source",
+        "vLLM0.30 GLM FP8 M=1 Triton and maximum-M DeepGEMM workspace_shapes; "
+        "one cross-layer 256B-rounded workspace plus maximum nonretained startup storage",
+        None)
+    framework_evidence = CapacityEvidence(
+        "framework_source",
+        "Base non-Torch scenario reserve plus maximum after-profile retained storage "
+        "excluding the separately owned workspace and postload parameter objects",
+        None)
+    projected = replace(policy, non_kv_reserves=tuple(
+        RuntimeMemoryReserve("activation", activation_bytes, activation_evidence)
+        if reserve.kind == "activation" else
+        RuntimeMemoryReserve("framework", framework_bytes, framework_evidence)
+        if reserve.kind == "framework" else reserve
+        for reserve in policy.non_kv_reserves),
+        reserve_scope=_UNVERIFIED_RESERVE_SCOPE,
+        completeness_assertion=_UNVERIFIED_COMPLETENESS)
+    constructor_by_rank = {
+        str(rank): glm_block_fp8_constructor_buffer_bytes(
+            model, parallelism, max_batched_tokens=maximum_tokens,
+            max_requests=binding.max_requests, logical_rank=rank,
+            pipeline_layer_partition=binding.pipeline_layer_partition)
+        for rank in range(parallelism.worker_count)
+    }
+    if include_mtp:
+        # The constructor inventory keeps the complete retained top-k entry.
+        # The K5 startup profile already persists the same owner as
+        # profile.mtp.topk, so the merge only adds the portion the startup
+        # program has not expressed: the appended full index group's
+        # physical/count/request objects plus the K5 workspace-row growth of
+        # the target groups. The identical owner (M x index_topk x 4 bytes)
+        # is subtracted once here, never deleted from the inventory.
+        topk_key = "draft.retained_constructor_topk_indices"
+        mtp_constructor_by_rank = {
+            str(rank): glm_block_fp8_constructor_buffer_bytes(
+                model, parallelism, max_batched_tokens=maximum_tokens,
+                max_requests=binding.max_requests, logical_rank=rank,
+                pipeline_layer_partition=binding.pipeline_layer_partition,
+                include_mtp=True, num_speculative_tokens=mtp_num_speculative_tokens)
+            for rank in range(parallelism.worker_count)
+        }
+        for rank in range(parallelism.worker_count):
+            retained_topk = mtp_constructor_by_rank[str(rank)][topk_key]
+            startup_topk = tuple(item["bytes"]
+                for item in large["ranks"][str(rank)]["persistent_source_objects"]
+                if item["allocation_id"] == f"glm-startup:rank-{rank}:profile.mtp.topk")
+            if startup_topk != (retained_topk,):
+                raise RuntimeError("GLM MTP constructor and startup top-k owner disagree")
+        mtp_constructor_delta = max(
+            sum(mtp_constructor_by_rank[str(rank)].values())
+            - sum(constructor_by_rank[str(rank)].values())
+            - mtp_constructor_by_rank[str(rank)][topk_key]
+            for rank in range(parallelism.worker_count))
+        if mtp_constructor_delta <= 0:
+            raise RuntimeError("GLM FP8 decode MTP constructor projection lost its appended index group")
+        mtp_evidence = CapacityEvidence(
+            "framework_source",
+            "vLLM0.30 glm5next MTP constructor state minus the top-k backing "
+            "the K5 startup profile already persists (profile.mtp.topk); "
+            "physical/count/request group objects and K5 workspace-row growth "
+            "only; source projection, not observed residency",
+            None)
+        projected = replace(projected, non_kv_reserves=tuple(
+            RuntimeMemoryReserve("framework", reserve.bytes + mtp_constructor_delta, mtp_evidence)
+            if reserve.kind == "framework" else reserve
+            for reserve in projected.non_kv_reserves))
+    else:
+        mtp_constructor_by_rank = None
+        mtp_constructor_delta = 0
+    plan = resolve_analytical_kv_capacity_plan(
+        policy.pool_name, hardware=hardware,
+        hardware_config_sha256=hardware_config_sha256, model=model,
+        parallelism=parallelism, deployment=binding.deployment,
+        worker_role=binding.worker_role,
+        kv_block_size_tokens=binding.kv_block_size_tokens,
+        max_model_len=binding.max_model_len,
+        max_batched_tokens=maximum_tokens, max_requests=binding.max_requests,
+        policy=projected, allocator=allocator, scheduler_version="0.30.0",
+        pipeline_layer_partition=binding.pipeline_layer_partition,
+        include_mtp=include_mtp)
+    rank_details = []
+    for budget in plan.rank_budgets:
+        rank = str(budget.rank)
+        source = large["ranks"][rank]["profile_storage_measurements"]
+        small_source = small["ranks"][rank]["profile_storage_measurements"]
+        constructor_bytes = sum(constructor_by_rank[rank].values())
+        retained_excluding_owned = retained_without_owned(large["ranks"][rank])
+        if retained_excluding_owned < constructor_bytes:
+            raise RuntimeError("GLM non-owned retained storage omitted constructor buffers")
+        rank_details.append({
+            **asdict(budget),
+            "constructor_buffer_bytes": constructor_bytes,
+            "constructor_buffers": constructor_by_rank[rank],
+            "mtp_constructor_buffer_bytes": (
+                sum(mtp_constructor_by_rank[rank].values())
+                if mtp_constructor_by_rank is not None else 0),
+            "source_retained_after_profile_bytes": source["after_profile_source_bytes"],
+            "source_retained_excluding_owned_bytes": retained_excluding_owned,
+            "source_retained_parameter_bytes": retained_parameter_bytes,
+            "source_retained_budget_bytes": source_retained,
+            "small_m_retained_after_profile_bytes": small_source["after_profile_source_bytes"],
+            "small_m_retained_excluding_owned_bytes": retained_without_owned(
+                small["ranks"][rank]),
+            "shared_workspace_bytes": shared_workspace_bytes,
+            "small_m_nonretained_bytes": small_source["nonretained_source_peak_bytes"],
+            "large_m_nonretained_bytes": source["nonretained_source_peak_bytes"],
+            "temporary_nonretained_budget_bytes": max(large_nonretained, small_nonretained),
+            "activation_budget_bytes": activation_bytes,
+            "native_num_kv_blocks": plan.native_allocation.num_kv_blocks,
+            "native_allocated_tensor_bytes": plan.native_allocation.worker_allocated_tensor_bytes[budget.rank],
+            "accounting": "weights + base + retained excluding owned + shared workspace once + max(M1,Mmax) nonretained + other reserves"
+                + (" + decode MTP weights/constructor" if include_mtp else ""),
+        })
+    report = {
+        "source": "glm_block_fp8_small_large_startup_to_native_kv",
+        "scope": "analytical normal HBM budget; not measured H200 runtime acceptance",
+        "normal_capacity_accepted": False,
+        "mtp_num_speculative_tokens": mtp_num_speculative_tokens,
+        "mtp_decode_only": include_mtp,
+        "workspace_requests_by_tokens": {str(tokens): entries for tokens, entries in workspace_by_tokens.items()},
+        "shared_workspace_bytes_per_rank": shared_workspace_bytes,
+        "source_retained_excluding_owned_bytes_per_rank": source_retained,
+        "source_retained_parameter_bytes_per_rank": retained_parameter_bytes,
+        "constructor_buffers_by_rank": constructor_by_rank,
+        "mtp_constructor_buffers_by_rank": mtp_constructor_by_rank,
+        "mtp_constructor_delta_bytes_per_rank": mtp_constructor_delta,
+        "small_m_prediction": small,
+        "large_m_prediction": large,
+        "activation_budget_bytes_per_rank": activation_bytes,
+        "base_framework_reserve_bytes": base_framework,
+        "non_kv_reserves": [asdict(reserve) for reserve in projected.non_kv_reserves],
+        "small_m_nonretained_bytes_per_rank": small_nonretained,
+        "large_m_nonretained_bytes_per_rank": large_nonretained,
+        "rank_budgets": rank_details,
+        "native_kv_blocks": plan.num_kv_blocks,
+        "native_allocations": [asdict(allocation) for allocation in plan.native_allocations],
+        "policy_evidence_status": projected.evidence_status,
+        "uncovered": (
+            "actual provider selection and CUDA library scratch are not observed",
+            "external communication/allocator/fragmentation reserves remain scenario inputs",
+            "uniform HBM budget uses the minimum physical rank headroom",
+            *(("decode-stage MTP drafter runtime state beyond the source startup program and draft index cache",)
+                if include_mtp else ()),
+        ),
+    }
+    return projected, plan, report
 
 
 def resolve_symbolic_kv_capacity_plan(

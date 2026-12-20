@@ -1,4 +1,8 @@
-"""Load independent Ascend AIC mechanism references without changing HWSpec values."""
+"""Load independent Ascend AIC mechanism references without changing HWSpec values.
+
+The exact payload digest binds recorded execution labels and process identities.
+Validate their structure here; keep their historical values in the evidence owner.
+"""
 
 import hashlib
 import json
@@ -29,7 +33,7 @@ AIC_DETERMINISTIC_SPLIT_K_SOURCE_QUEUE_REFERENCE = Path(
 
 
 AIC_DETERMINISTIC_SPLIT_K_SOURCE_QUEUE_REFERENCE_SHA256 = (
-    "95795a4de2c60f663613395ad3b5d70041b999cf22fdae4fa0b6b583218be5c4")
+    "e5ccb4906be411a8ad1be8cff5156031ba09b6616f6f58c4df3eda7ac791c4fa")
 
 
 AIC_DETERMINISTIC_SPLIT_K_COLLECTIVE_BARRIER_REFERENCE = Path(
@@ -38,7 +42,7 @@ AIC_DETERMINISTIC_SPLIT_K_COLLECTIVE_BARRIER_REFERENCE = Path(
 
 
 AIC_DETERMINISTIC_SPLIT_K_COLLECTIVE_BARRIER_REFERENCE_SHA256 = (
-    "7d10f8c5a9c1ebee52a95d3fd3980805258f333a42604b51c241b664f477797a")
+    "431abf9510a8a66c992c7dd8fd70a36c3583c67fb879f4b5d6e653b72cfe2141")
 
 
 AIC_MTE2_ND2NZ_LARGE_CONTIGUOUS_REFERENCE = Path(
@@ -47,7 +51,7 @@ AIC_MTE2_ND2NZ_LARGE_CONTIGUOUS_REFERENCE = Path(
 
 
 AIC_MTE2_ND2NZ_LARGE_CONTIGUOUS_REFERENCE_SHA256 = (
-    "205be5a987c72d119510e0c539aba7665bfa9e49f9c96514cf96af9d312ba5d9")
+    "202229a047b1e9adb863e2d68be19e0e927bb203d2cbe4a4024282a66be6fc05")
 
 
 AIC_MTE2_GEMM_LARGE_RESIDENT_REFERENCE = Path(
@@ -56,7 +60,7 @@ AIC_MTE2_GEMM_LARGE_RESIDENT_REFERENCE = Path(
 
 
 AIC_MTE2_GEMM_LARGE_RESIDENT_REFERENCE_SHA256 = (
-    "827362f5492b60a25e164eff83cab1a0d92d36c6cb2ba71765597dfaa5385c14")
+    "58608d2361243dd60b3042cc5ec8174a12798163753be274678c1281d4bd617b")
 
 
 AIC_MTE2_GEMM_K14336_SOURCE_QUEUE_REFERENCE = Path(
@@ -65,7 +69,7 @@ AIC_MTE2_GEMM_K14336_SOURCE_QUEUE_REFERENCE = Path(
 
 
 AIC_MTE2_GEMM_K14336_SOURCE_QUEUE_REFERENCE_SHA256 = (
-    "4f5bf52adb55dd1b4588cae3529fcbba98d35896fc3ac96db036c4ccf0d3e4c6")
+    "61a9186748d0be26e5cbe90b4dbcb39cdabc7f6d87e879fa086d19deed436fe2")
 
 
 AIC_MTE2_OPERAND_PAIR_OVERLAP_REFERENCE = Path(
@@ -74,7 +78,7 @@ AIC_MTE2_OPERAND_PAIR_OVERLAP_REFERENCE = Path(
 
 
 AIC_MTE2_OPERAND_PAIR_OVERLAP_REFERENCE_SHA256 = (
-    "3a3e0c36af1f37498e8dcf35dad36b0c40a00b79e332fd7c02943e624b7d4098")
+    "8b93ef11b057fbf9409302a73da45d54cef9bcaa07f986906d75ea1fc9645b81")
 
 
 AIC_MTE2_OPERAND_PAIR_FINITE_OVERLAP_REFERENCE = Path(
@@ -83,7 +87,7 @@ AIC_MTE2_OPERAND_PAIR_FINITE_OVERLAP_REFERENCE = Path(
 
 
 AIC_MTE2_OPERAND_PAIR_FINITE_OVERLAP_REFERENCE_SHA256 = (
-    "45f6d128f9f35d09c6de06c520601c811d83fdd3708949a76c9d49f0a045c5ff")
+    "ea2534e05047a38e1aa02f798add800654e136404c27ba11fa7e15c8f5582d42")
 
 
 AIC_MTE2_MIXED_RING_LONG_OVERLAP_REFERENCE = Path(
@@ -92,7 +96,7 @@ AIC_MTE2_MIXED_RING_LONG_OVERLAP_REFERENCE = Path(
 
 
 AIC_MTE2_MIXED_RING_LONG_OVERLAP_REFERENCE_SHA256 = (
-    "2c9836d633c0f6d922247637f80d19046426166b941af9ebaad66561a3ea58a4")
+    "f685a4ca1c9a234bed4a1c0e1094c3080f624933a1148c930c28313537f67abf")
 
 
 AIC_MTE2_COLD_OPERAND_PAIR_REFERENCE = Path(
@@ -101,7 +105,7 @@ AIC_MTE2_COLD_OPERAND_PAIR_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_OPERAND_PAIR_REFERENCE_SHA256 = (
-    "4c3ce314c5381612e7c657e28761f6bb1963f74a380e6e63e08146f2cecc6e92")
+    "ff6feabc67f58e0b4aa32cc63de29c3ea0e17af6ba714fc14113d90357064736")
 
 
 AIC_MTE2_COLD_M16_OPERAND_PAIR_REFERENCE = Path(
@@ -110,7 +114,7 @@ AIC_MTE2_COLD_M16_OPERAND_PAIR_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_M16_OPERAND_PAIR_REFERENCE_SHA256 = (
-    "edbdee1e6cc84e4e29c6c5dcd28fa8ef71d22926bdbdec2bd4db8b22a8f09e0c")
+    "eaf0f88555e09d4de6580adb1b96adb14a7360c11f0f383b8736662b294b1810")
 
 
 AIC_MTE2_COLD_N_MAJOR_B_STRIDE_REFERENCE = Path(
@@ -119,7 +123,7 @@ AIC_MTE2_COLD_N_MAJOR_B_STRIDE_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_N_MAJOR_B_STRIDE_REFERENCE_SHA256 = (
-    "06246b3840f834f4b4c02f6011530385f153e9789c08f684624751a7e5edcc71")
+    "ed3e2f00a31a87a99869db209638788cddea1a45a2860d6988c81c67f43531d3")
 
 
 AIC_MTE2_COLD_LEGACY_K14336_STRIDE_REFERENCE = Path(
@@ -128,7 +132,7 @@ AIC_MTE2_COLD_LEGACY_K14336_STRIDE_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_LEGACY_K14336_STRIDE_REFERENCE_SHA256 = (
-    "d80b866713a2fb3c4692d1d07093cd6ad0d4fb336c04cf1b1c7406a54fda69b3")
+    "9c16dd8a863ca55a50f91c55e9bfa29ab4be969495740afd0afb09b771121446")
 
 
 AIC_MTE2_COLD_V3_K1536_N5120_STRIDE_REFERENCE = Path(
@@ -137,7 +141,7 @@ AIC_MTE2_COLD_V3_K1536_N5120_STRIDE_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_V3_K1536_N5120_STRIDE_REFERENCE_SHA256 = (
-    "7b8bfdb68afa9ad37b86931988afd5826febdd8745f4e0fce7c39fbcc8d04d26")
+    "d69a024f81418047cb0090bbff5302656048f0c1d33656b82a027f62965f5da8")
 
 
 AIC_MTE2_COLD_SMALL_M_STRIDE_REFERENCE = Path(
@@ -146,7 +150,7 @@ AIC_MTE2_COLD_SMALL_M_STRIDE_REFERENCE = Path(
 
 
 AIC_MTE2_COLD_SMALL_M_STRIDE_REFERENCE_SHA256 = (
-    "551bb6d19e0347917eabb4908fce6e6fbf64f15c0f660994305834a82dee18c1")
+    "b9bf3f92edb7e91cf02b8a0eccbd050fc395b99a7f814dae841d5547981c85a0")
 
 
 AIC_MTE2_FINITE_STREAM_REFERENCE = Path(
@@ -182,7 +186,7 @@ AIC_MATMUL_V3_SPLIT_K_RESIDENT_TILE_REFERENCE = Path(
 
 
 AIC_MATMUL_V3_SPLIT_K_RESIDENT_TILE_REFERENCE_SHA256 = (
-    "f04c7d29f170cca8bf625363dbca17ba0e6f5192a3da854e375a922cd4b6abc6")
+    "11ea1ff31c95df56847493f531c1ae85a45dd1417dd780d79798f80d16a8aadc")
 
 
 AIC_MATMUL_V2_FINITE_INGRESS_COMPLETION_REFERENCE = Path(
@@ -209,7 +213,7 @@ AIC_GEMM_K1536_SHORT_PIPELINE_COMPLETION_REFERENCE = Path(
 
 
 AIC_GEMM_K1536_SHORT_PIPELINE_COMPLETION_REFERENCE_SHA256 = (
-    "a19380a96b6412041f75ed6418f35d669c8a08d3015caef9bd42cef2aa4f49ca")
+    "6f29bc299650591283e2bcd07dcdcb2229406d27102db9ec2c9050a00dae85a2")
 
 
 AIC_MATMUL_V2_K5120_FINITE_TRANSITION_REFERENCE = Path(
@@ -282,7 +286,7 @@ AIC_MATMUL_V2_BASE_K_LIFECYCLE_REFERENCE = Path(
 
 
 AIC_MATMUL_V2_BASE_K_LIFECYCLE_REFERENCE_SHA256 = (
-    "c15a277feec5b8c2e6e2f0758316ff49e317477e086c5c2d702e2280e7964430")
+    "250dd01f0adbbc0cac52239cac033fcf2ff58b4055a2885e6493139cf753f097")
 
 
 AIC_MATMUL_V2_SMALL_M_BASE_K_CONTROL_REFERENCE = Path(
@@ -291,7 +295,7 @@ AIC_MATMUL_V2_SMALL_M_BASE_K_CONTROL_REFERENCE = Path(
 
 
 AIC_MATMUL_V2_SMALL_M_BASE_K_CONTROL_REFERENCE_SHA256 = (
-    "89318c2517fe56e1c7a622cd59919657d6d8b383790b4456490aa00fc3954899")
+    "b69d3e333b5e02190db10d7eafd0f214fd7b712fa176c728170174ffe0683104")
 
 
 AIC_MTE2_GEMM_REGION_COMPLETION_REFERENCE = Path(
@@ -345,7 +349,7 @@ AIC_MTE2_GEMM_REGION_TAIL_COMPLETION_REFERENCE = Path(
 
 
 AIC_MTE2_GEMM_REGION_TAIL_COMPLETION_REFERENCE_SHA256 = (
-    "4ac85b2da8cd2c722b7c10e86eaea1b2211456fb7e5fbaeead249cb4f11d52e0")
+    "0324a2fabfc3e37e6af32f992d3387d31ad287b8254b916f126c8a108f700dfa")
 
 
 AIC_MTE2_GEMM_REGION_PIPELINE_COMPLETION_REFERENCE = Path(
@@ -354,7 +358,7 @@ AIC_MTE2_GEMM_REGION_PIPELINE_COMPLETION_REFERENCE = Path(
 
 
 AIC_MTE2_GEMM_REGION_PIPELINE_COMPLETION_REFERENCE_SHA256 = (
-    "b86d90403f406a9e10d228ed32139bfd59cf1c2ced4ff0b3c2a75330214315c0")
+    "a218a7fac43cc289071da80dd282623019976192d514429faa3ae486c26cb9b5")
 
 
 AIC_GROUPED_MATMUL_SHORT_STREAM_COMPLETION_REFERENCE = Path(
@@ -363,7 +367,7 @@ AIC_GROUPED_MATMUL_SHORT_STREAM_COMPLETION_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_SHORT_STREAM_COMPLETION_REFERENCE_SHA256 = (
-    "b316defeacf933d6f8548ab33cf7e6410ce29d720eac8b942a33bac18c4fea08")
+    "310a90977a6afb6506f0f0116bfeb8304c4f7bd19f88eb31caac6fe93f239fd4")
 
 
 AIC_GROUPED_MATMUL_LONG_STREAM_COMPLETION_REFERENCE = Path(
@@ -372,7 +376,7 @@ AIC_GROUPED_MATMUL_LONG_STREAM_COMPLETION_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_LONG_STREAM_COMPLETION_REFERENCE_SHA256 = (
-    "8fd2ecf1c81ebfa99fb49d45d1234f5a65e799ad88766224294f268dd034f461")
+    "8f42f7645217ddfbe5909518474a3670a3618dde4fdf1672fba59727e66f4210")
 
 
 AIC_GROUPED_MATMUL_K2880_WIDE_BASE_TAIL_REFERENCE = Path(
@@ -381,7 +385,7 @@ AIC_GROUPED_MATMUL_K2880_WIDE_BASE_TAIL_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_K2880_WIDE_BASE_TAIL_REFERENCE_SHA256 = (
-    "3d458c222f3b36238dd614f5106e144124c5cb34842aa8906d3bda2e88885d98")
+    "eaddbe04c13dfd86c0b3c596d182ae38d13f6fb48744e9cb99a8d956a870b68c")
 
 
 AIC_GROUPED_MATMUL_K2880_OUTPUT_TILE_REFERENCE = Path(
@@ -390,7 +394,7 @@ AIC_GROUPED_MATMUL_K2880_OUTPUT_TILE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_K2880_OUTPUT_TILE_REFERENCE_SHA256 = (
-    "2a085092893cc0ce3aed012f11ab0227dcc228152a1a7f5849cbe3105435a066")
+    "38e7c09d53132737a450535fbaf9f60802a76524f27ad2b2cf7f1d6952896007")
 
 
 AIC_GROUPED_MATMUL_STEP4_WORKER_SEQUENCE_REFERENCE = Path(
@@ -399,7 +403,7 @@ AIC_GROUPED_MATMUL_STEP4_WORKER_SEQUENCE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_STEP4_WORKER_SEQUENCE_REFERENCE_SHA256 = (
-    "89c701a9a63eb5afa90ca5e15a6676ef774dc9eaa88022c58a98ee99dffb7b0b")
+    "04b3189555f09f4002d1ef79b613a2ead63f460c98b1a0efc972c8101e7341a6")
 
 
 AIC_GROUPED_MATMUL_STEP4_LONG_WORKER_SEQUENCE_REFERENCE = Path(
@@ -408,7 +412,7 @@ AIC_GROUPED_MATMUL_STEP4_LONG_WORKER_SEQUENCE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_STEP4_LONG_WORKER_SEQUENCE_REFERENCE_SHA256 = (
-    "32f4f1d8f9b80178f679ede9fa68e2e0b998da772064ff14a96f4f8d3a659cfc")
+    "52f244f941bb70efdd8f5e742ab0ae1cac229ca2a584ca691a260b6021c99239")
 
 
 AIC_GROUPED_MATMUL_STEP4_W2_BOUNDED_B_RING_EXTENSION_REFERENCE = Path(
@@ -417,7 +421,7 @@ AIC_GROUPED_MATMUL_STEP4_W2_BOUNDED_B_RING_EXTENSION_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_STEP4_W2_BOUNDED_B_RING_EXTENSION_REFERENCE_SHA256 = (
-    "997747d7d391f40f7eba98801dbffc8df8b7807626114a217ad5a2cc4464b793")
+    "c2127d9998ef7a2466bea46e21248d62461a5a473fb301d4c55d15260941349d")
 
 
 AIC_GROUPED_MATMUL_SHORT_SOURCE_PRELUDE_REFERENCE = Path(
@@ -426,7 +430,7 @@ AIC_GROUPED_MATMUL_SHORT_SOURCE_PRELUDE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_SHORT_SOURCE_PRELUDE_REFERENCE_SHA256 = (
-    "d32e8c8808d23c7e8d17d1d80f4e5e03a6bc20e8627b9b024eb06f6533378901")
+    "d6533fbfd357fc906518a0f520778e5e976a8241994aca7aa29571a938331d1b")
 
 
 AIC_GROUPED_MATMUL_SHORT_SOURCE_TAIL_PRELUDE_REFERENCE = Path(
@@ -435,7 +439,7 @@ AIC_GROUPED_MATMUL_SHORT_SOURCE_TAIL_PRELUDE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_SHORT_SOURCE_TAIL_PRELUDE_REFERENCE_SHA256 = (
-    "0d9f21cd5ed7ce8f3e0936249393fbf071fa4ba4bb2fbff0ba6f74e8ee92ac83")
+    "f7734f5e3bedef8e9284ec49e69268c6bb5ba205e075e4e9eea63a9a2dbe2ee2")
 
 
 AIC_GROUPED_MATMUL_M32_SHORT_SOURCE_PRELUDE_REFERENCE = Path(
@@ -444,7 +448,7 @@ AIC_GROUPED_MATMUL_M32_SHORT_SOURCE_PRELUDE_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_M32_SHORT_SOURCE_PRELUDE_REFERENCE_SHA256 = (
-    "e957c138e9a891ddc70eabb54aef2729c3c884e1449f32d6c31a08f0a77dfb39")
+    "b2b05832db0c8edc70983071325d69be57dfc0ab882e152d0759f0d77015e9ba")
 
 
 AIC_GROUPED_MATMUL_ENTRY_METADATA_PAIR_REFERENCE = Path(
@@ -453,7 +457,7 @@ AIC_GROUPED_MATMUL_ENTRY_METADATA_PAIR_REFERENCE = Path(
 
 
 AIC_GROUPED_MATMUL_ENTRY_METADATA_PAIR_REFERENCE_SHA256 = (
-    "7c3fa74a0d6544dbce2b24783544ad73f740ad6dee093fbe7035c882edeb87bf")
+    "848f63c56df4f9e1782b69519675a298f64e3ec941d1e469bb4a0e72d5d14692")
 
 
 AIC_MATMUL_V3_ASW_MTE2_PAIR_REFERENCE = Path(
@@ -579,7 +583,7 @@ AIC_MTE2_PAGED_GQA128_STRIDE_REFERENCE = Path(
 
 
 AIC_MTE2_PAGED_GQA128_STRIDE_REFERENCE_SHA256 = (
-    "db1e0225b4e3fbdce4f5b1a341f381d908b47cc4908d93b317a66cd3d07bffc4")
+    "f5e824dd334152354c2cb3331180362e7796b6b2a03d3e319bd4d03cca6ee243")
 
 SPLIT_FUSE_MTE2_SHORT_TAIL_REFERENCE = Path(
     "microbench/ascend_910b/references/"
@@ -594,7 +598,7 @@ AIC_MTE2_FIA_MLA_STRIDED_SERVICE_REFERENCE = Path(
 
 
 AIC_MTE2_FIA_MLA_STRIDED_SERVICE_REFERENCE_SHA256 = (
-    "422ed310cfdcd8fae2a397a3d2ea38ad41f68942e39e9d8356ca203cf86732eb")
+    "2138efae094539741279145907c3a236e601b46f2b2434d24a1a1b025aa0883f")
 
 
 def load_aic_mte2_nd2nz_33copy_group_service(repository_root):
@@ -699,7 +703,9 @@ def load_aic_mte2_nd2nz_33copy_group_service(repository_root):
         "AIC MTE2 33-copy group provenance", provenance,
         required_provenance)
     if (provenance["hardware_id"] != "ascend_910b"
-            or provenance["physical_device_id"] not in (6, 7)
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
             or provenance["software_revision"] != "cann_8.5.1"
             or provenance["trial_count"] != 4
             or provenance["iterations"] != 2000
@@ -992,8 +998,11 @@ def load_aic_deterministic_split_k_collective_barrier_service(
         if (not isinstance(digest, str)
                 or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
             raise ValueError(f"{owner} source file SHA256 is invalid")
-    if (provenance["physical_device_id"] != 4
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance changed")
     return {
         **expected_identity,
@@ -1150,8 +1159,11 @@ def load_aic_mte2_nd2nz_large_contiguous_service(repository_root):
             "cold_raw_sha256", "cold_runner_stderr_path",
             "cold_runner_stderr_sha256",
         })
-    if (provenance["physical_device_id"] != 0
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance changed")
     for name in ("measurement_baseline_commit", "source_commit"):
         digest = provenance[name]
@@ -1533,8 +1545,11 @@ def load_aic_mte2_gemm_large_resident_service(repository_root):
             "program_raw_sha256", "program_runner_stderr_path",
             "program_runner_stderr_sha256",
         })
-    if (provenance["physical_device_id"] != 4
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance changed")
     commit = provenance["measurement_baseline_commit"]
     if (not isinstance(commit, str) or len(commit) != 40
@@ -1730,8 +1745,11 @@ def load_aic_mte2_gemm_shared_source_queue_service(repository_root):
     commit = provenance["measurement_baseline_commit"]
     if (not isinstance(commit, str) or len(commit) != 40
             or any(character not in "0123456789abcdef" for character in commit)
-            or provenance["physical_device_id"] != 6
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance is invalid")
     for prefix in ("descriptor", "source_program"):
         paths = provenance[f"{prefix}_raw_paths"]
@@ -1951,12 +1969,14 @@ def load_aic_mte2_finite_stream_completion_service(repository_root):
     expected_measurement = {
         "mode": "independent_finite_descriptor_stream_microbenchmark",
         "capture_commit": "efcf67d7dd02326e56fd036ad4f8898cb71d4d70",
-        "physical_device_id": 4,
         "sweep_bytes": 2147483648,
         "mechanism_gate_passed": True,
     }
-    if any(measurement[name] != expected_value
-           for name, expected_value in expected_measurement.items()):
+    if (isinstance(measurement["physical_device_id"], bool)
+            or not isinstance(measurement["physical_device_id"], int)
+            or measurement["physical_device_id"] < 0
+            or any(measurement[name] != expected_value
+                   for name, expected_value in expected_measurement.items())):
         raise ValueError(f"{owner} mechanism gate failed")
     raw_paths = measurement["raw_paths"]
     raw_hashes = measurement["raw_sha256"]
@@ -2056,7 +2076,9 @@ def load_aic_mte2_gemm_source_order_completion_service(repository_root):
                 legacy_capture_fields,
                 legacy_capture_fields | {"source_runner_sha256"}):
             raise ValueError(f"{owner}.capture fields changed")
-        if (capture["physical_device_id"] != 4
+        if (isinstance(capture["physical_device_id"], bool)
+                or not isinstance(capture["physical_device_id"], int)
+                or capture["physical_device_id"] < 0
                 or capture["run_count"] != 3
                 or capture["trials_per_run"] != 8):
             raise ValueError(f"{owner}.capture campaign changed")
@@ -2913,7 +2935,9 @@ def load_aic_mte2_gemm_persistent_issue_service(repository_root):
          "source_ingress_kernel_sha256", "source_main_sha256",
          "source_runner_sha256", "binary_sha256", "physical_device_id",
          "run_count", "trials_per_run", "raw_path", "raw_sha256"})
-    if (capture["physical_device_id"] != 4
+    if (isinstance(capture["physical_device_id"], bool)
+            or not isinstance(capture["physical_device_id"], int)
+            or capture["physical_device_id"] < 0
             or capture["run_count"] != 3
             or capture["trials_per_run"] != 8):
         raise ValueError(f"{owner}.capture campaign changed")
@@ -3027,7 +3051,9 @@ def load_aic_matmul_v2_dynamic_m_tail_control_service(repository_root):
          "kernel_source_sha256", "host_source_sha256", "binary_sha256",
          "physical_device_id", "profiled_launch_index", "dynamic_pipe_path",
          "dynamic_pipe_sha256", "static_pipe_path", "static_pipe_sha256"})
-    if (capture["physical_device_id"] != 2
+    if (isinstance(capture["physical_device_id"], bool)
+            or not isinstance(capture["physical_device_id"], int)
+            or capture["physical_device_id"] < 0
             or capture["profiled_launch_index"] != 2):
         raise ValueError(f"{owner}.capture campaign changed")
     for name in (
@@ -3154,7 +3180,10 @@ def load_aic_matmul_v2_base_k_lifecycle_service(repository_root):
          "host_source_sha256", "binary_sha256", "physical_device_id",
          "raw_directory", "raw_sha256_manifest_sha256",
          "independent_runs"})
-    if capture["physical_device_id"] != 2 or capture["independent_runs"] != 3:
+    if (isinstance(capture["physical_device_id"], bool)
+            or not isinstance(capture["physical_device_id"], int)
+            or capture["physical_device_id"] < 0
+            or capture["independent_runs"] != 3):
         raise ValueError(f"{owner}.capture campaign changed")
     for name in (
             "measurement_baseline_commit", "source_snapshot_sha256",
@@ -3289,7 +3318,9 @@ def load_aic_matmul_v2_small_m_base_k_control_service(repository_root):
         "raw_sha256_manifest_sha256", "independent_launches_per_cell",
         "worker_statistic",
     })
-    if (capture["physical_device_id"] != 4
+    if (isinstance(capture["physical_device_id"], bool)
+            or not isinstance(capture["physical_device_id"], int)
+            or capture["physical_device_id"] < 0
             or capture["independent_launches_per_cell"] != 3
             or capture["worker_statistic"] != "median"):
         raise ValueError(f"{owner}.capture campaign changed")
@@ -3498,7 +3529,9 @@ def load_aic_mte2_gemm_region_completion_reference(
          "source_main_sha256", "source_runner_sha256", "binary_sha256",
          "physical_device_id", "run_count", "trials_per_run", "raw_path",
          "raw_sha256"})
-    if (capture["physical_device_id"] != 4
+    if (isinstance(capture["physical_device_id"], bool)
+            or not isinstance(capture["physical_device_id"], int)
+            or capture["physical_device_id"] < 0
             or capture["run_count"] != 3
             or capture["trials_per_run"] != 8):
         raise ValueError(f"{owner}.capture campaign changed")
@@ -3768,7 +3801,9 @@ def load_aic_mte2_gemm_region_tail_completion_services(repository_root):
          "stderr_sha256"})
     if (capture["source_commit"]
             != "48ed43d779c436da4a77aff10f3907be6348616d"
-            or capture["physical_device_id"] != 4
+            or (isinstance(capture["physical_device_id"], bool)
+                or not isinstance(capture["physical_device_id"], int)
+                or capture["physical_device_id"] < 0)
             or capture["run_count"] != 3
             or capture["trials_per_run"] != 8):
         raise ValueError(f"{owner}.capture campaign changed")
@@ -3879,7 +3914,9 @@ def load_aic_mte2_gemm_region_pipeline_completion_service(repository_root):
     require_exact_fields(owner + ".capture", capture, capture_fields)
     if (capture["source_commit"]
             != "aa782f857d066163b11d3be1ecb2e413743dc455"
-            or capture["physical_device_id"] != 0
+            or (isinstance(capture["physical_device_id"], bool)
+                or not isinstance(capture["physical_device_id"], int)
+                or capture["physical_device_id"] < 0)
             or capture["run_count"] != 3
             or capture["trials_per_run"] != 8):
         raise ValueError(f"{owner}.capture campaign changed")
@@ -4014,7 +4051,9 @@ def load_aic_mte2_fia_mha_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or measurement["physical_device_id"] != 5
+            or (isinstance(measurement["physical_device_id"], bool)
+                or not isinstance(measurement["physical_device_id"], int)
+                or measurement["physical_device_id"] < 0)
             or measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{owner} mechanism gate failed")
     for name in ("measurement_baseline_commit", "source_commit"):
@@ -4124,7 +4163,9 @@ def load_aic_mte2_fia_mha_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (supplement_measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or supplement_measurement["physical_device_id"] != 5
+            or (isinstance(supplement_measurement["physical_device_id"], bool)
+                or not isinstance(supplement_measurement["physical_device_id"], int)
+                or supplement_measurement["physical_device_id"] < 0)
             or supplement_measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{supplement_owner} mechanism gate failed")
     supplement_runs = supplement_measurement["program_run_duration_ns"]
@@ -4422,7 +4463,9 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or measurement["physical_device_id"] != 5
+            or (isinstance(measurement["physical_device_id"], bool)
+                or not isinstance(measurement["physical_device_id"], int)
+                or measurement["physical_device_id"] < 0)
             or measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{owner} mechanism gate failed")
     run_groups = measurement["program_run_duration_ns"]
@@ -4557,7 +4600,9 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (supplement_measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or supplement_measurement["physical_device_id"] != 5
+            or (isinstance(supplement_measurement["physical_device_id"], bool)
+                or not isinstance(supplement_measurement["physical_device_id"], int)
+                or supplement_measurement["physical_device_id"] < 0)
             or supplement_measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{supplement_owner} mechanism gate failed")
     supplement_runs = supplement_measurement["program_run_duration_ns"]
@@ -4698,7 +4743,9 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (group22_count16_measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or group22_count16_measurement["physical_device_id"] != 0
+            or (isinstance(group22_count16_measurement["physical_device_id"], bool)
+                or not isinstance(group22_count16_measurement["physical_device_id"], int)
+                or group22_count16_measurement["physical_device_id"] < 0)
             or group22_count16_measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{group22_count16_owner} mechanism gate failed")
     group22_count16_runs = group22_count16_measurement[
@@ -4761,8 +4808,7 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
     normalized_programs.update(normalized_group22_count16_programs)
 
     def load_exact_single_program_extension(
-            path, expected_sha256, owner, mechanism, expected_program,
-            physical_device_id):
+            path, expected_sha256, owner, mechanism, expected_program):
         """Load a separately-built one-program GQA finite-drain reference."""
 
         payload_bytes = path.read_bytes()
@@ -4830,7 +4876,9 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
              "mechanism_gate_passed"})
         if (measurement["mode"]
                 != "independent_finite_drained_descriptor_microbenchmark"
-                or measurement["physical_device_id"] != physical_device_id
+                or (isinstance(measurement["physical_device_id"], bool)
+                    or not isinstance(measurement["physical_device_id"], int)
+                    or measurement["physical_device_id"] < 0)
                 or measurement["mechanism_gate_passed"] is not True):
             raise ValueError(f"{owner} mechanism gate failed")
         runs = measurement["program_run_duration_ns"]
@@ -4884,7 +4932,7 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
             AIC_MTE2_FIA_GQA_FINITE_DRAIN_GROUP16_COUNT16_REFERENCE_SHA256,
             group16_count16_owner,
             "aic_mte2_fia_gqa_finite_drain_group16_count16_supplement",
-            (256, 128, 1024, 16, 16), 0))
+            (256, 128, 1024, 16, 16)))
     if set(normalized_group16_count16_programs).intersection(
             normalized_programs):
         raise ValueError(f"{group16_count16_owner} duplicates a program")
@@ -4982,7 +5030,9 @@ def load_aic_mte2_fia_gqa_finite_drain_service(repository_root):
          "mechanism_gate_passed"})
     if (measurement["mode"]
             != "independent_finite_drained_descriptor_microbenchmark"
-            or measurement["physical_device_id"] != 5
+            or (isinstance(measurement["physical_device_id"], bool)
+                or not isinstance(measurement["physical_device_id"], int)
+                or measurement["physical_device_id"] < 0)
             or measurement["mechanism_gate_passed"] is not True):
         raise ValueError(f"{interleaved_owner} mechanism gate failed")
     run_groups = measurement["program_run_duration_ns"]
@@ -5243,8 +5293,12 @@ def load_aic_grouped_matmul_stream_completion_reference(
         f"{owner}.provenance", provenance, provenance_fields)
     if (provenance["measurement_baseline_commit"] != (
             "f1f021d3aac254992b16fd92b35534e016b196f5")
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "fused_moe_worker"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -5480,8 +5534,12 @@ def load_aic_grouped_matmul_k2880_wide_base_tail_service(repository_root):
          "build_command", "run_command"})
     if (provenance["measurement_baseline_commit"] != (
             "9889e8c4e72c3d4220d97b77aa07f682496d26ae")
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -5678,8 +5736,15 @@ def load_aic_grouped_matmul_k2880_output_tile_service(repository_root):
          "campaigns", "build_command", "run_command"})
     if (provenance["measurement_baseline_commit"] != (
             "8496d80eb0a48c9e7bee527c0904749f1bda0560")
-            or provenance["physical_device_ids"] != [2]
-            or provenance["logical_device_id"] != 0
+            or not isinstance(provenance["physical_device_ids"], list)
+            or len(provenance["physical_device_ids"]) != 1
+            or any(isinstance(device_id, bool)
+                   or not isinstance(device_id, int) or device_id < 0
+                   for device_id in provenance["physical_device_ids"])
+            or len(set(provenance["physical_device_ids"])) != 1
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -5702,17 +5767,14 @@ def load_aic_grouped_matmul_k2880_output_tile_service(repository_root):
         raise ValueError(f"{owner} provenance campaign axis changed")
     evidence_hashes = list(source_hashes.values()) + [
         provenance["source_snapshot_sha256"], provenance["cann_source_sha256"]]
-    campaign_device_ids = {
-        "m128_tail16": 2,
-        "m128_tail32": 2,
-        "m128_tail48": 2,
-    }
     for name, campaign in provenance_campaigns.items():
         require_exact_fields(
             f"{owner}.provenance.campaigns.{name}", campaign,
             {"physical_device_id", "binary_sha256", "cmake_cache_sha256",
              "raw_sha256", "stderr_sha256"})
-        if (campaign["physical_device_id"] != campaign_device_ids[name]
+        if (isinstance(campaign["physical_device_id"], bool)
+                or not isinstance(campaign["physical_device_id"], int)
+                or campaign["physical_device_id"] < 0
                 or not isinstance(campaign["raw_sha256"], list)
                 or len(campaign["raw_sha256"]) != 3
                 or not isinstance(campaign["stderr_sha256"], list)
@@ -5885,10 +5947,16 @@ def load_aic_grouped_matmul_step4_worker_sequence_base_service(
          "cann_source_path", "cann_source_sha256"})
     if (provenance["measurement_baseline_commit"] != (
             "4be298d2bb0f78b125d047ac5093beffb8c79e30")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -6096,10 +6164,16 @@ def load_aic_grouped_matmul_step4_worker_sequence_service(repository_root):
          "raw_sha256", "cann_source_path", "cann_source_sha256"})
     if (provenance["measurement_baseline_commit"] != (
             "68a1210325ec05a00b78da512911d9f4d150f28f")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -6359,10 +6433,16 @@ def load_aic_grouped_matmul_step4_w2_bounded_b_ring_extension_service(
          "raw_sha256", "cann_source_path", "cann_source_sha256"})
     if (provenance["measurement_baseline_commit"] != (
             "c1589b778e05b688bcb87e8a12cf640c30c046fa")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -6576,10 +6656,16 @@ def load_aic_grouped_matmul_short_source_prelude_service(repository_root):
             "c1589b778e05b688bcb87e8a12cf640c30c046fa")
             or provenance["worker_head"] != (
                 "aee79a74b7fb06f535cf08c28d6ad6261e7301e2")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
@@ -6838,10 +6924,16 @@ def load_aic_grouped_matmul_short_source_tail_prelude_service(
             "c1589b778e05b688bcb87e8a12cf640c30c046fa")
             or provenance["worker_head"] != (
                 "60e321b987346f6ed72eb0dd3f6fd5675ab7285e")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"
             or provenance["cann_source_sha256"] != {
                 "grouped_matmul.h": (
@@ -6885,9 +6977,9 @@ def load_aic_grouped_matmul_short_source_tail_prelude_service(
                 or not raw_root.startswith(
                     "profiler_output/microbench/ascend_910b/")
                 or ".." in raw_root.split("/")
-                or not isinstance(snapshot, str)
-                or not snapshot.startswith(
-                    "/gpfs/midlayer_yxh/execution_snapshots/")):
+                or (not isinstance(snapshot, str)
+                or not snapshot.strip()
+                or ".." in snapshot.split("/"))):
             raise ValueError(f"{owner} {logical_n}-N evidence path is invalid")
         raw_by_trial = raw_hashes[logical_n_key]
         if (not isinstance(raw_by_trial, dict)
@@ -7089,12 +7181,19 @@ def load_aic_grouped_matmul_m32_short_source_prelude_service(
                 "8952b6c7faed03f1a80ca0ff9b9721fdcdb808cc")
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
-            or not provenance["source_snapshot_path"].startswith(
-                "/gpfs/midlayer_yxh/execution_snapshots/")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["source_snapshot_path"], str)
+                or not provenance["source_snapshot_path"].strip()
+                or ".." in provenance["source_snapshot_path"].split("/"))
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"):
         raise ValueError(f"{owner} provenance changed")
     expected_source_names = {
@@ -7285,12 +7384,19 @@ def load_aic_grouped_matmul_entry_metadata_pair_service(repository_root):
             or provenance["worker_head"] != "bcad610c"
             or not provenance["raw_root"].startswith(
                 "profiler_output/microbench/ascend_910b/")
-            or not provenance["source_snapshot_path"].startswith(
-                "/gpfs/midlayer_yxh/execution_snapshots/")
-            or provenance["host"] != "910b-1"
-            or provenance["container"] != "yxh_midlayer_serving_910b1"
-            or provenance["physical_device_id"] != 2
-            or provenance["logical_device_id"] != 0
+            or (not isinstance(provenance["source_snapshot_path"], str)
+                or not provenance["source_snapshot_path"].strip()
+                or ".." in provenance["source_snapshot_path"].split("/"))
+            or (not isinstance(provenance["host"], str)
+                or not provenance["host"].strip())
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())
+            or (isinstance(provenance["physical_device_id"], bool)
+                or not isinstance(provenance["physical_device_id"], int)
+                or provenance["physical_device_id"] < 0)
+            or (isinstance(provenance["logical_device_id"], bool)
+                or not isinstance(provenance["logical_device_id"], int)
+                or provenance["logical_device_id"] < 0)
             or provenance["owner"] != "kernel-accuracy-fusedmoe"):
         raise ValueError(f"{owner} provenance changed")
     source_hashes = provenance["source_sha256"]
@@ -7575,14 +7681,16 @@ def load_aic_fixpipe_bf16_finite_stream_service(repository_root):
         "mode": "independent_l0c_to_gm_fixpipe_finite_stream_microbenchmark",
         "capture_commit": "d707fd012d755a48974d599dbd0af3d97972ce0b",
         "aic_clock_hz": 3_200_000_000,
-        "physical_device_id": 4,
         "run_count": 3,
         "validation_rows": 24,
         "validation": "exact",
         "mechanism_gate_passed": True,
     }
-    if any(measurement[name] != expected_value
-           for name, expected_value in expected_measurement.items()):
+    if (isinstance(measurement["physical_device_id"], bool)
+            or not isinstance(measurement["physical_device_id"], int)
+            or measurement["physical_device_id"] < 0
+            or any(measurement[name] != expected_value
+                   for name, expected_value in expected_measurement.items())):
         raise ValueError(f"{owner} measurement contract changed")
     raw_path = measurement["raw_path"]
     if (not isinstance(raw_path, str)
@@ -7712,14 +7820,16 @@ def load_aic_fixpipe_bf16_long_stream_service(repository_root):
         "mode": "independent_l0c_to_gm_fixpipe_long_stream_microbenchmark",
         "capture_commit": "17e0f61f45a2d0f7e15b60cd794a35a9d8ad8ab3",
         "aic_clock_hz": 3_200_000_000,
-        "physical_device_id": 4,
         "run_count": 3,
         "validation_rows": 3,
         "validation": "exact",
         "mechanism_gate_passed": True,
     }
-    if any(measurement[name] != expected_value
-           for name, expected_value in expected_measurement.items()):
+    if (isinstance(measurement["physical_device_id"], bool)
+            or not isinstance(measurement["physical_device_id"], int)
+            or measurement["physical_device_id"] < 0
+            or any(measurement[name] != expected_value
+                   for name, expected_value in expected_measurement.items())):
         raise ValueError(f"{owner} measurement contract changed")
     raw_path = measurement["raw_path"]
     if (not isinstance(raw_path, str)
@@ -8638,15 +8748,22 @@ def load_aic_mte2_cold_small_m_stride_service(repository_root):
         descriptor_capture, descriptor_capture_fields)
     if (descriptor_capture["capture_commit"]
             != "e3d8579455cd96f812eb2555ced7ccf4fac3e70c"
-            or descriptor_capture["host"] != "910b-1"
-            or descriptor_capture["container"]
-                != "yxh_midlayer_serving_910b1"
-            or descriptor_capture["physical_device_id"] != 4
-            or descriptor_capture["logical_device_id"] != 0
+            or (not isinstance(descriptor_capture["host"], str)
+                or not descriptor_capture["host"].strip())
+            or (not isinstance(descriptor_capture["container"], str)
+                or not descriptor_capture["container"].strip())
+            or (isinstance(descriptor_capture["physical_device_id"], bool)
+                or not isinstance(descriptor_capture["physical_device_id"], int)
+                or descriptor_capture["physical_device_id"] < 0)
+            or (isinstance(descriptor_capture["logical_device_id"], bool)
+                or not isinstance(descriptor_capture["logical_device_id"], int)
+                or descriptor_capture["logical_device_id"] < 0)
             or descriptor_capture["owner"] != "kernel_accuracy_gemm"
             or descriptor_capture["runner_pid"] <= 0
-            or descriptor_capture["child_pids"]
-                != [3531660, 3531673, 3531686, 3531701]):
+            or (not isinstance(descriptor_capture["child_pids"], list)
+                or len(descriptor_capture["child_pids"]) != 4
+                or any(isinstance(pid, bool) or not isinstance(pid, int)
+                       or pid <= 0 for pid in descriptor_capture["child_pids"]))):
         raise ValueError(f"{owner} P90 descriptor capture identity changed")
     source_hashes = descriptor_capture["source_sha256"]
     if set(source_hashes) != {
@@ -8681,14 +8798,22 @@ def load_aic_mte2_cold_small_m_stride_service(repository_root):
             != "e3d8579455cd96f812eb2555ced7ccf4fac3e70c"
             or tail_capture["binary_source_commit"]
                 != "e3d8579455cd96f812eb2555ced7ccf4fac3e70c"
-            or tail_capture["host"] != "910b-1"
-            or tail_capture["container"] != "yxh_midlayer_serving_910b1"
-            or tail_capture["physical_device_id"] != 4
-            or tail_capture["logical_device_id"] != 0
+            or (not isinstance(tail_capture["host"], str)
+                or not tail_capture["host"].strip())
+            or (not isinstance(tail_capture["container"], str)
+                or not tail_capture["container"].strip())
+            or (isinstance(tail_capture["physical_device_id"], bool)
+                or not isinstance(tail_capture["physical_device_id"], int)
+                or tail_capture["physical_device_id"] < 0)
+            or (isinstance(tail_capture["logical_device_id"], bool)
+                or not isinstance(tail_capture["logical_device_id"], int)
+                or tail_capture["logical_device_id"] < 0)
             or tail_capture["owner"] != "kernel_accuracy_gemm"
             or tail_capture["runner_pid"] <= 0
-            or tail_capture["child_pids"]
-                != [3532795, 3532810, 3532823, 3532838]):
+            or (not isinstance(tail_capture["child_pids"], list)
+                or len(tail_capture["child_pids"]) != 4
+                or any(isinstance(pid, bool) or not isinstance(pid, int)
+                       or pid <= 0 for pid in tail_capture["child_pids"]))):
         raise ValueError(f"{owner} tail descriptor capture identity changed")
     tail_source_hashes = tail_capture["source_sha256"]
     if set(tail_source_hashes) != {
@@ -8719,15 +8844,23 @@ def load_aic_mte2_cold_small_m_stride_service(repository_root):
         max_ape_capture, descriptor_capture_fields)
     if (max_ape_capture["capture_commit"]
             != "842f2e5770ef036d3a2842ec3d0b72b174f9257d"
-            or max_ape_capture["host"] != "910b-1"
-            or max_ape_capture["container"]
-                != "yxh_midlayer_serving_910b1"
-            or max_ape_capture["physical_device_id"] != 4
-            or max_ape_capture["logical_device_id"] != 0
+            or (not isinstance(max_ape_capture["host"], str)
+                or not max_ape_capture["host"].strip())
+            or (not isinstance(max_ape_capture["container"], str)
+                or not max_ape_capture["container"].strip())
+            or (isinstance(max_ape_capture["physical_device_id"], bool)
+                or not isinstance(max_ape_capture["physical_device_id"], int)
+                or max_ape_capture["physical_device_id"] < 0)
+            or (isinstance(max_ape_capture["logical_device_id"], bool)
+                or not isinstance(max_ape_capture["logical_device_id"], int)
+                or max_ape_capture["logical_device_id"] < 0)
             or max_ape_capture["owner"] != "kernel_accuracy_gemm"
-            or max_ape_capture["runner_pid"] != 3807749
-            or max_ape_capture["child_pids"]
-                != [3808517, 3808679, 3808694, 3808881]):
+            or (isinstance(max_ape_capture["runner_pid"], bool) or not isinstance(max_ape_capture["runner_pid"], int)
+                or max_ape_capture["runner_pid"] <= 0)
+            or (not isinstance(max_ape_capture["child_pids"], list)
+                or len(max_ape_capture["child_pids"]) != 4
+                or any(isinstance(pid, bool) or not isinstance(pid, int)
+                       or pid <= 0 for pid in max_ape_capture["child_pids"]))):
         raise ValueError(f"{owner} MaxAPE descriptor capture identity changed")
     max_ape_source_hashes = max_ape_capture["source_sha256"]
     if set(max_ape_source_hashes) != {
@@ -8825,9 +8958,10 @@ def load_aic_mte2_cold_small_m_stride_service(repository_root):
     if (not supplemental_observation["result_path"].startswith(
             "profiler_output/microbench/ascend_910b/")
             or ".." in supplemental_observation["result_path"].split("/")
-            or supplemental_observation["host"] != "910b-1"
-            or supplemental_observation["container"]
-                != "yxh_midlayer_serving_910b1"
+            or (not isinstance(supplemental_observation["host"], str)
+                or not supplemental_observation["host"].strip())
+            or (not isinstance(supplemental_observation["container"], str)
+                or not supplemental_observation["container"].strip())
             or supplemental_observation["owner"] != "kernel_accuracy_gemm"):
         raise ValueError(f"{owner} supplemental execution identity is invalid")
     if any(
@@ -9261,8 +9395,11 @@ def load_aic_mte2_paged_gqa128_stride_service(repository_root):
             "binary_sha256", "raw_path", "raw_sha256",
             "physical_device_id", "container",
         })
-    if (provenance["physical_device_id"] not in (6, 7)
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance changed")
     commit = provenance["measurement_baseline_commit"]
     if (not isinstance(commit, str) or len(commit) != 40
@@ -9548,8 +9685,11 @@ def load_aic_mte2_fia_mla_strided_service(repository_root):
             "binary_sha256", "physical_device_id", "container",
             "resident_raw", "cold_raw",
         })
-    if (provenance["physical_device_id"] != 5
-            or provenance["container"] != "yxh_midlayer_serving_910b1"):
+    if (isinstance(provenance["physical_device_id"], bool)
+            or not isinstance(provenance["physical_device_id"], int)
+            or provenance["physical_device_id"] < 0
+            or (not isinstance(provenance["container"], str)
+                or not provenance["container"].strip())):
         raise ValueError(f"{owner} execution provenance changed")
     for name, length in (
             ("measurement_baseline_commit", 40),

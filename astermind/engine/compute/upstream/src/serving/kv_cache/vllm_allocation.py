@@ -883,7 +883,7 @@ def validate_vllm030_dspark_config(vllm_config, model: ModelConfig):
 
 
 def validate_vllm030_glm_mtp_config(vllm_config, model: ModelConfig):
-    """Validate the source's exact GLM sequential, padded depth-two config.
+    """Validate the source's GLM sequential, padded positive-depth config.
 
     This checks native metadata only; it does not instantiate a draft model,
     allocate device tensors, validate a provider or derive a memory budget.
@@ -891,12 +891,13 @@ def validate_vllm030_glm_mtp_config(vllm_config, model: ModelConfig):
     spec = vllm_config.speculative_config
     if (model.model_id not in ("zai-org/GLM-5.2", "zai-org/GLM-5.2-FP8", "zai-org/GLM-5.3")
             or model.mtp_architecture != "glm_moe_dsa_mtp" or model.num_mtp_layers != 1
-            or spec is None or spec.method != "mtp" or spec.num_speculative_tokens != 2
+            or spec is None or spec.method != "mtp"
+            or type(spec.num_speculative_tokens) is not int or spec.num_speculative_tokens < 1
             or spec.parallel_drafting or spec.disable_padded_drafter_batch
             or spec.use_local_argmax_reduction or spec.draft_sample_method != "greedy"
             or not is_glm_mtp_tensor_model_scope(model, vllm_config.parallel_config.tensor_parallel_size,
                 expert_parallel=vllm_config.parallel_config.enable_expert_parallel)):
-        raise NotImplementedError("0.30 MTP placement requires accurate GLM sequential padded depth2 whole-shard TP full-logits source")
+        raise NotImplementedError("0.30 MTP placement requires accurate GLM sequential padded whole-shard TP full-logits source")
     draft = spec.draft_model_config
     if draft is None:
         raise ValueError("0.30 GLM MTP requires a native draft model config")
@@ -1379,6 +1380,7 @@ def allocate_vllm030_kv_cache(
     pipeline_layer_partition: tuple[int, ...] | None = None,
     pool_name: str = "analytical-kv-allocation",
     process_consumer=None,
+    worker_role: str = "colocated",
 ) -> VLLMKVAllocation:
     """Native 0.30 callback for the analytical planner's allocator protocol.
 
@@ -1443,7 +1445,7 @@ def allocate_vllm030_kv_cache(
         pool_name=pool_name, max_batched_tokens=max_batched_tokens,
         max_requests=max_requests, kv_block_size_tokens=kv_block_size_tokens,
         available_memory_by_rank=available_memory_by_rank,
-        supported_layouts_by_rank=supported_layouts_by_rank)
+        supported_layouts_by_rank=supported_layouts_by_rank, role=worker_role)
     retained = False
     try:
         allocation = VLLMKVAllocation(**process.runtime_info["native_allocation"])

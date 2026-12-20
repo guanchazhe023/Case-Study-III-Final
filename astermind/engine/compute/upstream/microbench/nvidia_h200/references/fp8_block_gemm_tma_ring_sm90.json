@@ -11,7 +11,7 @@
  },
  "derivation": {
   "path": "microbench/nvidia_h200/operators/gemm/fp8_gemm_mechanisms_reference.py",
-  "sha256": "df856c7898d64bb840366bbed36be1bdb20d454032ed488befdcb7f2d2c87bc6"
+  "sha256": "80915583cef6bb1405953b39228537c52bca929db66ebc39f352d4238d148fbc"
  },
  "derived_model": {
   "full_chip_tile_store_bytes_per_ns": 2079.507692307692,
@@ -2297,19 +2297,19 @@
  "raw_capture": {
   "builds": {
    "tma": {
-    "binary": "/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_tma_operand_stream",
+    "binary": "/capture-public/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_tma_operand_stream",
     "binary_sha256": "59e48e0fb5e4c6cb15d414c57bd25ef978c2d04ac93705048cd9c6985be330b1",
-    "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_tma_operand_stream.cu -o /mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_tma_operand_stream",
+    "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_tma_operand_stream.cu -o /capture-public/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_tma_operand_stream",
     "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86",
-    "source": "/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_tma_operand_stream.cu",
+    "source": "/capture-public/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_tma_operand_stream.cu",
     "source_sha256": "c26cf9922e8205f18655e79ccc03a2f38367e5122ee9a7172c829a0564f84837"
    },
    "wgmma": {
-    "binary": "/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_wgmma_kblock_issue",
+    "binary": "/capture-public/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_wgmma_kblock_issue",
     "binary_sha256": "b8eb9eafec524685c237566ec272ef001c4c0c8808ec964ec2b3dfcd7de9a298",
-    "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_wgmma_kblock_issue.cu -o /mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_wgmma_kblock_issue",
+    "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -gencode arch=compute_90a,code=sm_90a -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_wgmma_kblock_issue.cu -o /capture-public/h200_microbench/wp12_deepgemm_fp8/mech_run2/build/fp8_wgmma_kblock_issue",
     "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86",
-    "source": "/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_wgmma_kblock_issue.cu",
+    "source": "/capture-public/h200_microbench/wp12_deepgemm_fp8/repo_mb/operators/gemm/fp8_wgmma_kblock_issue.cu",
     "source_sha256": "98d32b5cc055d6379e1f26f547d52b9a6ca906a2f90e5994cc44586de5b730ab"
    }
   },
@@ -2319,11 +2319,11 @@
    "memory_used_mib": 4,
    "name": "NVIDIA H200",
    "pci_bus_id": "00000000:4C:00.0",
-   "uuid": "GPU-ce913a0d-5c10-7df0-2274-3b14425b8904"
+   "uuid": "capture-device-31adbc24ad46"
   },
   "discarded_leading_launches": 20,
   "launches_per_config": 120,
-  "remote_path": "/mnt/public/yangxinhao/h200_microbench/wp12_deepgemm_fp8/mech_run2/fp8_gemm_mechanisms_raw.json",
+  "remote_path": "/capture-public/h200_microbench/wp12_deepgemm_fp8/mech_run2/fp8_gemm_mechanisms_raw.json",
   "sha256": "99758e3d2be6c5e07c962f28a068e727eacd12ec1fafda1c78f9886eaae74ace",
   "trials": 3
  },

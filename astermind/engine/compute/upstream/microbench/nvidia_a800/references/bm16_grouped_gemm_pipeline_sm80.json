@@ -5,7 +5,7 @@
   "compute_capability": "sm_80",
   "software_revision": "vllm_0.11.0_triton_sm80",
   "environment": {
-    "conda_env": "r2r_qwen3_next",
+    "conda_env": "capture-python",
     "python": "3.10.18",
     "torch": "2.8.0+cu128",
     "triton": "3.4.0",
@@ -14,7 +14,7 @@
   "source_baseline_commit": "e790bad8a159fadfc725047663360d3399b9052b",
   "runner": "microbench/nvidia_a800/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py",
   "runner_sha256": "539cc59171a495f59937236ecb9eef7a6c7c3cb173c1b48c6c430f223dfe84f7",
-  "production_source": "/share_data/yangxinhao/chip_modeling/vllm_src_3ver/a800/vllm/model_executor/layers/fused_moe/fused_moe.py",
+  "production_source": "/capture-workspace/vllm_src_3ver/a800/vllm/model_executor/layers/fused_moe/fused_moe.py",
   "production_source_sha256": "8be8477a653894194ef5c5095afc287b0409a51d980590a36dd43c8471f6740e",
   "canonical_launch_observation": {
     "path": "kernel_dataset/nvidia_a800/fused_moe.json.zst",
@@ -29,15 +29,15 @@
     {
       "path": "profiler_output/microbench/nvidia_a800/bm16_sparse_row_pipeline_e790bad8_20260903_d6_v2/measurement.csv",
       "device_index": 6,
-      "device_uuid": "GPU-29b61def-a446-ac9b-23b9-8f5c3ef48b24",
-      "command": "CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=6 conda run -n r2r_qwen3_next python microbench/nvidia_a800/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py --trials 9",
+      "device_uuid": "capture-device-0b790647dba7",
+      "command": "CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=6 conda run -n capture-python python microbench/nvidia_a800/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py --trials 9",
       "raw_sha256": "4a678b2e0d7fb70aaa709977c13f170e15540ef92bc7edc5ac5671909a1c6874"
     },
     {
       "path": "profiler_output/microbench/nvidia_a800/bm16_sparse_row_pipeline_e790bad8_20260903_d7_v2/measurement.csv",
       "device_index": 7,
-      "device_uuid": "GPU-1c71ffb6-08e3-2d23-f3fe-c8fe539e7ccc",
-      "command": "CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=7 conda run -n r2r_qwen3_next python microbench/nvidia_a800/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py --trials 9",
+      "device_uuid": "capture-device-ceb3fcab78ae",
+      "command": "CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=7 conda run -n capture-python python microbench/nvidia_a800/compute/tensor_core/sm80_bf16_bm16_sparse_row_pipeline_runner.py --trials 9",
       "raw_sha256": "f3232edf773a2be234406513dda6003721fc50dd2e453d8f302569f7db721cb7"
     }
   ],

@@ -7,7 +7,9 @@ completes.  This module chains a canonical request sequence through such a
 client population.  Client ``c`` owns the interleaved chain
 ``requests[c::client_count]``; every client's first request arrives at its
 canonical time, and each later request is injected at the exact completion
-time of the client's previous request on the engine clock.
+time of the client's previous request on the engine clock. Explicit
+``next_request`` policy instead gives the next canonical request to whichever
+client completes, preserving physical input order across admissions.
 """
 
 from dataclasses import replace
@@ -25,6 +27,8 @@ class ClosedLoopClients:
         requests: RequestStream,
         client_count: int,
         arrival_transform: Optional[Callable[[RequestSpec], RequestSpec]] = None,
+        *,
+        successor_policy: str = "per_client",
     ):
         if not isinstance(requests, RequestStream):
             raise TypeError("closed-loop clients require a RequestStream")
@@ -34,8 +38,11 @@ class ClosedLoopClients:
                 "closed-loop client count must be a positive integer")
         if arrival_transform is not None and not callable(arrival_transform):
             raise TypeError("closed-loop arrival transform must be callable")
+        if successor_policy not in ("per_client", "next_request"):
+            raise ValueError("closed-loop successor policy must be per_client or next_request")
         canonical = tuple(requests.requests)
-        if not canonical or len(canonical) % client_count != 0:
+        if (not canonical or len(canonical) < client_count
+                or successor_policy == "per_client" and len(canonical) % client_count != 0):
             raise ValueError(
                 "closed-loop requires a nonempty request stream whose length "
                 f"is a multiple of the client count: {len(canonical)} "
@@ -43,6 +50,9 @@ class ClosedLoopClients:
         self._canonical = canonical
         self._client_count = client_count
         self._arrival_transform = arrival_transform
+        self._successor_policy = successor_policy
+        self._next_request_index = client_count
+        self._last_completion_s = 0.0
         self._chains: Tuple[Tuple[RequestSpec, ...], ...] = tuple(
             canonical[client::client_count] for client in range(client_count))
         self._chain_of = {
@@ -66,6 +76,8 @@ class ClosedLoopClients:
 
     @property
     def requests_per_client(self) -> int:
+        if self._successor_policy != "per_client":
+            raise ValueError("requests per client depends on actual completion order under next_request")
         return len(self._chains[0])
 
     def _visible(self, request: RequestSpec) -> RequestSpec:
@@ -120,14 +132,26 @@ class ClosedLoopClients:
             raise RuntimeError(
                 f"closed-loop client {client} finished before its request "
                 "arrived")
+        if (self._successor_policy == "next_request"
+                and finish_time_s < self._last_completion_s):
+            raise RuntimeError("next_request requires notifications in causal completion order")
+        self._last_completion_s = finish_time_s
         self._finished.add(request_id)
         self._outstanding[client] = None
-        index = self._next_index[client]
-        chain = self._chains[client]
-        if index == len(chain):
-            return None
-        successor = replace(chain[index], arrival_time_s=finish_time_s)
-        self._next_index[client] += 1
+        if self._successor_policy == "next_request":
+            index = self._next_request_index
+            if index == len(self._canonical):
+                return None
+            successor = replace(self._canonical[index], arrival_time_s=finish_time_s)
+            self._next_request_index += 1
+            self._chain_of[successor.request_id] = client
+        else:
+            index = self._next_index[client]
+            chain = self._chains[client]
+            if index == len(chain):
+                return None
+            successor = replace(chain[index], arrival_time_s=finish_time_s)
+            self._next_index[client] += 1
         self._assigned_arrival_s[successor.request_id] = finish_time_s
         self._outstanding[client] = successor.request_id
         self._last_chain_arrival_s[client] = finish_time_s

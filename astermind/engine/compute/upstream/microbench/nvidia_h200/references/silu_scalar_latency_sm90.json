@@ -96,19 +96,19 @@
     "runner": "microbench/nvidia_h200/compute/sfu/silu_scalar_latency_runner.py",
     "runner_sha256": "e6b8eb637eddb1f0e05509dec076f28b2236082f1117aaf500eebc1f82c9fea1",
     "reporter": "microbench/nvidia_h200/compute/sfu/silu_scalar_latency_report.py",
-    "reporter_sha256": "d06c0899d0786a089b65c04965cb37e192f55f6b5d4ea5c01d407364086b3123",
+    "reporter_sha256": "27c99b15ff5883d2f393d004957244a546239d1153e50dee4c6d6a60361155fd",
     "baseline_commit": "8e7ae7db16ecc531a87f394a6a229514f2a3f919",
     "device": {
       "index": 3,
       "name": "NVIDIA H200",
-      "uuid": "GPU-d008ae25-3ae4-35f5-3029-e63a78509d91",
+      "uuid": "capture-device-462006ac8ee4",
       "pci_bus_id": "00000000:AA:00.0",
       "driver_version": "575.57.08",
       "memory_used_mib": 4
     },
     "nvcc_version": "Cuda compilation tools, release 12.9, V12.9.86",
-    "compile_command": "/mnt/public/yangxinhao/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -Xptxas=-v /mnt/public/yangxinhao/h200_microbench/wp5_vector/repo/microbench/nvidia_h200/compute/sfu/silu_scalar_latency.cu -o /mnt/public/yangxinhao/h200_microbench/wp5_vector/runs/h200_silu_scalar_latency_b5f13ef0_20260925_gpu3/build/silu_scalar_latency",
-    "remote_raw_dir": "h200-tmp:/mnt/public/yangxinhao/h200_microbench/wp5_vector/runs/h200_silu_scalar_latency_b5f13ef0_20260925_gpu3",
+    "compile_command": "/capture-public/tools/cuda-12.9/bin/nvcc -O3 -std=c++17 -arch=sm_90 -lineinfo -Xptxas=-v /capture-public/h200_microbench/wp5_vector/repo/microbench/nvidia_h200/compute/sfu/silu_scalar_latency.cu -o /capture-public/h200_microbench/wp5_vector/runs/h200_silu_scalar_latency_b5f13ef0_20260925_gpu3/build/silu_scalar_latency",
+    "remote_raw_dir": "h200-capture-host:/capture-public/h200_microbench/wp5_vector/runs/h200_silu_scalar_latency_b5f13ef0_20260925_gpu3",
     "local_raw_dir": "profiler_output/microbench/nvidia_h200/h200_silu_scalar_latency_b5f13ef0_20260925_gpu3",
     "clock_gate": {
       "gate": "every busy nvidia-smi sample (50 ms) >= 1980 MHz; a window without busy samples requires every sample >= boost",

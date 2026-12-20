@@ -1,6 +1,6 @@
 # WP0 launch facts — H200 port report
 
-Branch `h200-port-wp0_launch`, baseline `eb6e819d7`. Hardware `nvidia_h200` (h200-tmp GPUs 0 and 3). Stack: vLLM 0.24.0 (+cu129), torch 2.11.0+cu129, Triton 3.6.0, cuBLASLt 12.9.1.4 (`cublasLtGetVersion()` = 120901) from `/mnt/public/yangxinhao/tools/cuda-12.9`. No kernel duration was recorded, read or used anywhere in this package; nothing here is timed, so the clock-logging protocol does not apply (no timed capture, 0 accepted / 0 rejected).
+Branch `h200-port-wp0_launch`, baseline `eb6e819d7`. Hardware `nvidia_h200` (the capture host GPUs 0 and 3). Stack: vLLM 0.24.0 (+cu129), torch 2.11.0+cu129, Triton 3.6.0, cuBLASLt 12.9.1.4 (`cublasLtGetVersion()` = 120901) from `<public-root>/tools/cuda-12.9`. No kernel duration was recorded, read or used anywhere in this package; nothing here is timed, so the clock-logging protocol does not apply (no timed capture, 0 accepted / 0 rejected).
 
 ## Gates
 
@@ -15,14 +15,14 @@ Branch `h200-port-wp0_launch`, baseline `eb6e819d7`. Hardware `nvidia_h200` (h20
 
 | Deliverable | Script(s) | Command |
 |---|---|---|
-| GEMM domain (A800 CSV keys -> operations) | `microbench/nvidia_h200/operators/gemm/cublaslt_heuristic_runner.py domain` | `python cublaslt_heuristic_runner.py domain --a800-csv launch_data/nvidia_a800/gemm_launch_selection.csv.zst --a800-manifest launch_data/nvidia_a800/gemm_launch_selection.manifest.json --output profiler_output/microbench/nvidia_h200/wp0_gemm_launch/gemm_launch_domain.json` (local, r2r_qwen3_next) |
-| GEMM capture (remote) | `cublaslt_heuristic_runner.py capture` + `cublaslt_heuristic_query.cpp` | on h200-tmp in `/mnt/public/yangxinhao/h200_microbench/wp0_launch`: `python3 cublaslt_heuristic_runner.py capture --domain gemm_launch_domain.json --devices 0,3 --output-dir full_20260925` |
+| GEMM domain (A800 CSV keys -> operations) | `microbench/nvidia_h200/operators/gemm/cublaslt_heuristic_runner.py domain` | `python cublaslt_heuristic_runner.py domain --a800-csv launch_data/nvidia_a800/gemm_launch_selection.csv.zst --a800-manifest launch_data/nvidia_a800/gemm_launch_selection.manifest.json --output profiler_output/microbench/nvidia_h200/wp0_gemm_launch/gemm_launch_domain.json` (local, the configured Python environment) |
+| GEMM capture (remote) | `cublaslt_heuristic_runner.py capture` + `cublaslt_heuristic_query.cpp` | on the capture host in `<public-root>/h200_microbench/wp0_launch`: `python3 cublaslt_heuristic_runner.py capture --domain gemm_launch_domain.json --devices 0,3 --output-dir full_20260925` |
 | GEMM candidate LUT | `microbench/nvidia_h200/operators/gemm/build_gemm_launch_selection_candidate.py` | `python build_gemm_launch_selection_candidate.py --domain .../gemm_launch_domain.json --facts .../rank0_launch_facts.jsonl.gz --summary .../candidate_summary.json` |
-| MoE config table raw (remote) | `microbench/nvidia_h200/operators/fused_moe/fused_moe_tuned_config_vllm_0_24_0_runner.py` | `CUDA_VISIBLE_DEVICES=0 /mnt/public/yangxinhao/envs/vllm024/bin/python fused_moe_tuned_config_vllm_0_24_0_runner.py --output moe_configs_20260925.json` (HOME/TRITON/VLLM caches under `/mnt/public/yangxinhao/{h200_microbench/home,cache}`) |
-| MoE reference | `microbench/nvidia_h200/operators/fused_moe/derive_fused_moe_tuned_config_reference.py` | `python derive_fused_moe_tuned_config_reference.py --raw profiler_output/microbench/nvidia_h200/wp0_gemm_launch/moe_configs_20260925.json --remote-raw h200-tmp:/mnt/public/yangxinhao/h200_microbench/wp0_launch/moe_configs_20260925.json` |
+| MoE config table raw (remote) | `microbench/nvidia_h200/operators/fused_moe/fused_moe_tuned_config_vllm_0_24_0_runner.py` | `CUDA_VISIBLE_DEVICES=0 <vllm-0.24-python> fused_moe_tuned_config_vllm_0_24_0_runner.py --output moe_configs_20260925.json` (cache locations are caller-configured) |
+| MoE reference | `microbench/nvidia_h200/operators/fused_moe/derive_fused_moe_tuned_config_reference.py` | `python derive_fused_moe_tuned_config_reference.py --raw profiler_output/microbench/nvidia_h200/wp0_gemm_launch/moe_configs_20260925.json --remote-raw the capture host:<public-root>/h200_microbench/wp0_launch/moe_configs_20260925.json` |
 | Launch geometry reference (remote, stdlib python3) | `microbench/nvidia_h200/operators/launch_geometry/nsys_trace_launch_geometry.py` | `python3 nsys_trace_launch_geometry.py --trace-csv <nsys dir>/window_{1,2,3,4}_cuda_gpu_trace.csv --output geometry.json` |
 
-Remote raw: `/mnt/public/yangxinhao/h200_microbench/wp0_launch/` (`full_20260925/` with the full ordered heuristic lists `raw_results_gpu{0,3}.jsonl.gz`, compact facts, candidate summary and the compiled query; `pilot_2000/`; `moe_configs_20260925.json`; `geometry.json`). Local copies (gitignored): `profiler_output/microbench/nvidia_h200/wp0_gemm_launch/`.
+Remote raw: `<public-root>/h200_microbench/wp0_launch/` (`full_20260925/` with the full ordered heuristic lists `raw_results_gpu{0,3}.jsonl.gz`, compact facts, candidate summary and the compiled query; `pilot_2000/`; `moe_configs_20260925.json`; `geometry.json`). Local copies (gitignored): `profiler_output/microbench/nvidia_h200/wp0_gemm_launch/`.
 
 ## G1 GEMM LUT details
 
@@ -39,7 +39,7 @@ Remote raw: `/mnt/public/yangxinhao/h200_microbench/wp0_launch/` (`full_20260925
 | CTA raster columns | `cublaslt_m_group` / `cutlass_n_group` / `none` | `none`, log_group 0, serpentine false, k_slices = split_k for every row (no verified raster-word layout for nvjet; the cluster shape and v/h raster letter stay in the compact capture) |
 | Pipeline depth distribution | — | 4: 110,606 rows; 5: 9,972; 3: 3,062; 6: 2,892; 16: 2,692; others < 2,000 |
 
-Schema diff vs A800 manifest: identical key set and CSV header; value differences only `hardware_id` (`nvidia_h200`), `software_revision` (`cuda_12.9`), `hardware_revision` (contract projected from `configs/hardware/nvidia_h200.yaml`), and the content hashes / evidence sources / baseline / `generated_by`. `schema_version` 3 and the four raster launch fields are taken from the `nvidia_a800` schema template because `src.kernel.launch_config.gemm_launch_selection` currently maps `nvidia_h200` to the 6-field schema v2 and has no `cuda_12.9` software revision; the main agent must add the H200 entry before `load_gemm_launch_selection_files(..., hardware_id="nvidia_h200")` can load it.
+Schema diff vs A800 manifest: identical key set and CSV header; value differences only `hardware_id` (`nvidia_h200`), `software_revision` (`cuda_12.9`), `hardware_revision` (contract projected from `configs/hardware/nvidia_h200.yaml`), and the content hashes / evidence sources / baseline / `generated_by`. `schema_version` 3 and the four raster launch fields are taken from the `nvidia_a800` schema template because `src.kernel.launch_config.gemm_launch_selection` currently maps `nvidia_h200` to the 6-field schema v2 and has no `cuda_12.9` software revision; the maintainer must add the H200 entry before `load_gemm_launch_selection_files(..., hardware_id="nvidia_h200")` can load it.
 
 Porting changes in the query (all stated in its header): hardware_id `nvidia_h200`; no-op PTX `.target sm_90` / ISA 7.8; `cuLaunchKernelEx` attributes (cluster dimension) are recorded instead of rejected, the no-op is still launched attribute-free; tile/stages/cluster enum ids are emitted raw and named by the runner from the compiled `cublasLt.h` (the 12.9 enums outgrew the 12.2 hand tables); CLUSTER_SHAPE_ID added. Runner: device check `NVIDIA H200` / cc 9.0, idle requirement memory.used <= 16 MiB (idle H200 reports 4 MiB), devices 0 and 3 split round-robin (70,376 ops each), remote-runnable with stdlib python3.
 
@@ -60,7 +60,7 @@ Compile metadata (Triton 3.6, sm_90, cuOccupancy): fp8 BM16 configs 100 regs / 3
 
 ## Config keys
 
-No `configs/hardware/nvidia_h200.yaml` key is owned by WP0 (launch facts are versioned observations, not HWSpec parameters), so there is no yaml-key row to fill. One observation for the main agent: the GEMM manifest's `launch_contract` projected from the current `configs/hardware/nvidia_h200.yaml` carries `l2_cache` = 52,428,800 B (50 MiB), while the Goal states the device reports 62,914,560 B.
+No `configs/hardware/nvidia_h200.yaml` key is owned by WP0 (launch facts are versioned observations, not HWSpec parameters), so there is no yaml-key row to fill. One observation for the maintainer: the GEMM manifest's `launch_contract` projected from the current `configs/hardware/nvidia_h200.yaml` carries `l2_cache` = 52,428,800 B (50 MiB), while the Goal states the device reports 62,914,560 B.
 
 ## Blocked / partial
 

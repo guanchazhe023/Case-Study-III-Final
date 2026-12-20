@@ -4,6 +4,8 @@ from src.kernel.prediction_cache import runtime_lru_cache, RuntimeCache
 
 from collections import OrderedDict
 import dataclasses
+import heapq
+import itertools
 import math
 import threading
 
@@ -12,12 +14,500 @@ import numpy as np
 from src.kernel.model_contract import (
     AttentionPipelineEnvelope,
     BarrierPipelineEnvelope,
+    MemoryDiagnostics,
     PipelineDiagnostics,
     PipelinePlan,
     PipelineTaskDiagnostic,
     PipelineTaskProgram,
     PipelineTaskSequence,
+    PipelineStage,
 )
+
+
+def single_panel_cta_overlap_time(plan, active_units):
+    """Compatibility entry for the source-level one-buffer prototype."""
+    return source_cta_overlap_time(plan, active_units, 1)
+
+
+def source_cta_overlap_time(plan, active_units, buffer_slots, *, ingress_latency_s=0.0,
+                            entry_latency_s=0.0, serialize_operand_reads=False,
+                            matrix_inflight_groups=1, shared_dram_diagnostics=None,
+                            prefetch_panels=None, refill_matrix_wait_groups=None,
+                            pool_dram_bandwidth=False, operand_dram_partition=None):
+    """Tile-level SM resource queue with bounded K prefetch and ordered dots.
+
+    Read bursts must already use a full SM's share of global bandwidth.
+    Other resolved costs retain the resident-lane budget and are rescaled to
+    full SM service. Uniform SM assignment and ready-operation FIFO are
+    analytical assumptions. An optional input-latency estimate ties shared
+    ingress service to data arrival instead of early capacity reservation.
+    No warp/instruction scheduling is reconstructed.
+
+    serialize_operand_reads is a coarse dependency envelope: all shared
+    operand reads of one K panel precede its dot. The default retains the
+    earlier capacity envelope that overlaps their services. Neither endpoint
+    reconstructs the compiler's possible sub-panel register pipeline.
+
+    An explicitly bound asynchronous matrix queue can issue ordered K groups
+    before earlier groups retire. Operand slots and preparation queue entries
+    remain owned until the consuming group completes. No new completion price
+    is inferred from the queue's capacity.
+
+    Optional resolved memory diagnostics add the HWSpec shared directional
+    DRAM constraint. This remains a whole-burst FIFO approximation, with the
+    old path service retained. DRAM contention delays only that branch's
+    return; coherent L2 stores can retire while downstream writes still
+    occupy the shared DRAM server. No packet or cache-state replay is inferred.
+
+    An explicit source producer window separates initial prefill from storage
+    capacity. Each K issue then passes its matrix wait before replenishing one
+    panel and advancing CTA loop control. Physical slots remain completion
+    released; a passing matrix wait alone cannot overwrite a live operand.
+
+    Optional pooled DRAM gives outstanding transfers equal per-request shares
+    of one device capacity, reclaiming idle SM shares. Identical SM profiles
+    advance together with their physical multiplicity. This is a fluid
+    arbitration approximation, not measured native packet/queue ordering.
+    L2 directions retain their previous model and are not newly serialized.
+
+    An optional operand partition carries (B L2 bytes per K panel, A DRAM/L2
+    fraction, B DRAM bytes per panel). A follows each CTA's valid rows while
+    B retains its source N-tile footprint. These are conserved traffic facts,
+    not new service rates or observed per-CTA cache hits. Each K panel still
+    joins A/B through the same aggregate request and shared hardware ports.
+    """
+    if (not isinstance(plan, PipelinePlan) or any(isinstance(v, bool)
+            or not isinstance(v, int) or v <= 0
+            for v in (active_units, buffer_slots, matrix_inflight_groups))):
+        raise ValueError("resolved source plan and positive SM/buffer counts required")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float))
+           or not math.isfinite(v) or v < 0 for v in (ingress_latency_s, entry_latency_s)):
+        raise ValueError("source dependency latencies must be finite nonnegative times")
+    if not isinstance(serialize_operand_reads, bool):
+        raise ValueError("source operand ordering must be explicit boolean")
+    if not isinstance(pool_dram_bandwidth, bool) or (
+            pool_dram_bandwidth and shared_dram_diagnostics is None):
+        raise ValueError("pooled source DRAM requires resolved memory diagnostics")
+    if operand_dram_partition is not None:
+        if (not pool_dram_bandwidth or not isinstance(operand_dram_partition,tuple)
+                or len(operand_dram_partition)!=3
+                or any(isinstance(v,bool) or not isinstance(v,(int,float))
+                       or not math.isfinite(v) for v in operand_dram_partition)):
+            raise ValueError("source operand partition requires pooled DRAM and explicit finite traffic")
+        b_l2_bytes,a_dram_fraction,b_dram_bytes=operand_dram_partition
+        if b_l2_bytes<=0 or not 0<=a_dram_fraction<=1 or not 0<=b_dram_bytes<=b_l2_bytes:
+            raise ValueError("source operand partition must conserve physical byte domains")
+    source_producer = prefetch_panels is not None
+    if source_producer != (refill_matrix_wait_groups is not None):
+        raise ValueError("source producer prefill and matrix wait must be bound together")
+    if source_producer:
+        if (isinstance(prefetch_panels, bool) or not isinstance(prefetch_panels, int)
+                or not 1 <= prefetch_panels <= buffer_slots
+                or isinstance(refill_matrix_wait_groups, bool)
+                or not isinstance(refill_matrix_wait_groups, int)
+                or refill_matrix_wait_groups < 0
+                or refill_matrix_wait_groups + 1 != matrix_inflight_groups
+                or matrix_inflight_groups <= 1):
+            raise ValueError("source producer requires bounded prefill and its async matrix wait")
+    initial_panels = prefetch_panels if source_producer else buffer_slots
+    memory_paths = {}
+    if shared_dram_diagnostics is not None:
+        if (not isinstance(shared_dram_diagnostics, tuple)
+                or any(not isinstance(m, MemoryDiagnostics) for m in shared_dram_diagnostics)):
+            raise ValueError("source DRAM sharing requires resolved memory diagnostics")
+        for memory in shared_dram_diagnostics:
+            key = f"memory:{memory.path_name}"
+            if key in memory_paths:raise ValueError("duplicate source memory path")
+            if (memory.rate_unit != "transactions"
+                    or tuple(n.resource_role for n in memory.nodes)
+                    not in (("l2_cache",), ("l2_cache", "dram"))):
+                raise ValueError("source DRAM sharing requires the explicit L2/DRAM hierarchy")
+            for node in memory.nodes:
+                values = (node.transactions, node.service_capacity_per_s,
+                          node.capacity_time_s, node.unloaded_latency_s)
+                if (any(isinstance(v, bool) or not isinstance(v, (int, float))
+                        or not math.isfinite(v) for v in values)
+                        or any(v <= 0 for v in values[:3]) or values[3] < 0):
+                    raise ValueError("source DRAM sharing requires positive finite node work/service")
+            memory_paths[key] = memory
+    preparation_slots = None
+    for buffer in plan.buffers:
+        if buffer.scope != "worker" or buffer.release != "completion":
+            raise ValueError("source evaluator requires private completion-released buffers")
+        pair = buffer.producer_stage, buffer.consumer_stage
+        if pair in (("operand_load", "matrix"), ("operand_load", "operand_shared_read")):
+            if buffer.slots != buffer_slots:raise ValueError("source operand window disagrees")
+        elif pair == ("matrix_preparation_issue", "matrix"):
+            if preparation_slots is not None:raise ValueError("duplicate preparation queue")
+            preparation_slots = buffer.slots
+        else:raise ValueError("unsupported source buffer cannot be omitted")
+    if matrix_inflight_groups > 1:
+        if serialize_operand_reads:
+            raise ValueError("async matrix groups require a shared-operand consumer")
+        if preparation_slots != matrix_inflight_groups:
+            raise ValueError("async matrix groups require their bound preparation queue")
+    scale = active_units / plan.worker_count
+    profiles = {}
+    def dram_service(stage, occupancy):
+        if shared_dram_diagnostics is None or stage.name not in (
+                "operand_load", "source_post_read", "output_store"):
+            return None, 0.0
+        memory = memory_paths[stage.resource]
+        if memory.access_kind != ("write" if stage.name == "output_store" else "read"):
+            raise ValueError("source memory stage direction disagrees with its diagnostics")
+        if len(memory.nodes) == 1:return None, 0.0
+        l2, dram = memory.nodes
+        base = (l2.capacity_time_s if memory.access_kind == "write" else
+                max(n.transactions / n.service_capacity_per_s for n in memory.nodes))
+        if base <= 0:raise ValueError("source memory burst has no physical byte work")
+        fraction = occupancy / (base * active_units)
+        transactions = dram.transactions * fraction
+        if operand_dram_partition is not None and stage.name == "operand_load":
+            a_l2_bytes = l2.bytes*fraction-b_l2_bytes
+            if a_l2_bytes<=0:
+                raise ValueError("source operand partition lost positive valid-row A work")
+            transactions = (a_l2_bytes*a_dram_fraction+b_dram_bytes)/(dram.bytes/dram.transactions)
+        rate = dram.service_capacity_per_s / (1 if pool_dram_bandwidth else active_units)
+        busy = transactions / rate
+        completion = max(busy, min(1.0, transactions) * dram.unloaded_latency_s
+            + max(transactions - 1.0, 0.0) / rate)
+        prefix = min(1.0, l2.transactions * fraction) * l2.unloaded_latency_s
+        # Under changing shares, the final transaction's propagation starts
+        # when all but its byte work has been served. It cannot be a fixed
+        # delay appended after the last byte's service completes.
+        if pool_dram_bandwidth:
+            return (busy,min(1.0,transactions)/rate,
+                min(1.0,transactions)*dram.unloaded_latency_s), prefix
+        return PipelineStage("source_dram_service", "source_shared_dram",
+            completion, occupancy_s=busy), prefix
+    def profile(sequence):
+        key = id(sequence)
+        if key in profiles:return profiles[key]
+        if not isinstance(sequence, PipelineTaskSequence):raise ValueError("source CTA sequence required")
+        tasks = sequence.tasks
+        if tuple(t.name for t in tasks) not in (
+                ("first_k_tile", "remaining_k_tiles", "store"), ("first_k_tile", "store")):
+            raise ValueError("source requires K loop followed by output")
+        first = tasks[0]; store = tasks[-1]; steady = tasks[1] if len(tasks) == 3 else first
+        required = {"operand_load", "matrix"}
+        optional = {"operand_shared_ingress_bound", "operand_shared_read", "operand_shared", "matrix_preparation_issue", "operand_copy_issue"}
+        first_names = {v.name for v in first.stages};steady_names = {v.name for v in steady.stages}
+        if (not required <= first_names or not required <= steady_names
+                or first_names - required - optional - {"source_entry_issue"}
+                or steady_names - required - optional - ({"source_entry_issue"} if len(tasks) == 2 else set())
+                or first_names - {"source_entry_issue"} != steady_names - {"source_entry_issue"}
+                or {v.name for v in store.stages} - {"source_post_read", "source_post_compute"}
+                    not in ({"output_store"}, {"output_shared", "output_store"})
+                or (("source_post_read" in {v.name for v in store.stages})
+                    != ("source_post_compute" in {v.name for v in store.stages}))
+                or {"operand_shared_read", "operand_shared"} <= first_names):
+            raise ValueError("unsupported source stage work cannot be omitted")
+        if ("matrix_preparation_issue" in first_names) != (preparation_slots is not None):
+            raise ValueError("source preparation work and queue must be bound together")
+        if matrix_inflight_groups > 1 and not (
+                {"operand_shared_read", "operand_shared"} & first_names):
+            raise ValueError("async matrix groups require explicit shared-consumer work")
+        steps = 1 + (steady.repeat_count if len(tasks) == 3 else 0)
+        def stages(task):
+            result = []
+            for v in task.stages:
+                factor = 1 if v.name in ("operand_load", "source_post_read") else scale
+                duration = v.duration_s * factor
+                occupancy = (v.duration_s if v.occupancy_s is None else v.occupancy_s) * factor
+                dram, prefix = dram_service(v, occupancy)
+                if pool_dram_bandwidth and dram is not None and v.name != "output_store":
+                    # Replace the old static DRAM share inside the read path;
+                    # otherwise its fixed reservation would prevent reclaim.
+                    # Preserve the full original L2 branch and its latency.
+                    memory = memory_paths[v.resource]
+                    l2, _ = memory.nodes
+                    old_base = max(n.transactions / n.service_capacity_per_s for n in memory.nodes)
+                    fraction = occupancy / (old_base * active_units)
+                    transactions = l2.transactions * fraction
+                    rate = l2.service_capacity_per_s / active_units
+                    occupancy = transactions / rate
+                    duration = max(occupancy, min(1.0, transactions) * l2.unloaded_latency_s
+                        + max(transactions - 1.0, 0.0) / rate)
+                result.append((v.name, duration, occupancy, dram, prefix))
+            return tuple(result)
+        value = steps, stages(first), stages(steady), stages(store)
+        profiles[key] = value
+        return value
+    if (any(not isinstance(p, PipelineTaskProgram) for p in plan.tasks)
+            or sorted(w for p in plan.tasks for w in p.physical_workers) != list(range(plan.worker_count))):
+        raise ValueError("source programs must cover every physical CTA worker exactly once")
+    by_sm = [[] for _ in range(active_units)]
+    for program in plan.tasks:
+        order = program.order * program.repeat_count + program.tail_order
+        jobs = tuple(profile(sequence) for index in order
+            for sequence in (program.patterns[index],) for _ in range(sequence.repeat_count))
+        for worker in program.physical_workers:
+            by_sm[worker % active_units].extend((i * plan.worker_count + worker, job)
+                for i, job in enumerate(jobs))
+    dram_work_by_job = {};expected_dram_total = 0.0
+    maximum = 0.0;residents = math.ceil(plan.worker_count / active_units)
+    ports = {"operand_load":"read", "operand_shared_ingress_bound":"shared",
+        "matrix":"tensor", "operand_shared_read":"shared", "operand_shared":"shared",
+        "output_shared":"shared", "output_store":"write", "source_entry_issue":"issue",
+        "matrix_preparation_issue":"issue", "source_post_read":"read",
+        "source_post_compute":"vector", "operand_copy_issue":"issue"}
+    grouped_profiles = {}
+    for ordered in by_sm:
+        jobs = tuple(job for _, job in sorted(ordered))
+        if not jobs:continue
+        # Run-length keys avoid repeatedly hashing long homogeneous CTA runs.
+        key = tuple((job, sum(1 for _ in run)) for job, run in itertools.groupby(jobs))
+        if key in grouped_profiles:
+            previous, count = grouped_profiles[key]
+            grouped_profiles[key] = previous, count + 1
+        else:grouped_profiles[key] = jobs, 1
+    batches = ((tuple(grouped_profiles.values()),) if pool_dram_bandwidth else
+        tuple(((jobs, count),) for jobs, count in grouped_profiles.values()))
+    for batch in batches:
+        expected_dram_busy = 0.0
+        if shared_dram_diagnostics is not None:
+            for jobs, multiplicity in batch:
+                for job, run in itertools.groupby(jobs):
+                    count = sum(1 for _ in run)
+                    if job not in dram_work_by_job:
+                        steps, first, steady, store = job
+                        def busy(stages):
+                            return math.fsum((m[0] if pool_dram_bandwidth else m.occupancy_s)
+                                for _,_,_,m,_ in stages if m is not None)
+                        dram_work_by_job[job] = busy(first) + (steps-1)*busy(steady) + busy(store)
+                    expected_dram_busy += count * multiplicity * dram_work_by_job[job]
+            expected_dram_total += expected_dram_busy
+        queue = [];next_job = [0]*len(batch);serial = 0;contexts = {};finished = 0.0;completed = 0
+        context_serial = 0
+        availability = {(group,port):0.0 for group in range(len(batch)) for port in ports.values()}
+        availability[0,"source_shared_dram"] = 0.0
+        memory_operations = {}
+        actual_dram_busy = 0.0
+        dram_pending = [];dram_weight = 0;dram_clock = 0.0;dram_at = 0.0
+        pooled_operations = {};dram_occupied_s = 0.0
+        def push(at, event, index, panel=0):
+            nonlocal serial
+            heapq.heappush(queue, (at, serial, event, index, panel));serial += 1
+        def finish_pooled(at, operation):
+            request = pooled_operations[operation]
+            if request["service_done"] and (request["name"] == "output_store" or request["latency_done"]):
+                if request["name"] != "output_store":
+                    push(max(at,request["baseline_finish"]),"finish:"+request["name"],
+                        request["context"],request["panel"])
+                del pooled_operations[operation]
+        def load_next(at, index):
+            context = contexts[index]
+            if context["next_load"] < context["steps"]:
+                panel = context["next_load"];context["next_load"] += 1
+                context["done"][panel] = set()
+                first = "operand_copy_issue" if "operand_copy_issue" in context["first"] else "operand_load"
+                push(at,"start:"+first,index,panel)
+        def panel_ready(at,index,panel):
+            context=contexts[index]
+            required={"operand_load"}
+            required.update(n for n in ("operand_shared_ingress_bound","operand_copy_issue")
+                if n in context["first"])
+            if required<=context["done"][panel]:
+                context["ready"].add(panel);prepare_ready(at,index)
+        def launch_prefetch(at,index):
+            context=contexts[index]
+            if context["launched"] or not context["entry_issue_done"] or not context["entry_data_done"]:return
+            context["launched"]=True
+            for _ in range(min(initial_panels,context["steps"])):load_next(at,index)
+        def advance_producer(at, index):
+            context = contexts[index]
+            if not source_producer or not context["issue_waiting"]:return
+            if context["pending"] > refill_matrix_wait_groups:return
+            if (context["next_load"] < context["steps"]
+                    and context["next_load"] - context["completed"] >= buffer_slots):return
+            load_next(at, index)
+            context["issue_waiting"] = False
+            context["control_panel"] += 1
+            prepare_ready(at, index)
+        def consume_ready(at, index):
+            context = contexts[index]
+            while context["pending"] < matrix_inflight_groups:
+                panel = context["consume"]
+                if source_producer and panel != context["control_panel"]:return
+                if panel == context["steps"] or panel not in context["ready"]:return
+                if "operand_shared_read" in context["first"]:read = "operand_shared_read"
+                elif "operand_shared" in context["first"]:read = "operand_shared"
+                else:read = None
+                if serialize_operand_reads:
+                    if read is None:context["read_done"].add(panel)
+                    elif panel not in context["read_started"]:
+                        context["read_started"].add(panel)
+                        push(at, "start:"+read, index, panel)
+                    if panel not in context["read_done"]:return
+                if panel not in context["prepared"]:return
+                context["pending"] += 1;context["consume"] += 1
+                push(at, "start:matrix", index, panel)
+                if not serialize_operand_reads:
+                    if read is None:context["read_done"].add(panel)
+                    else:push(at, "start:"+read, index, panel)
+        def prepare_ready(at, index):
+            context = contexts[index]
+            while context["prepare"] in context["ready"]:
+                panel = context["prepare"]
+                if source_producer and panel > context["control_panel"]:break
+                if "matrix_preparation_issue" in context["first"]:
+                    if context["preparing"] == preparation_slots:break
+                    context["preparing"] += 1;push(at,"start:matrix_preparation_issue",index,panel)
+                else:context["prepared"].add(panel)
+                context["prepare"] += 1
+            consume_ready(at,index)
+        def admit(at, group):
+            nonlocal context_serial
+            jobs, _ = batch[group]
+            if next_job[group] == len(jobs):return
+            job = next_job[group];next_job[group] += 1
+            index = context_serial;context_serial += 1;steps,first,steady,store = jobs[job]
+            contexts[index] = dict(steps=steps,first={n:(d,o,m,p) for n,d,o,m,p in first},
+                steady={n:(d,o,m,p) for n,d,o,m,p in steady},store={n:(d,o,m,p) for n,d,o,m,p in store},
+                consume=0,completed=0,pending=0,prepare=0,preparing=0,next_load=0,
+                control_panel=0,issue_waiting=False,
+                group=group,
+                launched=False,entry_issue_done=False,entry_data_done=entry_latency_s==0,
+                done={},ready=set(),prepared=set(),read_started=set(),read_done=set(),matrix_done=set())
+            if "source_entry_issue" in contexts[index]["first"]:push(at,"start:source_entry_issue",index)
+            else:
+                contexts[index]["entry_issue_done"]=True
+                if entry_latency_s:push(at+entry_latency_s,"finish:source_entry_data",index)
+                launch_prefetch(at,index)
+        for group,(jobs,_) in enumerate(batch):
+            for _ in range(min(residents,len(jobs))):admit(0.0,group)
+        while queue or dram_pending:
+            next_dram = (dram_at + max(0.0, dram_pending[0][0]-dram_clock)*dram_weight
+                if dram_pending else math.inf)
+            at = min(queue[0][0] if queue else math.inf,next_dram)
+            if pool_dram_bandwidth:
+                if dram_weight:
+                    elapsed = max(0.0,at-dram_at)
+                    dram_clock += elapsed/dram_weight;dram_occupied_s += elapsed
+                dram_at = at
+                if next_dram <= (queue[0][0] if queue else math.inf):
+                    deadline,_,weight,operation,endpoint = heapq.heappop(dram_pending)
+                    dram_clock = max(dram_clock, deadline)
+                    if endpoint == "last_transaction":
+                        push(at+pooled_operations[operation]["propagation"],
+                            "finish:source_dram_latency",operation)
+                    elif endpoint == "service":
+                        dram_weight -= weight
+                        pooled_operations[operation]["service_done"] = True
+                        finish_pooled(at,operation)
+                    else:raise ValueError("unknown pooled DRAM endpoint")
+                    continue
+            at,_,event,index,panel = heapq.heappop(queue)
+            if event == "finish:source_dram_latency":
+                pooled_operations[index]["latency_done"] = True;finish_pooled(at,index)
+                continue
+            if event == "start:source_shared_dram":
+                context_index, name, panel, baseline_finish, service, group = memory_operations.pop(index)
+                weight = batch[group][1]
+                if pool_dram_bandwidth:
+                    busy,last_packet,propagation = service
+                    pooled_operations[index] = dict(context=context_index,name=name,panel=panel,
+                        baseline_finish=baseline_finish,propagation=propagation,
+                        latency_done=False,service_done=False)
+                    if name != "output_store":
+                        heapq.heappush(dram_pending,(dram_clock+max(0.0,busy-last_packet),
+                            serial,weight,index,"last_transaction"));serial += 1
+                    heapq.heappush(dram_pending,(dram_clock+busy,serial,
+                        weight,index,"service"));serial += 1
+                    dram_weight += weight
+                else:
+                    busy = service.occupancy_s
+                    port = 0,service.resource
+                    start = max(at, availability[port])
+                    availability[port] = start + service.occupancy_s
+                    if name != "output_store":
+                        push(max(baseline_finish, start + service.duration_s),
+                            "finish:"+name, context_index, panel)
+                actual_dram_busy += busy * weight
+                continue
+            context = contexts[index]
+            group = context["group"]
+            action,name = event.split(":",1)
+            if action == "start":
+                table = context["store"] if name in ("output_shared","output_store",
+                    "source_post_read","source_post_compute") else (
+                    context["first"] if panel == 0 else context["steady"])
+                duration,occupancy,dram,prefix = table[name];port = group,ports[name]
+                start = max(at,availability[port]);availability[port] = start+occupancy
+                if name == "operand_copy_issue":
+                    # Transport may begin with the first issued copy, while
+                    # the full panel still needs all copy instructions issued.
+                    push(start,"start:operand_load",index,panel)
+                if source_producer and name == "matrix":
+                    push(start,"finish:source_matrix_issue",index,panel)
+                if dram is None:
+                    push(start+duration,"finish:"+name,index,panel)
+                else:
+                    operation = serial
+                    memory_operations[operation] = index, name, panel, start+duration, dram, group
+                    push(start+prefix,"start:source_shared_dram",operation)
+                    if name == "output_store":push(start+duration,"finish:"+name,index,panel)
+                if name == "source_entry_issue" and entry_latency_s:
+                    push(start+entry_latency_s,"finish:source_entry_data",index)
+                if name == "operand_load" and "operand_shared_ingress_bound" in table:
+                    push(start+ingress_latency_s,"start:operand_shared_ingress_bound",index,panel)
+            elif action == "finish":
+                if name == "source_matrix_issue":
+                    if panel != context["control_panel"] or context["issue_waiting"]:
+                        raise ValueError("source producer control order violated")
+                    context["issue_waiting"] = True;advance_producer(at,index)
+                elif name == "source_entry_issue":
+                    context["entry_issue_done"]=True;launch_prefetch(at,index)
+                elif name == "source_entry_data":
+                    context["entry_data_done"]=True;launch_prefetch(at,index)
+                elif name in ("operand_load","operand_shared_ingress_bound","operand_copy_issue"):
+                    context["done"][panel].add(name)
+                    panel_ready(at,index,panel)
+                elif name == "matrix_preparation_issue":
+                    context["prepared"].add(panel);consume_ready(at,index)
+                elif name in ("matrix","operand_shared_read","operand_shared"):
+                    (context["matrix_done"] if name == "matrix" else context["read_done"]).add(panel)
+                    if serialize_operand_reads and name != "matrix":consume_ready(at,index)
+                    if panel in context["matrix_done"] and panel in context["read_done"]:
+                        if panel != context["completed"]:raise ValueError("source accumulator order violated")
+                        context["completed"] += 1;context["pending"] -= 1
+                        if "matrix_preparation_issue" in context["first"]:context["preparing"] -= 1
+                        for collection in ("ready","prepared","read_done","matrix_done"):
+                            context[collection].remove(panel)
+                        context["read_started"].discard(panel)
+                        del context["done"][panel]
+                        if context["completed"] == context["steps"]:
+                            output = ("source_post_read" if "source_post_read" in context["store"] else
+                                "output_shared" if "output_shared" in context["store"] else "output_store")
+                            push(at,"start:"+output,index)
+                        else:
+                            if source_producer:advance_producer(at,index)
+                            else:load_next(at,index)
+                            prepare_ready(at,index)
+                elif name == "output_shared":push(at,"start:output_store",index)
+                elif name == "source_post_read":push(at,"start:source_post_compute",index)
+                elif name == "source_post_compute":
+                    output = "output_shared" if "output_shared" in context["store"] else "output_store"
+                    push(at,"start:"+output,index)
+                elif name == "output_store":
+                    finished = max(finished,at);completed += 1;del contexts[index];admit(at,group)
+                else:raise ValueError("unknown source stage")
+            else:raise ValueError("unknown source event")
+        if (any(next_job[group] != len(jobs) for group,(jobs,_) in enumerate(batch))
+                or completed != sum(len(jobs) for jobs,_ in batch) or memory_operations or pooled_operations):
+            raise ValueError("source CTA admission/completion incomplete")
+        if not math.isclose(actual_dram_busy, expected_dram_busy, rel_tol=1e-9, abs_tol=1e-15):
+            raise ValueError("source DRAM events did not conserve their physical service work")
+        if pool_dram_bandwidth and not math.isclose(dram_occupied_s,actual_dram_busy,
+                rel_tol=1e-9,abs_tol=1e-15):
+            raise ValueError("pooled source DRAM did not conserve shared busy time")
+        maximum = max(maximum,finished)
+    if shared_dram_diagnostics is not None:
+        physical_dram_work = (1 if pool_dram_bandwidth else active_units) * math.fsum(n.transactions / n.service_capacity_per_s
+            for memory in shared_dram_diagnostics for n in memory.nodes if n.resource_role == "dram")
+        if not math.isclose(expected_dram_total, physical_dram_work, rel_tol=1e-9, abs_tol=1e-15):
+            raise ValueError("source DRAM profiles did not conserve the input memory paths")
+    return maximum
 
 
 def _stage_predecessors(task, stage_index):

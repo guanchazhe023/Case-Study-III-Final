@@ -1,4 +1,4 @@
-"""Run one complete V1 Fast config in offline request-summary mode.
+"""Run a compiled Fast scenario with Midlayer timing in offline summary mode.
 
 Run from the checkout root with PYTHONPATH=. and the ordinary native vLLM
 environment. Supply a complete SimulationConfig, including requests and paths
@@ -57,8 +57,6 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("output", type=Path, help="New result directory")
     parser.add_argument("--keep-hops", action="store_true", help="Keep individual orbital hop observations")
-    parser.add_argument("--cache-estimates", action="store_true",
-                        help="Cache up to 4096 exact compute estimates per Cell for batches of at most 12 rows")
     parser.add_argument("--compress-trace", action="store_true", help="Store the communication log losslessly in compressed chunks")
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument("--share-cpu-imports", action="store_true", default=None,
@@ -81,6 +79,9 @@ def main():
             or any(cell.deployment != "colocated" for cell in cfg.cells)):
         parser.error("This summary requires Fast Mode, colocated Cells and no migrations")
     settings = describe_run(cfg)
+    settings.update(requested_compute_mode=cfg.compute_mode, compute_mode=cfg.compute_mode,
+                    detail_prediction_method="midlayer")
+    print("fast_mode uses compiled plans with native Midlayer kernel timing.", file=sys.stderr)
     settings.update(preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports,
                     compress_trace=args.compress_trace)
     for message in settings["warnings"]:
@@ -90,7 +91,7 @@ def main():
         settings["share_cpu_imports"] = sim.share_cpu_imports
         settings["routing_policy"] = sim.host.spec.routing_policy
         summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops,
-                                          cache_estimates=args.cache_estimates, compress_trace=args.compress_trace)
+                                          compress_trace=args.compress_trace)
         ready = perf_counter()
         result = sim.run()
         settings.update(timeline_granularity=result["measurement"]["timeline_granularity"],

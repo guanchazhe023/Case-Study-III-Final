@@ -1924,9 +1924,16 @@ class KimiInputBufferHistory:
 class SourceProgramCache:
     """Bounded run-local source programs; eviction resumes actual source execution."""
 
-    def __init__(self, max_entries=128):
+    def __init__(self, max_entries=128, *, glm_mtp_structural_reuse=False,
+                 glm_ordinary_structural_reuse=True):
         if type(max_entries) is not int or max_entries <= 0:
             raise ValueError("source program cache capacity must be a positive integer")
+        if type(glm_mtp_structural_reuse) is not bool:
+            raise TypeError("GLM MTP structural reuse must be an explicit boolean")
+        if type(glm_ordinary_structural_reuse) is not bool:
+            raise TypeError("ordinary GLM structural reuse must be an explicit boolean")
+        self.glm_mtp_structural_reuse = glm_mtp_structural_reuse
+        self.glm_ordinary_structural_reuse = glm_ordinary_structural_reuse
         self.max_entries = max_entries
         self.programs = OrderedDict()
         self.next_program_id = 0

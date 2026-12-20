@@ -241,7 +241,7 @@ class FastStartupTests(TestCase):
 
     def test_compressed_trace_matches_native_rows_across_chunks(self):
         from astermind.engine.comm.event_runtime import TickTrace
-        from astermind.engine.compute.fast_mode.summary import _PackedTickTrace
+        from astermind.engine.compute.offline.summary import _PackedTickTrace
         loop = NS(now_s=NS(ticks=0))
         plain, packed = TickTrace(loop), _PackedTickTrace(loop)
         for i in range(2050):

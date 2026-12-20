@@ -143,15 +143,15 @@
         ]
       }
     },
-    "container": "yxh_midlayer_serving_910b1",
-    "host": "910b-1",
+    "container": "capture-container-2",
+    "host": "capture-host-1",
     "logical_device_id": 0,
     "measurement_baseline_commit": "9889e8c4e72c3d4220d97b77aa07f682496d26ae",
     "owner": "kernel-accuracy-fusedmoe",
     "physical_device_id": 2,
     "raw_root": "profiler_output/microbench/ascend_910b/grouped_pair_k2880_stride_9889e8c4_20260908_r1",
     "run_command": "python grouped_pair_completion_runner.py --binary build_<campaign>/grouped_pair_completion --device-id 2 --owner kernel-accuracy-fusedmoe --baseline 9889e8c4e72c3d4220d97b77aa07f682496d26ae --run-id <campaign>-k2880-r<run> --run-index <index> --campaign <campaign>_k2880_stride",
-    "snapshot_path": "/gpfs/midlayer_yxh/execution_snapshots/fused_moe_k2880_pair_9889e8c4/source",
+    "snapshot_path": "/capture-workspace/execution_snapshots/fused_moe_k2880_pair_9889e8c4/source",
     "source_sha256": {
       "CMakeLists.txt": "0554663858fc8f465256a18aaac006f1db094f1209895f22a29e642c82530a0c",
       "README.md": "339cd869f938ad4f5d09ed2cd3d7747089506be2814c43c15b1f3d9cffafcb85",

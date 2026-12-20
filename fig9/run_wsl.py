@@ -104,7 +104,14 @@ def linux(*cmd,**kw):
 if not args.collect:
     print("Scratch directory",tmp,flush=True)
     linux("mkdir","-m","700",tmp)
-    with sp.Popen(["git","archive",rev,"astermind","examples/L3_Quick_Start","examples/native","tests","scripts/run_fast_offline.py"],cwd=root,stdout=sp.PIPE) as src:
+    # Exclude tracked deletions as well as overlaying edits. Otherwise stale
+    # modules from the archived release can still be discovered and imported.
+    excluded = []
+    if not (args.baseline_test or args.source_revision):
+        removed = sp.check_output(["git", "diff", "--diff-filter=D", "--no-renames", "--name-only", "-z",
+                                   rev, "--", "astermind", "tests"], cwd=root)
+        excluded = [":(exclude)" + name for name in removed.decode().split("\0") if name]
+    with sp.Popen(["git","archive",rev,"astermind","examples/L3_Quick_Start","examples/native","tests","scripts/run_fast_offline.py",*excluded],cwd=root,stdout=sp.PIPE) as src:
         linux("tar","-xf","-","-C",tmp,stdin=src.stdout)
         if src.wait(): raise RuntimeError("git archive failed")
     overlay=io.BytesIO()
@@ -165,7 +172,10 @@ if not args.collect:
         names+=sp.check_output(["git","ls-files","--others","--exclude-standard","-z",
                                "astermind","tests"],cwd=root).decode().split("\0")
         for name in ([] if args.baseline_test or args.source_revision else names):
-            if name.endswith(".py") and (root/name).is_file():
+            if ((name.endswith(".py") or name.endswith("/hardware_profiles.json")
+                 or name.startswith("astermind/engine/compute/upstream/")
+                 or name == "tests/scripts/compute_support_rejections.json")
+                    and (root/name).is_file()):
                 tar.add(root/name,arcname=name)
     linux("tar","-xf","-","-C",tmp,input=overlay.getvalue())
     run = ("python -m unittest discover -s tests/unit/runtime -p 'test_fast*.py'\n"
@@ -249,21 +259,35 @@ tar -czf fresh.tgz fresh"""
                "python -m unittest tests.unit.runtime.test_cell_startup")
     if args.count_events:
         run = run.replace("python profile_case.py ", "python profile_case.py --count-events ")
+    # The packaged WSL appliance can predate the current Uni3Sim C ABI.
+    # Compile the exact archived C source when the shipped library differs.
+    base = "astermind/engine/compute/upstream"
+    source = base + "/src/kernel/csrc/lru_sim.c"
+    linux("mkdir", "-p", tmp + "/" + base + "/build")
+    library = base + "/build/lru_sim.so"
+    src = linux("cat", tmp + "/" + source, stdout=sp.PIPE).stdout
+    packaged = linux("cat", "/opt/astermind/app/" + source, stdout=sp.PIPE).stdout
+    if src.replace(b"\r\n", b"\n") == packaged.replace(b"\r\n", b"\n"):
+        linux("cp", "/opt/astermind/app/" + library, tmp + "/" + library)
+    else:
+        # The stripped CPU appliance has no compiler. Keep its installed files intact.
+        binary = sp.check_output(["wsl.exe", "-d", "Ubuntu", "--exec", "bash", "-c",
+            """set -eu
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+gcc -O3 -shared -fPIC -x c - -o "$out"
+cat "$out" """], input=src)
+        linux("tee", tmp + "/" + library, input=binary, stdout=sp.DEVNULL)
     linux("bash","-c",f"""set -eu
 cd {tmp}
 export PATH=/opt/astermind/python/bin:/usr/bin:/bin PYTHONPATH=. PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ORBITServe_VLLM030_SOURCE=/opt/astermind/v030/source
 export ORBITServe_VLLM030_PYTHON=/opt/astermind/v030/bin/python LD_LIBRARY_PATH=/opt/astermind/python/lib:/opt/astermind/libdeps
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONHASHSEED=0 MKL_NUM_THREADS=1 VLLM_LOGGING_LEVEL=ERROR
-for file in astermind/engine/compute/upstream/src/kernel/csrc/lru_sim.c astermind/engine/comm/native_allocator.cc
-do
-    diff --strip-trailing-cr -q "$file" "/opt/astermind/app/$file"
-done
-for build in astermind/engine/compute/upstream/build astermind/engine/build
-do
-    mkdir -p "$build"
-    cp "/opt/astermind/app/$build/"*.so "$build/"
-done
+file=astermind/engine/comm/native_allocator.cc
+diff --strip-trailing-cr -q "$file" "/opt/astermind/app/$file"
+mkdir -p astermind/engine/build
+cp /opt/astermind/app/astermind/engine/build/*.so astermind/engine/build/
 python wsl_release.py
 {run}
 """)

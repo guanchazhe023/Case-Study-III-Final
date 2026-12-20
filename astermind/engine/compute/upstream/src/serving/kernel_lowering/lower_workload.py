@@ -285,6 +285,32 @@ _SOURCE_OBJECT_ATTRIBUTES = frozenset((
     "fa3_full_input_producers", "fa3_full_aot_input_producers",
     "source_topk_allocation_id", "source_topk_input_writer",
 ))
+_FA3_AOT_COPY_CLEAR_OBJECT_ATTRIBUTES = _SOURCE_OBJECT_ATTRIBUTES | frozenset((
+    "kv_lens", "model_input_kv_lens", "fa3_full_aot_used_key",
+))
+
+
+def _source_object_attributes(node):
+    """Keep current AOT payload values outside copy/fill KernelSpec keys.
+
+    The original source graph retains and validates these length arrays.
+    A copy is priced by its explicit bytes/link/direction/algorithm, and the
+    tail fill by its element count. Neither helper reads the copied values.
+    The prepare operator still consumes the current lengths in full.
+    """
+    attrs = node.attributes
+    if ("source_model_execution_version" in attrs
+            and attrs["source_model_execution_version"] == "vllm_0_30_0"
+            and "fa3_full_aot_component" in attrs and "source_component" in attrs
+            and ((node.kind is WorkloadKind.MEMCPY
+                and attrs["fa3_full_aot_component"] == "copy"
+                and attrs["source_component"] == "fa3_full_aot_copy")
+                or (node.kind is WorkloadKind.VECTOR
+                    and attrs["fa3_full_aot_component"] == "clear"
+                    and attrs["source_component"] == "fa3_full_aot_clear"))):
+        return _FA3_AOT_COPY_CLEAR_OBJECT_ATTRIBUTES
+    return _SOURCE_OBJECT_ATTRIBUTES
+
 # These fields bind the actual heterogeneous source's payload rows/views.
 # validate_heterogeneous_graph still validates scope/placement/transfers on
 # the original complete graph (these row/view records remain source evidence);
@@ -720,7 +746,7 @@ def _node_physical_attributes(node, routing_relabelling=None):
     # per-step object names and logical slot coordinates must not retain a
     # new template for identical math. Shapes, dtypes, layouts, q/kv lengths
     # and all semantic memory/launch attributes remain in the exact key.
-    for name in _SOURCE_OBJECT_ATTRIBUTES:
+    for name in _source_object_attributes(node):
         if name in attributes:
             attributes.pop(name)
     if (node.kind is WorkloadKind.FLASH_ATTN
@@ -944,7 +970,7 @@ class KernelLoweringMemo:
         if (type(frame) is not _ForwardModuleFrame or parent.node_id not in frame.node_templates
                 or frame.node_templates[parent.node_id] is not parent):
             return _logical_node_contract(node)
-        ignored = _SOURCE_OBJECT_ATTRIBUTES
+        ignored = _source_object_attributes(node)
         if is_heterogeneous_moe(node):
             ignored = ignored | _HETEROGENEOUS_SOURCE_BINDING_ATTRIBUTES
         # Fused/collective provenance has its own graph validation/recipes.
@@ -1010,11 +1036,12 @@ class KernelLoweringMemo:
             values.append(node.rank)
         referents = tuple(values)
         key = tuple(id(value) for value in referents)
+        ignored = _source_object_attributes(node)
         if key in self._source_contracts:
             _, expected, contract = self._source_contracts[key]
             position = 0
             for name, value in node.attributes.items():
-                if name in _SOURCE_OBJECT_ATTRIBUTES or (node.kind is WorkloadKind.COLLECTIVE and name == "moe_invocation_id"):
+                if name in ignored or (node.kind is WorkloadKind.COLLECTIVE and name == "moe_invocation_id"):
                     continue
                 if (position == len(expected) or name is not expected[position][0]
                         or value is not expected[position][1]):
@@ -1026,7 +1053,7 @@ class KernelLoweringMemo:
                     self._retain_source_value(self._source_node_contracts, identity, (weakref.ref(node), contract))
                     return contract
         physical = tuple((name, value) for name, value in node.attributes.items()
-            if name not in _SOURCE_OBJECT_ATTRIBUTES
+            if name not in ignored
             and not (node.kind is WorkloadKind.COLLECTIVE and name == "moe_invocation_id"))
         # Only a miss needs to prove immutability. Every hot-key referent
         # is already kept alive by the successful proof's cache entry.
@@ -1056,8 +1083,9 @@ class KernelLoweringMemo:
                     or any(not self._immutable_source_value(value)
                         for value in (node.pool_name, node.dtype, node.variant, node.rank))):
                 return None
+            ignored = _source_object_attributes(node)
             physical = tuple((key, value) for key, value in node.attributes.items()
-                if key not in _SOURCE_OBJECT_ATTRIBUTES
+                if key not in ignored
                 and not (node.kind is WorkloadKind.COLLECTIVE and key == "moe_invocation_id"))
             if any(type(key) is not str or not self._immutable_source_value(value)
                     for key, value in physical):
@@ -1069,7 +1097,8 @@ class KernelLoweringMemo:
             if target not in by_name:
                 continue  # MoE remains on its ordinary current-record path.
             node = by_name[target]
-            physical = tuple(name for name in attributes if name not in _SOURCE_OBJECT_ATTRIBUTES
+            ignored = _source_object_attributes(node)
+            physical = tuple(name for name in attributes if name not in ignored
                 and not (node.kind is WorkloadKind.COLLECTIVE and name == "moe_invocation_id"))
             if not shapes and not physical:
                 continue
@@ -1633,7 +1662,7 @@ def _ep_verifier_functions():
         "_symbolic_kimi_parallel_projection",
         "_reuse_ep_native_frame_recipe", "_native_plan_binding_layout", "_explicit_source_expert_specs",
         "_flash_attn_specs", "_source_flash_attn_specs", "_fused_moe_specs", "_logical_node_contract", "_fused_moe_routing_relabelling",
-        "_node_physical_attributes", "_native_lowering_group_key")
+        "_node_physical_attributes", "_source_object_attributes", "_native_lowering_group_key")
     if any(name not in globals() for name in names):
         return None
     functions = tuple(globals()[name] for name in names)
@@ -1647,7 +1676,8 @@ def _ep_verifier_functions():
             return None
         functions += (vars(ParallelConfig)[name].fget,)
     functions += (HWSpec.source_contract_supported, canonical_hardware_id,
-        worker_role_phase, worker_role_operator_group, _normalize_worker_role)
+        worker_role_phase, worker_role_operator_group, _normalize_worker_role,
+        KernelLoweringMemo.lower, KernelPlan.bind_kernel_specs, KernelCall.with_kernel_spec)
     if any(type(function) is not FunctionType for function in functions):
         return None
     return functions
@@ -2948,19 +2978,62 @@ def _target_sparse_indexer_spec(
         shape = node.shape
         if node.variant in ("dsv4_indexer_prefill", "dsv4_indexer_decode"):
             attributes["context_parallel_size"] = context_parallel_size
+        else:
+            for name in ("mathematical_program", "context_parallel_size", "skip_topk_buffer_clear",
+                    "num_speculative_tokens", "decode_threshold",
+                    "clean_logits", "indexer_topk_backend", "model_execution_version",
+                    "source_block_size", "source_block_table_inner_stride", "source_candidate_blocks",
+                    "source_context_lens_layout", "source_cost_model", "source_decode_layout",
+                    "source_deepgemm_snapshot", "source_indexer_input_stage", "source_indices",
+                    "source_input_layout", "source_kv_cache_layout", "source_max_model_len",
+                    "source_num_sms", "source_q_scale", "source_schedule_metadata",
+                    "source_schedule_shape", "source_tie_refinement_policy",
+                    "source_parallel_mode", "source_dense_mha_metadata_layer", "source_topk_clear_state",
+                    "source_prefill_chunks", "source_chunk_policy", "source_sm_budget"):
+                if name in node.attributes:
+                    attributes[name] = node.attributes[name]
     else:
         raise ValueError(
             f"unknown DSA indexer variant: {node.variant!r}")
-    if HWSpec.source_contract_supported("multistage_attention_indexer_unbound_source_math", hardware_id) and node.variant != "dsa_index_reuse":
+    if node.variant != "dsa_index_reuse" and (node.variant.startswith("dsa_")
+            or HWSpec.source_contract_supported("multistage_attention_indexer_unbound_source_math", hardware_id)):
         # An indexer comprises multiple dependent physical kernels. Its
         # logical arithmetic is valid without a single aggregate launch;
         # prepared stage recipes bind through the KernelCall sidecar.
         # Neither the TopK stage alone nor another GPU's recipe can stand
         # in for this whole operator.
-        return KernelSpec(kind=KernelKind.SPARSE_ATTN_INDEXER,
+        if "source_cost_model" in attributes and attributes["source_cost_model"] is not None:
+            budget = attributes["source_sm_budget"]
+            sms = hardware.num_compute_units
+            if budget == "h200_132_sm_declared_v1":
+                if sms != 132:
+                    raise NotImplementedError("declared DSA SM budget applies only to H200 132-SM HWSpec")
+            elif budget != "actual_hwspec_num_compute_units":
+                raise ValueError("DSA source SM budget must be actual HWSpec or the declared H200 132-SM domain")
+            attributes["source_num_sms"] = sms
+            attributes["source_schedule_shape"] = (sms + 1, 2)
+        if ("source_cost_model" in attributes
+                and attributes["source_cost_model"] == "vllm_0_30_bounded_stage_roofline_v1"
+                and node.variant in ("dsa_indexer_decode", "dsa_indexer_mixed")):
+            decode_rows = sum(q for q, phase in zip(node.attributes["q_lens"],
+                node.attributes["request_phases"], strict=True) if phase == "decode")
+            source_shape = {"batch": decode_rows, "next_n": 1, "rows": sum(node.attributes["q_lens"]),
+                "num_decode_tokens": decode_rows,
+                "num_prefill_tokens": sum(node.attributes["q_lens"]) - decode_rows,
+                "num_heads": node.shape["num_query_heads"], "head_dim": node.shape["head_dim"],
+                "block_size": attributes["source_block_size"],
+                "max_model_len": attributes["source_max_model_len"], "topk": attributes["topk_capacity"]}
+            from src.kernel.launch_config.select_launch_config import dsa_decode_topk_source_route
+            recipe = select_workload_source_launch_recipe(hardware_id, source_shape, "fp8", node.variant,
+                {**attributes, "source_component": "vllm_0_30_sparse_attn_indexer"}, hardware)
+            route = dsa_decode_topk_source_route(hardware_id, recipe)
+            attributes["source_topk_route"] = route
+            attributes["source_topk_cluster_size"] = route["cluster"]
+        spec = KernelSpec(kind=KernelKind.SPARSE_ATTN_INDEXER,
             hardware_id=hardware_id, shape=shape, dtype=node.dtype,
             variant=node.variant, attributes=attributes, launch=None,
             execution_support="unsupported", unsupported_reason="launch_selector_unavailable")
+        return spec
     return _selected_target_compute_spec(
         node, hardware_id, hardware, KernelKind.SPARSE_ATTN_INDEXER,
         node.variant, shape, attributes)
@@ -2983,12 +3056,50 @@ def _target_sparse_attention_spec(
         name: node.attributes[name]
         for name in attribute_names
     }
-    if ("mathematical_program" in node.attributes and node.attributes["mathematical_program"]
-            == "vllm_0_30_dspark_swa_noncausal_softmax_v1"):
-        attributes.update(mathematical_program=node.attributes["mathematical_program"],
-            num_speculative_tokens=node.attributes["num_speculative_tokens"])
-        return KernelSpec(KernelKind.SPARSE_ATTN,hardware_id,node.shape,dtype=node.dtype,variant=node.variant,
-            attributes=attributes,launch=None,execution_support="unsupported",unsupported_reason="launch_selector_unavailable")
+    for name in ("mathematical_program", "num_speculative_tokens", "decode_threshold",
+            "reused_selection_kv_lens"):
+        if name in node.attributes:
+            attributes[name] = node.attributes[name]
+    source_enabled = ("source_cost_model" in node.attributes and node.attributes["source_cost_model"]
+        == "vllm_0_30_bounded_stage_roofline_v1")
+    if "source_cost_model" in node.attributes and node.attributes["source_cost_model"] is not None:
+        if not source_enabled:
+            # Normalizing an unknown non-None cost model to None would drop the
+            # explicit program and silently fall back to aggregate math; fail here
+            # at the real WorkloadNode entry instead.
+            raise ValueError(f"unknown DSA sparse source_cost_model: {node.attributes['source_cost_model']!r}")
+        if node.attributes["source_tie_refinement_policy"] != "capacity_bound":
+            raise ValueError("DSA sparse source_cost_model requires its explicit tie refinement policy")
+    if source_enabled:
+        heads, dim = node.shape["num_query_heads"], node.shape["qk_head_dim"]
+        strides = tuple(node.attributes["source_query_strides_bytes"])
+        offset = node.attributes["source_query_offset_bytes"]
+        layout = node.attributes["source_q_input_layout"]
+        backing = node.attributes["source_q_backing_heads"]
+        if layout == "caller_padded_head_backing":
+            if (type(backing) is not int or backing != -(-heads // 64) * 64
+                    or strides != (backing * dim * 2, dim * 2, 2)
+                    or offset % 16):
+                raise ValueError("DSA sparse source query backing disagrees with its actual view strides/alignment")
+        elif layout == "contiguous_unpadded":
+            if (backing != heads or strides != (heads * dim * 2, dim * 2, 2)
+                    or (heads % 64 == 0 and offset % 16)):
+                raise ValueError("DSA sparse source query disagrees with its actual view strides/alignment")
+        else:
+            raise ValueError(f"unknown DSA sparse Q input layout: {layout!r}")
+        for name in ("model_execution_version", "source_attention_backend", "source_block_size",
+                "source_block_stride_rows", "source_cost_model", "source_extra_cache",
+                "source_flashmla_snapshot", "source_hisparse", "source_index_inputs_layout",
+                "source_index_remap_state", "source_index_remap_stream", "source_kv_cache_layout",
+                "source_metadata_layout", "source_parallel_mode", "source_q_backing_heads",
+                "source_q_input_layout", "source_attn_sink", "tensor_iterator_source",
+                "source_tie_refinement_policy"):
+            attributes[name] = node.attributes[name]
+        attributes["source_component"] = "vllm_0_30_flashmla_sparse_bf16"
+    if node.variant.startswith("dsa_") or "mathematical_program" in attributes or source_enabled:
+        return KernelSpec(KernelKind.SPARSE_ATTN, hardware_id, node.shape, dtype=node.dtype,
+            variant=node.variant, attributes=attributes, launch=None,
+            execution_support="unsupported", unsupported_reason="launch_selector_unavailable")
     if node.variant == "dsv4_sparse_decode":
         # The per-request split-KV plan is a hardware launch decision owned
         # by the launch package (H200 vector_launch); Serving lowering
@@ -5511,6 +5622,8 @@ def _validate_pd_kv_transfer_node(
         "num_key_value_heads",
     }
     compressed = attributes["attention_layout"] in ("mla", "dsa_mla") if "attention_layout" in attributes else False
+    if "participant_nic_ids" in attributes:
+        required.add("participant_nic_ids")
     if compressed:
         required |= {"model_num_key_value_heads", "compressed_dim", "index_head_dim", "full_indexer_layers",
             "source_context_parallel_size", "destination_context_parallel_size"}
@@ -5541,16 +5654,6 @@ def _validate_pd_kv_transfer_node(
             "pools, not FFN pools")
     if attributes["destination_rank"] not in destination_pool.ranks:
         raise ValueError("PD KV transfer destination rank disagrees with deployment config")
-    rank_pairs = pd_kv_transfer_rank_pairs(
-        source_pool,
-        destination_pool,
-        attributes["num_key_value_heads"],
-        source_data_parallel_rank=source_pool.logical_rank_for_physical_rank(node.rank) // (
-            source_pool.parallel_plan.config.worker_count // source_pool.parallel_plan.config.data_parallel_size),
-        destination_data_parallel_rank=destination_pool.logical_rank_for_physical_rank(attributes["destination_rank"]) // (
-            destination_pool.parallel_plan.config.worker_count // destination_pool.parallel_plan.config.data_parallel_size),
-        attention_layout=attributes["attention_layout"],
-    )
     routes = tuple(
         route for route in deployment.routes
         if route.payload == "kv"
@@ -5562,6 +5665,23 @@ def _validate_pd_kv_transfer_node(
             "PD KV transfer requires exactly one configured route: "
             f"{source_pool.name!r}->{destination_pool.name!r}")
     route = routes[0]
+    from src.serving.workload.kv_transfer_workload import pd_transfer_node_nic_ids
+    declared_nics = tuple(attributes["participant_nic_ids"]) if "participant_nic_ids" in attributes else ()
+    expected_nics = pd_transfer_node_nic_ids(source_pool, destination_pool, route,
+        node.rank, attributes["destination_rank"])
+    if declared_nics != expected_nics:
+        raise ValueError("PD transfer node-port identities disagree with placement")
+    rank_pairs = pd_kv_transfer_rank_pairs(
+        source_pool,
+        destination_pool,
+        attributes["num_key_value_heads"],
+        source_data_parallel_rank=source_pool.logical_rank_for_physical_rank(node.rank) // (
+            source_pool.parallel_plan.config.worker_count // source_pool.parallel_plan.config.data_parallel_size),
+        destination_data_parallel_rank=destination_pool.logical_rank_for_physical_rank(attributes["destination_rank"]) // (
+            destination_pool.parallel_plan.config.worker_count // destination_pool.parallel_plan.config.data_parallel_size),
+        attention_layout=attributes["attention_layout"],
+        kv_transport_scope=route.kv_transport_scope,
+    )
     if source_pool.hardware_id != destination_pool.hardware_id and (
             route.link != "infiniband" or route.backend != "analytical_roofline_v1"):
         raise ValueError("cross-hardware KV requires a declared analytical InfiniBand route")
@@ -5639,7 +5759,7 @@ def _validate_pd_kv_transfer_node(
         "destination_rank": destination_rank,
         "ring_order": (),
         "reduction": None,
-        "resource_id": route.resource_id,
+        "resource_id": route.physical_resource_id(rank_pair.destination_logical_rank),
         "destination_pool": destination_pool.name,
         "rank_mapping": "replicated_mla_cache" if compressed else "kv_head_overlap",
         "source_logical_rank": rank_pair.source_logical_rank,
@@ -9243,25 +9363,20 @@ def _unbound_bf16_expert_math_domain(node, hardware_id):
             "routing_weight_dtype", "expert_parameter_layout"}.issubset(node.attributes)
         and node.attributes["model_execution_version"] in ("vllm_0_11_0", "vllm_0_30_0")
         and node.attributes["launch_policy"] == "analytical_launch"
-        # The existing0.30 grouped mathematical program also consumes the
-        # declared DP/SP expert group. Graph validation proves its complete
-        # gather/route/ownership/combine ports before this source is lowered.
+        # Useful expert math consumes the already validated per-rank routing
+        # and exact linear ownership, including ordinary TP/EP groups >2.
+        # DP/SP collectives retain their separate graph validation; they are
+        # not prerequisites for an ordinary single-replica expert group.
         and (node.attributes["expert_parallel_size"] in (1, 2)
             or node.attributes["model_execution_version"] == "vllm_0_30_0"
             and type(node.attributes["expert_parallel_size"]) is int
             and node.attributes["expert_parallel_size"] > 2
             and not {"source_moe_config", "source_routing", "source_batch_invariant", "source_has_expert_map"}.intersection(node.attributes)
-            and (
-                {"source_dp_logical_rows", "source_dp_request_rows", "source_dp_lane_rows",
-                 "source_dp_row_order", "source_tensor_parallel_size", "source_padding_routing"}.issubset(node.attributes)
-                and node.attributes["source_padding_routing"] == "declared_routing_for_physical_rows_including_padding_not_observed_topk"
-                # Qwen3-30B-A3B rank-local EP presents the same grouped BF16
-                # math with prepared top-k ports and no DP padding metadata.
-                or "source_dp_logical_rows" not in node.attributes
-                and node.attributes["expert_parallel_size"] in (4, 8, 16)
-                and node.attributes.get("expert_placement_strategy") == "linear"
-                and tuple(node.shape.get(key) for key in ("experts", "topk", "hidden", "intermediate"))
-                    == (128, 8, 2048, 768)))
+            and (not {"source_dp_logical_rows", "source_dp_request_rows", "source_dp_lane_rows",
+                    "source_dp_row_order", "source_tensor_parallel_size", "source_padding_routing"}.intersection(node.attributes)
+                or {"source_dp_logical_rows", "source_dp_request_rows", "source_dp_lane_rows",
+                    "source_dp_row_order", "source_tensor_parallel_size", "source_padding_routing"}.issubset(node.attributes)
+                and node.attributes["source_padding_routing"] == "declared_routing_for_physical_rows_including_padding_not_observed_topk"))
         and node.attributes["routing_weight_dtype"] == "fp32"
         and node.attributes["expert_parameter_layout"] == "unquantized_checkpoint_expert_major_nk"
         and "graph_runtime_mode" not in node.attributes)
@@ -9269,6 +9384,26 @@ def _unbound_bf16_expert_math_domain(node, hardware_id):
 
 def _explicit_source_expert_specs(node, hardware_id, hardware, routing_relabelling=None):
     """Emit the same expert-axis representative that names the memo key."""
+    if "bf16_expert_model" in node.attributes:
+        if (node.attributes["bf16_expert_model"] != "triton_reference" or hardware.prepared_moe_operand_resources is None
+                or node.dtype != "bf16" or node.attributes["model_execution_version"] != "vllm_0_30_0"
+                or node.attributes["source_component"] != "symbolic_unquantized_experts"
+                or node.attributes["launch_policy"] != "analytical_launch"
+                or node.attributes["expert_parallel_size"] != 2
+                or node.attributes["routing_weight_dtype"] != "fp32"
+                or not 0 < node.shape["tokens"] <= 32768):
+            raise ValueError("declared BF16 expert reference requires its single-chunk0.30 EP2 source")
+        # A declared reference uses the existing source factory. The router
+        # has already produced weights/IDs and remains a separate call.
+        # Keeping every expert stage also restores each Host enqueue removed
+        # from the independent fused-experts wrapper prepare measurement.
+        source = {**node.attributes, "source_moe_config": "bundled_or_default",
+            "source_routing": "softmax", "source_batch_invariant": False,
+            "source_has_expert_map": True, "source_input_layout": "contiguous_aligned_16",
+            "source_topk_id_dtype": "int32", "source_router_state": "prepared_topk_weights_and_ids",
+            "routed_weight_dtype": "bf16", "routed_scaling_factor": 1.0, "weight_group_size": 0,
+            "routing_input_dtype": "bf16", "tensor_iterator_source": "pytorch_2_13_sm90"}
+        return _fused_moe_specs(node.with_attributes(source), hardware_id, hardware, routing_relabelling)
     if "symbolic_zero_extent_parameter_roles" in node.attributes:
         if (node.attributes["owned_experts"] or sum(node.attributes["local_tokens_per_expert"])
                 or node.attributes["model_execution_version"] != "vllm_0_30_0"):
@@ -9913,6 +10048,22 @@ def _bind_plan_source_launch_inputs(plan, inputs, hardware_by_id, graph):
         plan.block_repeats, memory_context=plan.memory_context)
 
 
+def _validate_dspark_pool_domain(pool, deployment, hardware):
+    config = pool.parallel_plan.config
+    if (not hardware.supports_source_contract("vllm_0_30_symbolic_mhc") or deployment.mode != "colocated"
+            or config.tensor_parallel_size not in (1, 2, 4, 8) or config.enable_expert_parallel
+            or any(value != 1 for value in (config.pipeline_parallel_size,
+                config.data_parallel_size, config.context_parallel_size, config.sequence_parallel_size))):
+        raise NotImplementedError("DSpark complete noncausal source outside H200 standalone eager TP1/2/4/8 without EP/DP/PP/SP/CP; Goal05 pricing remains unbound")
+
+
+def _is_dspark_source_node(node):
+    return ("source_dspark_standalone" in node.attributes or "source_v4_aux_capture" in node.attributes
+        or node.variant == "vllm_gpu_v2_store_drafts" or node.kind is WorkloadKind.ELEMENTWISE
+        and "source_component" in node.attributes
+        and node.attributes["source_component"] == "vllm_0_30_RequestState_draft_constructor")
+
+
 def lower_workload(
     graph: WorkloadGraph,
     deployment: DeploymentPlan,
@@ -9968,6 +10119,17 @@ def lower_workload(
     gqa_source = any("source_component" in node.attributes
         and node.attributes["source_component"] == "symbolic_gqa_mathematical" for node in graph.nodes)
     block_fp8_checkpoint = _dsv3_block_fp8_checkpoint(graph, target_contract)
+    # Reject an unbound DSpark deployment at its own owner boundary before
+    # ordinary V4 pipeline/EP validators interpret its different source DAG.
+    dspark_pools = set()
+    for source_node in graph.nodes:
+        if _is_dspark_source_node(source_node) and source_node.pool_name not in dspark_pools:
+            if source_node.pool_name not in deployment.worker_pools:
+                raise ValueError(f"workload node references unknown pool {source_node.pool_name!r}")
+            source_pool = deployment.worker_pools[source_node.pool_name]
+            _validate_dspark_pool_domain(source_pool, deployment,
+                require_hardware(source_pool.hardware_id, hardware_by_id))
+            dspark_pools.add(source_node.pool_name)
     _validate_tp1_pipeline_graph(graph, deployment)
     _validate_tp2_pp2_pipeline_graph(graph, deployment)
     _validate_glm_mtp_dp_expert_graph(graph, deployment)
@@ -10059,16 +10221,7 @@ def lower_workload(
         hardware = require_hardware(hardware_id, hardware_by_id)
         current_dspark_specs = None
         dspark_typed_role_key = None
-        if ("source_dspark_standalone" in node.attributes or "source_v4_aux_capture" in node.attributes
-                or node.variant == "vllm_gpu_v2_store_drafts" or node.kind is WorkloadKind.ELEMENTWISE
-                and "source_component" in node.attributes
-                and node.attributes["source_component"] == "vllm_0_30_RequestState_draft_constructor"):
-            config = pool.parallel_plan.config
-            if (not hardware.supports_source_contract("vllm_0_30_symbolic_mhc") or deployment.mode != "colocated"
-                    or config.tensor_parallel_size not in (1, 2, 4, 8) or config.enable_expert_parallel
-                    or any(value != 1 for value in (config.pipeline_parallel_size,
-                        config.data_parallel_size, config.context_parallel_size, config.sequence_parallel_size))):
-                raise NotImplementedError("DSpark complete noncausal source outside H200 standalone eager TP1/2/4/8 without EP/DP/PP/SP/CP; Goal05 pricing remains unbound")
+        if _is_dspark_source_node(node):
             current_dspark_specs = _dspark_typed_math_specs(node, hardware_id)
             if current_dspark_specs is not None and all("mathematical_program" in spec.attributes
                     and spec.attributes["mathematical_program"] == "vllm_0_30_dspark_typed_role_bytes_v1"
@@ -10447,6 +10600,13 @@ def lower_workload(
                         or node.attributes["symbolic_scale_layout"] != "logical_group128_fp32"
                         or node.attributes["symbolic_workspace_complete"] is not False):
                     raise ValueError("symbolic block-FP8 linear requires its logical FP32-scale source")
+                glm_fp8_source = (target_contract == "glm_moe_dsa_vllm_0_30_0_logical_v1"
+                    or ("model_source_profile" in node.attributes
+                        and node.attributes["model_source_profile"] == "vllm_0_30_v32_fp8_sync_explicit_allreduce"
+                        and _symbolic_glm_pcp_projection(node, pool)))
+                if (glm_fp8_source and HWSpec.source_contract_supported(
+                        "h200_partial_source_programs", hardware_id)):
+                    return _gemm_node_specs(node, hardware_id, hardware)
                 if portable_v3 or (hardware.supports_source_contract("glm_fp8_weight_only_roofline")
                         and node.attributes.get("model_source_profile") == "vllm_0_30_v32_fp8_sync_explicit_allreduce"):
                     return (KernelSpec(kind=KernelKind.GEMM, hardware_id=hardware_id, shape=node.shape,
@@ -10835,6 +10995,16 @@ def lower_workload(
                     {name: node.attributes[name] for name in names}),)
             if ("source_component" in node.attributes and node.attributes["source_component"] in (
                     "vllm_0_30_symbolic_dsa_indexer", "vllm_0_30_symbolic_dsa_sparse")):
+                if "source_cost_model" in node.attributes and node.attributes["source_cost_model"] is not None:
+                    if node.attributes["source_cost_model"] != "vllm_0_30_bounded_stage_roofline_v1":
+                        # Normalizing an unknown non-None cost model to None
+                        # would drop the explicit program and silently fall
+                        # back to aggregate math; fail here at the real
+                        # WorkloadNode entry instead.
+                        raise ValueError(
+                            f"unknown DSA source_cost_model: {node.attributes['source_cost_model']!r}")
+                    if node.attributes["source_tie_refinement_policy"] != "capacity_bound":
+                        raise ValueError("DSA source_cost_model requires its explicit tie refinement policy")
                 if (not unbound_target_source and not _symbolic_glm_pcp_projection(node, pool)
                         and not hardware.supports_source_contract(node.attributes["source_component"])) or node.kind is not WorkloadKind.EAGER_ATTN:
                     raise NotImplementedError("symbolic DSA suffix currently requires H200 source")
@@ -10843,17 +11013,10 @@ def lower_workload(
                 if node.attributes["source_component"] == "vllm_0_30_symbolic_dsa_indexer":
                     if node.variant not in ("dsa_indexer_decode", "dsa_indexer_prefill", "dsa_indexer_mixed"):
                         raise ValueError("symbolic DSA indexer requires its single-token decode source")
-                    names = ("causal", "score_accumulator_dtype", "score_function", "cache_layout", "cache_quantization",
-                        "q_lens", "kv_lens", "request_phases", "topk_capacity", "topk_index_dtype", "topk_sentinel",
-                        "mathematical_program", "context_parallel_size", "skip_topk_buffer_clear")
                     kind = KernelKind.SPARSE_ATTN_INDEXER
                 else:
                     if node.variant not in ("dsa_sparse_decode", "dsa_sparse_prefill", "dsa_sparse_mixed"):
                         raise ValueError("symbolic DSA sparse attention requires its BF16 decode source")
-                    names = ("causal", "indexer_type", "kv_layout", "kv_dist", "q_lens", "kv_lens",
-                        "selected_kv_lens", "topk_capacity", "topk_index_dtype")
-                    if node.variant != "dsa_sparse_decode" or "mathematical_program" in node.attributes:
-                        names += ("mathematical_program",)
                     kind = KernelKind.SPARSE_ATTN
                 if node.variant in ("dsa_indexer_prefill", "dsa_indexer_mixed", "dsa_sparse_prefill", "dsa_sparse_mixed"):
                     source = node.attributes["prefill_attention_source"]
@@ -10868,14 +11031,10 @@ def lower_workload(
                             or any(value != 1 for value in (config.sequence_parallel_size,
                                 config.context_parallel_size, config.data_parallel_size))))):
                         raise NotImplementedError("DSA source requires TP1/8 PP/SP/CP/DP1 and EP-off or EP8")
-                if "mathematical_program" in node.attributes and node.attributes["mathematical_program"] in (
-                        "dsa_weighted_relu_specdecode_v1", "bf16_latent_specdecode_v1"):
-                    names += ("num_speculative_tokens", "decode_threshold")
-                if "reused_selection_kv_lens" in node.attributes:
-                    names += ("reused_selection_kv_lens",)
-                return (KernelSpec(kind=kind, hardware_id=hardware_id, shape=node.shape,
-                    dtype=node.dtype, variant=node.variant, attributes={name: node.attributes[name] for name in names},
-                    launch=None, execution_support="unsupported", unsupported_reason="launch_selector_unavailable"),)
+                if kind is KernelKind.SPARSE_ATTN_INDEXER:
+                    return (_target_sparse_indexer_spec(node, hardware_id, hardware,
+                        pool.parallel_plan.config.context_parallel_size),)
+                return (_target_sparse_attention_spec(node, hardware_id, hardware),)
             if ("source_component" in node.attributes and node.attributes["source_component"] in (
                     "vllm_0_30_symbolic_v4_inverse_rope", "vllm_0_30_symbolic_v4_grouped_output")):
                 if not hardware.supports_source_contract(node.attributes["source_component"]):
@@ -12330,8 +12489,15 @@ def _glm_decode_bind_plan(binding, owner, graph, deployment, hardware_by_id, mem
     representatives, calls, bases = layout
     groups, physical, current_representatives, validated = {}, {}, {}, set()
     retained = []
+    from src.serving.workload.traced_glm_mtp import _GLMMTP5SourceProgram
     for node in binding.dynamic_nodes:
-        if node.kind not in (WorkloadKind.GATHER, WorkloadKind.EAGER_ATTN, WorkloadKind.FUSED_MOE,
+        mtp_vector = (type(owner) is _GLMMTP5SourceProgram and node.kind is WorkloadKind.VECTOR
+            and node.variant == 'vllm_mtp_eager'
+            and node.attributes['source_component'] == 'vllm_0_30_symbolic_mtp_eager'
+            and node.attributes['model_execution_version'] == 'vllm_0_30_0'
+            and ('source_geometry_program' not in node.attributes
+                or node.attributes['source_geometry_program'] == 'vllm_0_30_torch_2_13_cuda_source'))
+        if not mtp_vector and node.kind not in (WorkloadKind.GATHER, WorkloadKind.EAGER_ATTN, WorkloadKind.FUSED_MOE,
                 WorkloadKind.FLASH_ATTN, WorkloadKind.KV_UPDATE):
             return None
         hardware_id = deployment.worker_pools[node.pool_name].hardware_id
@@ -12377,19 +12543,27 @@ def _glm_decode_bind_plan(binding, owner, graph, deployment, hardware_by_id, mem
         name, = call.source_node_ids
         if name not in specs:
             specs[name] = []
-        specs[name].append(call.kernel_spec)
-    updates = {}
+        specs[name].append(call)
+    updates, call_updates = {}, {}
     for node, targets in groups.values():
         current = specs[node.node_id]
         for target in set(targets):
             if target not in calls or len(calls[target]) != len(current):
                 return None
-            for call, spec in zip(calls[target], current, strict=True):
+            for call, refreshed_call in zip(calls[target], current, strict=True):
+                spec = refreshed_call.kernel_spec
                 if (spec.kind is not call.kernel_spec.kind or spec.variant != call.kernel_spec.variant
                         or spec.hardware_id != call.kernel_spec.hardware_id
                         or spec.transfer is not None or call.kernel_spec.transfer is not None):
                     return None
                 updates[call.call_id] = spec
+                if type(owner) is _GLMMTP5SourceProgram:
+                    # Rejection/vector launches can depend on current values.
+                    # The ordinary dispatcher above reselected them; retain
+                    # the complete template's lanes, source IDs and DAG ports.
+                    call_updates[call.call_id] = refreshed_call.source_launches
+    if type(owner) is _GLMMTP5SourceProgram:
+        return template.bind_kernel_specs(updates,source_launches=call_updates)
     return template.bind_kernel_specs(updates)
 
 
@@ -12532,10 +12706,20 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
     from src.serving.workload.traced_models import _GLMDecodeSourceBinding
     binding = graph.__dict__["_glm_decode_binding"] if "_glm_decode_binding" in graph.__dict__ else None
     glm_owner = binding.owner(graph) if type(binding) is _GLMDecodeSourceBinding else None
-    glm_eligible = (glm_owner is not None and isinstance(memo, KernelLoweringMemo) and compact_source_layers
-        and source_projection_scope is None and deployment.mode == "colocated"
-        and len(deployment.worker_pools) == 1
-        and deployment.worker_pools[glm_owner.pool.name] is glm_owner.pool)
+    # A PD decode forward is still one complete pool-local source program.
+    # Its transfer is compiled separately, so retain every layer/rank/call
+    # and bind only the issuer's current dynamic operator contracts. Unlike
+    # the colocated path, this does not enable layer folding for PD.
+    glm_eligible = (glm_owner is not None and isinstance(memo, KernelLoweringMemo)
+        and source_projection_scope is None
+        and glm_owner.pool.name in deployment.worker_pools
+        and deployment.worker_pools[glm_owner.pool.name] is glm_owner.pool
+        and ((compact_source_layers and deployment.mode == "colocated"
+                and len(deployment.worker_pools) == 1)
+            or (not compact_source_layers and deployment.mode == "pd_disagg"
+                and worker_role_phase(glm_owner.pool.role) == "decode"
+                and all(node.pool_name == glm_owner.pool.name
+                    and node.kind is not WorkloadKind.PD_KV_TRANSFER for node in graph.nodes))))
     if glm_eligible and glm_owner in memo._glm_decode_plans:
         bound = _glm_decode_bind_plan(binding, glm_owner, graph, deployment, hardware_by_id, memo,
             memo._glm_decode_plans[glm_owner])
@@ -12548,7 +12732,7 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
         and source_projection_scope is None and deployment.mode == "colocated"
         and len(deployment.worker_pools) == 1)
     if eligible and owner in _COMPILED_NATIVE_PLANS:
-        old_memo, old_hardware, old_dep, old_recipe, layout, template, dense = _COMPILED_NATIVE_PLANS[owner]
+        old_memo, old_hardware, old_dep, old_recipe, layout, template, dense, bound_plans = _COMPILED_NATIVE_PLANS[owner]
         from src.serving.workload.traced_forward import _native_recipe_matches
         if (old_memo is memo and old_dep is deployment and old_hardware is hardware_by_id
                 and _native_recipe_matches(owner,old_recipe)
@@ -12581,17 +12765,36 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
                         and frame.workload_contract[2] is frame.template.block_repeats
                         and _dense_compiler_unchanged(compiler))
                 if binding_valid:
-                    updates = {}
-                    # Repeated layers may share one immutable histogram.
-                    # Canonicalize its actual rank-local axis once within
-                    # this invocation; routed provenance stays on each node.
+                    prepared_groups = []
                     canonical_axes = {}
                     for name, call_groups in current_groups:
                         node = frame.node(name)
                         pool = deployment.worker_pools[node.pool_name]
-                        hardware_id, hardware = pool.hardware_id, require_hardware(pool.hardware_id,hardware_by_id)
-                        relabel = (_fused_moe_routing_relabelling(node,hardware_id,hardware,canonical_axes=canonical_axes)
+                        hardware_id, hardware = pool.hardware_id, require_hardware(pool.hardware_id, hardware_by_id)
+                        relabel = (_fused_moe_routing_relabelling(node, hardware_id, hardware, canonical_axes=canonical_axes)
                             if node.kind is WorkloadKind.FUSED_MOE else None)
+                        contract = _logical_node_contract(node, relabel)
+                        prepared_groups.append((node, hardware_id, hardware, relabel, contract, call_groups))
+                    # Reuse only after this step's complete EP source proof.
+                    # Use the ordinary compiler's complete physical contracts,
+                    # including its existing expert-axis canonicalization.
+                    # Source IDs and routing certificates stay on this graph.
+                    bound_key = None
+                    if (ep_valid is True and type(memo) is KernelLoweringMemo
+                            and "lower" not in memo.__dict__ and type(hardware_by_id) is dict
+                            and all(type(name) is str and type(hardware) is HWSpec
+                                for name, hardware in hardware_by_id.items())):
+                        bound_key = tuple((contract, id(hardware))
+                            for _node, _hardware_id, hardware, _relabel, contract, _groups in prepared_groups)
+                        if bound_key in bound_plans:
+                            retained_hardware, result = bound_plans[bound_key]
+                            if any(name not in hardware_by_id or hardware_by_id[name] is not hardware
+                                    for name, hardware in retained_hardware):
+                                raise RuntimeError("native bound-plan hardware identity collision")
+                            bound_plans.move_to_end(bound_key)
+                            return result
+                    updates = {}
+                    for node, hardware_id, hardware, relabel, contract, call_groups in prepared_groups:
                         def build_specs():
                             _require_source_lowering_contract(node)
                             if node.kind is WorkloadKind.FLASH_ATTN:
@@ -12603,7 +12806,7 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
                             if node.kind is WorkloadKind.MEMCPY:
                                 return (_transfer_spec(node, hardware_id),)
                             raise AssertionError("uncompiled native source binding kind")
-                        specs = memo.lower(node,_logical_node_contract(node,relabel),hardware,build_specs)
+                        specs = memo.lower(node,contract,hardware,build_specs)
                         if any(len(specs) != len(call_ids) for call_ids in call_groups): break
                         for call_ids in call_groups:
                             for call_id,spec in zip(call_ids,specs,strict=True): updates[call_id] = spec
@@ -12617,7 +12820,13 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
                                 else spec.transfer.resource_id if spec.kind is KernelKind.COMMUNICATION else spec.transfer.link)
                             for call_id,spec in updates.items())
                         if same_structure:
-                            return template.bind_kernel_specs(updates)
+                            result = template.bind_kernel_specs(updates)
+                            if bound_key is not None:
+                                bound_plans[bound_key] = tuple(hardware_by_id.items()), result
+                                bound_plans.move_to_end(bound_key)
+                                while len(bound_plans) > memo._max_entries:
+                                    bound_plans.popitem(last=False)
+                            return result
     result = _ordinary_lower_workload(graph,deployment,hardware_by_id,memo,
         source_projection_scope=source_projection_scope,compact_source_layers=compact_source_layers)
     if glm_eligible:
@@ -12636,7 +12845,7 @@ def _lower_workload_with_current_source_inputs(graph, deployment, hardware_by_id
                 if behavior is not None and dep is not None:
                     dense = (behavior, dep, _dense_compiler_source())
             if not layout[1] or dense is not None:
-                _COMPILED_NATIVE_PLANS[owner] = (memo,hardware_by_id,deployment,frame.recipe_signature,layout,result,dense)
+                _COMPILED_NATIVE_PLANS[owner] = (memo,hardware_by_id,deployment,frame.recipe_signature,layout,result,dense,OrderedDict())
     return result
 
 
