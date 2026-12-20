@@ -202,9 +202,13 @@ class ActiveTransfers:
         task = self.prefix + suffix
         op = CommunicationOperator(*fields, task)
         driver.counts["isl_operations"] += 1
+        identity = f"{task}/{occurrence}"
+        def done(_):
+            self.reply(driver, slot)
+        if driver.idle_windows is not None:
+            done = driver.idle_windows.observe(driver, fields, identity, done)
         driver.sim.network.communication_policy.submit(
-            op, lambda _: self.reply(driver, slot),
-            lambda e: self.reply(driver, slot, e), task_id=f"{task}/{occurrence}")
+            op, done, lambda e: self.reply(driver, slot, e), task_id=identity)
 
     def reply(self, driver, slot, error=None):
         if driver.transfers.get(self.key) is not self:

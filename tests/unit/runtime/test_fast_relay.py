@@ -24,6 +24,7 @@ def driver(host, network):
     runtime = RequestDriver.__new__(RequestDriver)
     runtime.sim = NS(network=network, _parent_waiters={}, cells={})
     runtime.host = host
+    runtime.idle_windows = None
     runtime.transfers, runtime.ready, runtime.arrivals = {}, {}, {}
     runtime.heap, runtime.replies, runtime.counts = [], defaultdict(list), Counter()
     return runtime
@@ -233,6 +234,75 @@ class TransferTests(TestCase):
         finally:
             network.close()
             host.close()
+
+    def run_chain(self, enabled, interrupt=None, trace=True, horizon=True):
+        from collections import deque
+        from astermind.engine.compute.fast_mode.idle_windows import IdleWindows
+        from astermind.engine.record_store import CompressedRecords
+        data = scene("DS03", compute_mode="fast_mode")
+        data["requests"] = []
+        data["horizon_ns"] = 600_000_000_000 if horizon else None
+        data["communication"].update(trace_service=trace)
+        cfg = SimulationConfig.model_validate(data)
+        topology = cfg.topology()
+        host = DeviceRuntimeHost(topology, cfg)
+        host.use_integer_keys()
+        host.log = CompressedRecords(chunk_size=64)
+        network = DeviceCommunicationRuntime(host, topology)
+        comm = network.communication_policy
+        comm.loop.events = deque(maxlen=0)
+        comm.prepare_fast_frames()
+        d = driver(host, network)
+        host.request_driver = d
+        a, b = "satA-gpu-0", "satB-gpu-0"
+        fields = ("all_reduce", None, (a,b), 16384, "per_rank_input", (), "sum", (), (), "c")
+        n = 15
+        plan = TransferPlan.compile(dag([[]]+[[i] for i in range(n-1)], set(range(n))),
+                                    (None,)*n, {i: (":"+str(i), fields) for i in range(n)})
+        d.transfers["c"] = ActiveTransfers(plan, "c", "c/main/s", "s", 0)
+        d.ready["c"] = Time()
+        if enabled:
+            d.idle_windows = IdleWindows(comm)
+        advance = d.advance
+        def grant(boundary):
+            if d.replies.get("c"):
+                d.ready.clear()
+                return False
+            return advance(boundary)
+        d.advance = grant
+        done = []
+        if interrupt is not None:
+            def inject():
+                comm.submit_transfer("kv", a, b, 65536, lambda: done.append(host.now.ticks), self.fail)
+            host.push(Time.from_ticks(interrupt), 31, "external_callback", payload=inject)
+        try:
+            host.run()
+            if enabled:
+                self.assertGreater(d.counts["isolated_isl_operations"], 0)
+                self.assertLess(d.counts["isolated_isl_operations"], n)
+            self.assertEqual(d.counts["isl_operations"], n)
+            self.assertFalse(comm.tasks or comm.active or comm.flows)
+            self.assertEqual(bool(done), interrupt is not None)
+            rows = list(comm.trace)
+            self.assertEqual(rows, list(comm.trace[:]))
+            self.assertEqual(rows[-1], comm.trace[-1])
+            return (rows, list(host.log), host.sequence, next(comm.loop._sequence),
+                    d.replies, done, comm.generation, comm.serial, comm.isl.version,
+                    comm.used_ids, comm.delivery_paths, comm.stats["rate_allocations"])
+        finally:
+            network.close()
+            host.close()
+
+    def test_isolated_runs_match_live_with_and_without_kv_interrupt(self):
+        live = self.run_chain(False)
+        self.assertEqual(live, self.run_chain(True))
+        times = [int(r["time_ticks"]) for r in live[0] if r["kind"] == "comm_plan"]
+        for tick in (times[4], times[6]+1, times[9]-1):
+            with self.subTest(tick=tick):
+                expected = self.run_chain(False, tick)
+                self.assertEqual(expected, self.run_chain(True, tick))
+        self.assertEqual(self.run_chain(True, trace=False, horizon=False),
+                         self.run_chain(False, trace=False, horizon=False))
 
     def test_competes_with_request_and_kv_under_link_updates(self):
         reference = self.run_link(True, False)

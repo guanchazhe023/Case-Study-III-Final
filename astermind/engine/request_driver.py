@@ -46,6 +46,7 @@ class RequestDriver:
         self.deliver_on_completion = sim.config.output_delivery == "on_completion"
         self.heap = []
         self.ready = {}
+        self.idle_windows = None
         self.transfers = {}
         self.transfer_plans = {}
         self.arrivals, self.replies = defaultdict(list), defaultdict(list)
@@ -68,6 +69,9 @@ class RequestDriver:
             policy = sim.network.communication_policy
             if type(policy) is RuntimeCommunication:
                 policy.prepare_fast_frames()
+                if policy.shared_bandwidth and self.host._integer_keys:
+                    from .compute.fast_mode.idle_windows import IdleWindows
+                    self.idle_windows = IdleWindows(policy)
 
     @property
     def now(self):
@@ -193,6 +197,12 @@ class RequestDriver:
         if self.sim._parent_waiters and len(self.sim.cells) > 1:
             bound = Time.from_ticks(min(self.ready.values()).ticks + 1)
             boundary = min(boundary, bound) if boundary is not None else bound
+        if self.transfers and len(self.ready) == 1 and self.idle_windows is not None:
+            key = next(iter(self.ready))
+            relay = self.transfers.get(key)
+            if (relay is not None and (boundary is None or self.ready[key] < boundary)
+                    and self.idle_windows.advance(self, key, relay, boundary)):
+                return True
         commands = {}
         order = []
         for key, at in sorted(tuple(self.ready.items())):
@@ -241,7 +251,15 @@ class RequestDriver:
                         pending.pop(key, None)
                         worker = self.sim.cells[key].cell_worker
                         self._receive(key, worker.advance_requests(*commands[key]))
-                    self._grant_transfers(key, boundary)
+                    # A sole new ISL graph has no earlier Cell grants to
+                    # interleave. Check the fresh heap boundary (including
+                    # outputs in this reply) before its first transfer.
+                    if (len(order) == 1 and key in commands and key in self.transfers
+                            and not self.ready and self.idle_windows is not None
+                            and self.idle_windows.samples and self.transfers[key].events):
+                        self.ready[key] = self.transfers[key].next_at
+                    else:
+                        self._grant_transfers(key, boundary)
             finally:
                 for worker in pending.values():
                     worker._force_close()
