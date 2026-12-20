@@ -108,6 +108,8 @@ class StorageControlPlane(LatestControlPlane):
     def _bind(self, scheduler, config, requested):
         self.scheduler = scheduler
         self.config = replace(config, num_kv_blocks=self.scheduler.orbitserve_capacity["num_kv_blocks"])
+        # Grouped session controls override this with their shared arena page size.
+        self.bytes_per_page = config.kv_block_size_tokens * config.kv_bytes_per_token
         self.requested = requested
         self.attention_layout = "paged_varlen"
         self.specs, self.highwater, self.histories = {}, {}, {}
@@ -199,7 +201,11 @@ class StorageControlPlane(LatestControlPlane):
                     self._append_only = managers[0].req_to_blocks
         return self._append_only
 
-    def plan_step(self, now):
+    def plan_local_step(self, now):
+        """Local prediction consumes the step itself, without any pipe encoding."""
+        return self.plan_step(now, wire=False)
+
+    def plan_step(self, now, *, wire=True):
         if self.pending is not None:
             raise RuntimeError("one in-flight batch only")
         if not self.has_work():
@@ -266,13 +272,16 @@ class StorageControlPlane(LatestControlPlane):
             return None
         scheduled, generated, finished, token_ids = [], {}, [], []
         fast_rows = getattr(self, "_fast_steps_enabled", False)
-        wire_rows = [] if fast_rows else None
+        wire_rows = [] if fast_rows and wire else None
         omit_records = getattr(self, "_omit_record_history", False)
         for rid, count in native.num_scheduled_tokens.items():
             old_computed, status, previous_count, generation_boundary = before[rid]
             r = self.scheduler.requests[rid]
             computed = r.num_computed_tokens - count
-            token_ids.extend(r.all_token_ids[computed:computed + count])
+            if count == 1:
+                token_ids.append(r.all_token_ids[computed])
+            else:
+                token_ids.extend(r.all_token_ids[computed:computed + count])
             adopted = max(0, computed - old_computed)
             phase = "prefill" if computed < self.specs[rid].input_tokens else "decode"
             emit = int(r.num_computed_tokens >= generation_boundary)
@@ -282,14 +291,15 @@ class StorageControlPlane(LatestControlPlane):
             if (fast_rows and phase == "decode" and type(count) is int and count == emit == 1
                     and not (recomputed or adopted or trace_hit) and status == "RUNNING"):
                 scheduled.append(_single_decode(rid, computed))
-                wire_rows.append((rid, computed))
+                if wire_rows is not None:
+                    wire_rows.append((rid, computed))
             else:
                 scheduled.append(ScheduledRequest(rid, phase, input_count, count - input_count,
                                  computed_tokens=computed, recomputed_tokens=recomputed,
                                  resumed_from_preemption=status == "PREEMPTED",
                                  trace_prefix_hit_tokens=trace_hit, scheduler_prefix_hit_tokens=adopted,
                                  raw_model_output_tokens=emit))
-                if fast_rows:
+                if wire_rows is not None:
                     wire_rows.append(scheduled[-1])
             generated[rid] = emit
             if live is False:
@@ -324,7 +334,7 @@ class StorageControlPlane(LatestControlPlane):
         step = BackendStep(ScheduleStep(f"{self.config.pool_name}:{self.index}", self.config.pool_name,
                             tuple(scheduled), tuple(finished), tuple(preempted), self.attention_layout), tuple(events), generated,
                            embedding_token_ids=tuple(token_ids), embedding_token_source="vllm_length_only_simulation")
-        if fast_rows:
+        if wire_rows is not None:
             self._wire_step = _WireStep(step, wire_rows)
         self.pending = (step, native)
         self.index += 1
@@ -381,6 +391,11 @@ class StorageControlPlane(LatestControlPlane):
         effective = resident if input_tokens is None else min(resident, max(0, input_tokens - 1) // self.config.kv_block_size_tokens * self.config.kv_block_size_tokens)
         return {"resident_prefix_tokens": resident, "effective_prefix_hit_tokens": effective,
                 "block_ids": ids, "bytes": resident * self.config.kv_bytes_per_token, "state_version": self.version}
+
+    def local_kv_bytes(self):
+        """Read physical occupancy directly, including shared and reserved pages."""
+        pool = self.pool
+        return (pool.num_gpu_blocks - 1 - pool.get_num_free_blocks()) * self.bytes_per_page
 
     def _compact_state(self, waiting):
         free = self.pool.get_num_free_blocks()

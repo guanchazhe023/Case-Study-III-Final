@@ -301,7 +301,7 @@ class Simulation:
         if pending:
             self.network.cancel(tuple(pending), 'request_failed')
 
-    def _submit(self, source, target, size, operation, request_id, callback):
+    def _submit(self, source, target, size, operation, request_id, callback, *, output_tokens=0):
         self._transport_serial += 1
         attempt=self.state[request_id].get('attempt',0)
         identity=f'serving-{self._transport_serial}'
@@ -311,7 +311,11 @@ class Simulation:
             pending.discard(identity)
             if not self._attempt_current(request_id,attempt):
                 return
-            if self.request_driver and operation in ("request_input", "request_output"):
+            # Streaming chunks still traverse the network at their original
+            # times. Publish just the last receipt on the request timeline.
+            if self.request_driver and (operation == "request_input" or (
+                    output_tokens and self.state[request_id]["received_tokens"] + output_tokens
+                    == self.requests[request_id].output_tokens)):
                 from .request_driver import ARRIVE, RESPONSE
                 kind = ARRIVE if operation == "request_input" else RESPONSE
                 self.request_driver.emit(self.loop.now_s, kind, request_id, callback)
@@ -454,7 +458,8 @@ class Simulation:
         size = output.token_count * request.output_bytes_per_token
         if self.config.fast_orbital_route_frames is not None and c.output_device != c.ingress_device:
             def relay_finished():
-                self._submit(c.ingress_device, request.user_device, size, "request_output", request.id, received)
+                self._submit(c.ingress_device, request.user_device, size, "request_output", request.id,
+                             received, output_tokens=output.token_count)
 
             self._submit(c.output_device, c.ingress_device, size, "request_relay", request.id, relay_finished)
             return
@@ -465,6 +470,7 @@ class Simulation:
             "request_output",
             request.id,
             received,
+            output_tokens=output.token_count,
         )
 
     def _completed(self, completion):
@@ -478,7 +484,7 @@ class Simulation:
             compute_complete_ticks=str(completion.completion_time_s.ticks))
         self._record_request("compute_complete", completion.request_id)
         request = self.requests[completion.request_id]
-        if self.request_driver:
+        if self.request_driver and self.request_driver.deliver_on_completion:
             self._output(CellTokenOutput(completion.cell_id, request.id, 0, completion.generated_tokens,
                                          completion.completion_time_s, True))
         elif self.config.output_delivery == "first_then_rest" and request.output_tokens > 1:
@@ -607,7 +613,7 @@ class Simulation:
             count = self.requests[request_id].output_tokens
             state["metrics"] = dict(
                 ttft_ns=None if first is None else first - state["arrival_ns"],
-                tpot_ns=None if self.request_driver or first is None or last is None or count <= 1 or state["status"] != "completed"
+                tpot_ns=None if (self.request_driver and self.request_driver.deliver_on_completion) or first is None or last is None or count <= 1 or state["status"] != "completed"
                 else (last - first) / (count - 1),
                 e2e_ns=None if state["status"] != "completed" else state["completed_ns"] - state["arrival_ns"],
             )
@@ -636,7 +642,7 @@ class Simulation:
             "final_positions_itrs_km": self.positions,
             "measurement": {
                 "timeline_granularity": "request" if self.request_driver else "batch",
-                "output_delivery": "on_completion" if self.request_driver else self.config.output_delivery,
+                "output_delivery": "on_completion" if self.request_driver and self.request_driver.deliver_on_completion else self.config.output_delivery,
                 "request_execution": dict(self.request_driver.counts) if self.request_driver else None,
                 "runtime_startup_wall_s": self.startup_wall_s,
                 "compute_placement": {key: "cell" if getattr(c, "cell_worker", None) else "engine"

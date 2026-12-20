@@ -167,11 +167,17 @@ class LatestControlPlane:
         if any(flags.values()) or self.pending is None or self.pending[0] != step:
             raise RuntimeError("invalid feedback or real model execution requested")
         ids = list(step.generated_tokens)
-        model = self.scheduler.vllm_config.model_config
-        vocab_size = model.vocab_size if hasattr(model, "vocab_size") else model.get_vocab_size()
-        feedback=normalize_sampled_feedback(step,sampled_token_ids,vocab_size)
+        if sampled_token_ids is None:
+            # Length-only replay. Build fresh rows in native request order
+            # without a second ID mapping or a model vocabulary lookup.
+            rows = [[0] * count for count in step.generated_tokens.values()]
+        else:
+            model = self.scheduler.vllm_config.model_config
+            vocab_size = model.vocab_size if hasattr(model, "vocab_size") else model.get_vocab_size()
+            feedback = normalize_sampled_feedback(step, sampled_token_ids, vocab_size)
+            rows = [feedback[rid] for rid in ids]
         output = ModelRunnerOutput(req_ids=ids, req_id_to_index={rid:i for i,rid in enumerate(ids)},
-                                   sampled_token_ids=[feedback[rid] for rid in ids])
+                                   sampled_token_ids=rows)
         result = self.scheduler.update_from_output(self.pending[1], output)
         emitted = {rid: 0 for rid in ids}
         actual_finished = set()
@@ -180,7 +186,7 @@ class LatestControlPlane:
                 emitted[row.request_id] += len(row.new_token_ids)
                 if row.finish_reason is not None:
                     actual_finished.add(row.request_id)
-        if emitted != dict(step.generated_tokens) or actual_finished != set(step.finished_request_ids):
+        if emitted != step.generated_tokens or actual_finished != set(step.finished_request_ids):
             raise RuntimeError("native Scheduler feedback disagrees with normalized M-L step")
         for rid in actual_finished:
             self.validate_finished_storage(rid)

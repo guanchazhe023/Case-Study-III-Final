@@ -5,10 +5,10 @@ from pathlib import Path
 from astermind.builder.config import SimulationConfig
 from astermind.engine.simulation import Simulation
 
-def replay(placement):
+def replay(placement, timeline="batch"):
     data=json.loads(Path("examples/native/two_cells.json").read_text())
     data["cells"]=data["cells"][:1]
-    data.update(compute_mode="detail_mode",compute_placement=placement,
+    data.update(compute_mode="detail_mode",compute_placement=placement,timeline_granularity=timeline,
                 detail_prediction_method="midlayer",horizon_ns=30*10**9)
     data["physical"]["devices"].append(dict(id="gpu2", satellite="satA", kind="gpu"))
     data["physical"]["links"].append(dict(id="local2",source="gpu2",target="switch0",bandwidth_gbps=64))
@@ -29,18 +29,31 @@ def replay(placement):
             import astermind.engine.comm.event_runtime as event_runtime
             event_runtime.plan_communication=reject
         result=sim.run()
-        assert result["status"]=="completed" and result["batches"]
-        assert any(c["communication"] for b in result["batches"] for c in b["calls"])
+        assert result["status"]=="completed"
         assert result["measurement"]["compute_placement"][cell.cell_id]==placement
         if placement=="cell":
             assert cell.cell_worker.cell_compute_pid!=os.getpid()
+        if timeline != "batch":
+            assert result["measurement"]["timeline_granularity"]=="request"
+            assert result["measurement"]["output_delivery"]=="by_batch"
+            assert not result["batches"]
+            assert cell.cell_worker.cell_batches==len(reference["batches"])
+            return result
+        assert any(c["communication"] for b in result["batches"] for c in b["calls"])
+        if placement=="cell":
             assert cell.cell_worker.cell_batches==len(result["batches"])
         print(placement,len(result["batches"]),sum(len(b["calls"]) for b in result["batches"]),flush=True)
-        return {k: result[k] for k in ("requests","decisions","compute_completions","transfers","batches","communication_events")}
+        return {k: result[k] for k in ("requests","decisions","compute_completions","produced_outputs","transfers","batches","communication_events")}
 
 reference=replay("engine")
 actual=replay("cell")
 for key in reference:
     assert reference[key]==actual[key],key
+private=replay("cell", "auto")
+for key in ("decisions","compute_completions","produced_outputs","transfers"):
+    assert private[key]==reference[key],key
+for rid, row in reference["requests"].items():
+    # Request mode adds prefill and first generation timestamps.
+    assert {k: private["requests"][rid][k] for k in row}==row,rid
 print("Detail comparison passed")
 

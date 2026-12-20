@@ -99,6 +99,7 @@ class PrivateRoutes(TargetRoutes):
 class CellNetwork:
     """Use the normal communication planner with no clock or event queue."""
     request_mode = False
+    preserve_wave_limits = False
     def __init__(self, config):
         self.placements, self.policy, frame, policy, paths, self.live, self.compact = config
         self.shared_bandwidth = self.live
@@ -145,7 +146,9 @@ class CellNetwork:
         total = Time.from_ns(plan.startup_ns).ticks
         cards = plan.selection["hardware_by_gpu"]
         for wave in plan.waves:
-            limits = {} if self.request_mode else local_wave_limits(self.routes, wave, plan.policy, cards, self.capacities)
+            # Detail preserves the original per-wave rate allocation, even
+            # with the event queue and all GPU transfers inside the Cell.
+            limits = {} if self.request_mode and not self.preserve_wave_limits else local_wave_limits(self.routes, wave, plan.policy, cards, self.capacities)
             longest = 0
             for index, (route, size) in enumerate(wave):
                 first, last = route["path"][0], route["path"][-1]

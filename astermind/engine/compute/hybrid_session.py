@@ -147,7 +147,7 @@ class NativeGroupedSessionControl(StorageControlPlane):
                     bytes=sum(not b.is_null for group in groups for b in group) * self.bytes_per_page,
                     state_version=self.version)
 
-    def plan_step(self, now):
+    def plan_step(self, now, *, wire=True):
         if self.pending is not None:
             raise RuntimeError("one in-flight batch only")
         if not self.has_work():
@@ -170,9 +170,9 @@ class NativeGroupedSessionControl(StorageControlPlane):
             return None
         rows, events, generated, finished = [], [], {}, []
         encode = getattr(self, "_fast_grouped_transport", False)
+        packet_rows = [] if encode and wire else None
         if encode:
             from .native_cell_storage import _single_decode, _WireStep
-            wire = []
         preempted = tuple(sorted(native.preempted_req_ids or ()))
         resumed = native.scheduled_cached_reqs.resumed_req_ids
         for rid, count in native.num_scheduled_tokens.items():
@@ -195,7 +195,8 @@ class NativeGroupedSessionControl(StorageControlPlane):
             if (encode and phase == "decode" and type(count) is int and count == emit == 1
                     and not adopted and high <= computed and rid not in resumed):
                 rows.append(_single_decode(rid, computed))
-                wire.append((rid, computed))
+                if packet_rows is not None:
+                    packet_rows.append((rid, computed))
             else:
                 rows.append(ScheduledRequest(rid, phase, inputs, count - inputs,
                     computed_tokens=computed, recomputed_tokens=max(0, min(request.num_computed_tokens, high) - computed),
@@ -208,8 +209,8 @@ class NativeGroupedSessionControl(StorageControlPlane):
                            **self._step_metadata(rows))
         # Mixed rows were sorted by phase. Use the complete packet for
         # those batches, including any resume, content hit or recompute.
-        if encode:
-            self._wire_step = _WireStep(step, wire) if len(wire) == len(rows) else None
+        if packet_rows is not None:
+            self._wire_step = _WireStep(step, packet_rows) if len(packet_rows) == len(rows) else None
         self.pending = (step, native)
         self.index += 1
         self.version += 1

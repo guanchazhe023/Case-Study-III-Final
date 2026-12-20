@@ -19,12 +19,14 @@ def select_request_paths(sim):
     if cfg.timeline_granularity == "batch":
         return None
     summary = getattr(sim, "_fast_summary", None)
-    if (cfg.compute_mode != "fast_mode" or cfg.compute_placement == "engine"
+    if (cfg.compute_mode not in ("fast_mode", "detail_mode") or cfg.compute_placement == "engine"
             or sim.host.controller or cfg.migrations or sim.executor.boundary_listeners
             or getattr(summary, "on_step", None) is not None
             or any(not hasattr(c, "supports_cell_compute") or not c.supports_cell_compute()
                    or c.batch_executor._on_batch_complete for c in sim.cells.values())):
-        reason = "requires offline Fast colocated DP1 vLLM 0.30 without batch observers or migrations"
+        reason = "requires offline colocated DP1 vLLM 0.30 without batch observers or migrations"
+    elif cfg.compute_mode == "detail_mode" and cfg.communication.task_timeout_s is not None:
+        reason = "requires local communication without Engine task deadlines"
     else:
         from .compute.cell_network import private_paths
         paths = {key: private_paths(cell.batch_executor, requests=True)
@@ -32,7 +34,7 @@ def select_request_paths(sim):
         if all(paths.values()):
             return paths
         reason = "requires private, fixed intra-satellite GPU paths"
-    if cfg.timeline_granularity == "request":
+    if cfg.timeline_granularity == "request" or getattr(cfg, "output_delivery", None) == "on_completion":
         raise ValueError("request timeline " + reason)
     return None
 
@@ -41,6 +43,8 @@ class RequestDriver:
     """A request heap and the network heap use one clock and one tie breaker."""
     def __init__(self, sim):
         self.sim, self.host = sim, sim.host
+        self.deliver_on_completion = (sim.config.compute_mode == "fast_mode" or
+                                      sim.config.output_delivery == "on_completion")
         self.heap = []
         self.ready = {}
         self.arrivals, self.replies = defaultdict(list), defaultdict(list)
@@ -121,10 +125,15 @@ class RequestDriver:
         self.counts["worker_calls"] += 1
         self.counts.update(packet["counts"])
         cell._kv_bytes, cell._blocked = packet["kv"], packet["blocked"]
+        if packet.get("worker_stats") is not None:
+            cell.worker_stats = packet["worker_stats"]
         if packet["next_at"] is not None:
             self.ready[key] = packet["next_at"]
         for rid, at in packet["starts"]:
             self.emit(at, PREFILL, rid, lambda r=rid: self._prefill(cell, r), 1)
+        for output in packet.get("outputs", ()):
+            self.host.push(output.produced_time_s, 31, "external_callback",
+                           payload=lambda row=output: self.sim._output(row))
         for result in packet["completed"]:
             self.emit(result.completion_time_s, DECODE, result.request_id,
                       lambda r=result: self._complete(cell, r), 2)
@@ -168,7 +177,8 @@ class RequestDriver:
             capacity = cell._kv_capacity
             if capacity is None:
                 capacity = cfg.num_kv_blocks * cfg.kv_block_size_tokens * cfg.kv_bytes_per_token
-            options = dict(capacity=capacity, storage=cell.storage_enabled, max_model_len=cell.max_model_len)
+            options = dict(capacity=capacity, storage=cell.storage_enabled,
+                           max_model_len=cell.max_model_len, stream_outputs=not self.deliver_on_completion)
             commands[key] = (at, boundary, self.arrivals.pop(key, ()), self.replies.pop(key, ()), options)
         # Native Cells already have independent pipes and processes. Send all
         # grants first, then consume the same replies in deterministic order.

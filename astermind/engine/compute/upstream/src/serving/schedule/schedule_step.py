@@ -194,27 +194,28 @@ class ScheduleStep:
             raise ValueError("ScheduleStep requires at least one request")
         if self.requests and transfer_only:
             raise ValueError("transfer-only ScheduleStep cannot execute requests")
-        if any(not isinstance(request, ScheduledRequest)
-               for request in self.requests):
-            raise TypeError("ScheduleStep requests must be ScheduledRequest objects")
-        request_ids = tuple(request.request_id for request in self.requests)
-        if len(request_ids) != len(set(request_ids)):
+        # The same index checks uniqueness, completion and preemption. Do not
+        # rebuild it from a temporary tuple for each of these checks.
+        scheduled_ids = set()
+        for request in self.requests:
+            if not isinstance(request, ScheduledRequest):
+                raise TypeError("ScheduleStep requests must be ScheduledRequest objects")
+            scheduled_ids.add(request.request_id)
+        if len(scheduled_ids) != len(self.requests):
             raise ValueError("ScheduleStep request IDs must be unique")
         if not isinstance(self.finished_request_ids, (list, tuple)):
             raise TypeError(
                 "finished_request_ids must be a list or tuple")
         object.__setattr__(
             self, "finished_request_ids", tuple(self.finished_request_ids))
-        if any(not isinstance(request_id, str) or not request_id
-               for request_id in self.finished_request_ids):
-            raise ValueError(
-                "finished_request_ids must contain non-empty strings")
-        if len(self.finished_request_ids) != len(set(self.finished_request_ids)):
-            raise ValueError("finished_request_ids must be unique")
-        scheduled_ids = set(request_ids)
-        if not set(self.finished_request_ids).issubset(scheduled_ids):
-            raise ValueError(
-                "finished requests must belong to the current schedule step")
+        if self.finished_request_ids:
+            if any(not isinstance(rid, str) or not rid for rid in self.finished_request_ids):
+                raise ValueError("finished_request_ids must contain non-empty strings")
+            finished = set(self.finished_request_ids)
+            if len(finished) != len(self.finished_request_ids):
+                raise ValueError("finished_request_ids must be unique")
+            if not finished.issubset(scheduled_ids):
+                raise ValueError("finished requests must belong to the current schedule step")
         if not isinstance(self.preempted_request_ids, (list, tuple)):
             raise TypeError(
                 "preempted_request_ids must be a list or tuple")
@@ -223,20 +224,16 @@ class ScheduleStep:
             "preempted_request_ids",
             tuple(self.preempted_request_ids),
         )
-        if any(not isinstance(request_id, str) or not request_id
-               for request_id in self.preempted_request_ids):
-            raise ValueError(
-                "preempted_request_ids must contain non-empty strings")
-        if len(self.preempted_request_ids) != len(
-                set(self.preempted_request_ids)):
-            raise ValueError("preempted_request_ids must be unique")
-        preempted_ids = set(self.preempted_request_ids)
-        if preempted_ids & set(self.finished_request_ids):
-            raise ValueError(
-                "preempted and finished request IDs must be disjoint")
-        if preempted_ids & scheduled_ids:
-            raise ValueError(
-                "preempted requests cannot execute in the same schedule step")
+        if self.preempted_request_ids:
+            if any(not isinstance(rid, str) or not rid for rid in self.preempted_request_ids):
+                raise ValueError("preempted_request_ids must contain non-empty strings")
+            preempted_ids = set(self.preempted_request_ids)
+            if len(preempted_ids) != len(self.preempted_request_ids):
+                raise ValueError("preempted_request_ids must be unique")
+            if not preempted_ids.isdisjoint(self.finished_request_ids):
+                raise ValueError("preempted and finished request IDs must be disjoint")
+            if not preempted_ids.isdisjoint(scheduled_ids):
+                raise ValueError("preempted requests cannot execute in the same schedule step")
         if self.attention_kv_layout is not None:
             if not isinstance(self.attention_kv_layout, str):
                 raise TypeError(
@@ -254,6 +251,8 @@ class ScheduleStep:
 
     @property
     def token_count(self) -> int:
+        if len(self.requests) == 1:
+            return self.requests[0].scheduled_tokens
         return sum(request.scheduled_tokens for request in self.requests)
 
 
@@ -426,9 +425,9 @@ class BackendStep:
         if not isinstance(self.kv_cache_events, (list, tuple)):
             raise TypeError("BackendStep kv_cache_events must be a list or tuple")
         object.__setattr__(self, "kv_cache_events", tuple(self.kv_cache_events))
-        if any(not isinstance(event, KVCacheEvent)
-               for event in self.kv_cache_events):
-            raise TypeError("BackendStep kv_cache_events must be KVCacheEvent objects")
+        for event in self.kv_cache_events:
+            if not isinstance(event, KVCacheEvent):
+                raise TypeError("BackendStep kv_cache_events must be KVCacheEvent objects")
         if self.schedule.is_transfer_only:
             if (not any(event.action is KVCacheAction.STORE
                         for event in self.kv_cache_events)
@@ -443,28 +442,26 @@ class BackendStep:
             if self.generated_tokens:
                 raise ValueError(
                     "transfer-only step cannot emit generated tokens")
-        if not isinstance(self.generated_tokens, Mapping):
+        if type(self.generated_tokens) is not dict and not isinstance(self.generated_tokens, Mapping):
             raise TypeError("generated_tokens must be a mapping")
-        requests_by_id = {
-            request.request_id: request for request in self.schedule.requests
-        }
-        scheduled_ids = set(requests_by_id)
-        supplied = dict(self.generated_tokens)
-        unknown = set(supplied) - scheduled_ids
-        missing = scheduled_ids - set(supplied)
-        if unknown or missing:
-            raise ValueError(
-                "generated_tokens must contain exactly the scheduled requests: "
-                f"missing={sorted(missing)}, unknown={sorted(unknown)}")
-        for request_id in scheduled_ids:
-            count = supplied[request_id]
+        supplied = self.generated_tokens.copy() if type(self.generated_tokens) is dict else dict(self.generated_tokens)
+        requests = self.schedule.requests
+        # ScheduleStep already enforces unique IDs. Equal lengths plus one
+        # successful lookup per row prove exact coverage, including empty steps.
+        if len(supplied) != len(requests):
+            self._raise_token_mismatch(supplied)
+        for scheduled_request in requests:
+            request_id = scheduled_request.request_id
+            try:
+                count = supplied[request_id]
+            except KeyError:
+                self._raise_token_mismatch(supplied)
             if isinstance(count, bool) or not isinstance(count, int):
                 raise TypeError(
                     "generated token counts must be integers")
             if count < 0:
                 raise ValueError(
                     "generated token counts cannot be negative")
-            scheduled_request = requests_by_id[request_id]
             raw_count = scheduled_request.raw_model_output_tokens
             if count > raw_count:
                 raise ValueError(
@@ -477,6 +474,12 @@ class BackendStep:
                     "output or discard it entirely: "
                     f"request={request_id!r}, emitted={count}, raw={raw_count}")
         object.__setattr__(self, "generated_tokens", supplied)
+        # Native synchronous batches use three literal zero timings. Preserve
+        # the full numeric contract for other values, including bool and NaN.
+        if (type(self.scheduler_plan_cpu_s) is float and self.scheduler_plan_cpu_s == 0.
+                and type(self.engine_submit_host_s) is float and self.engine_submit_host_s == 0.
+                and type(self.engine_wake_host_s) is float and self.engine_wake_host_s == 0.):
+            return
         if (isinstance(self.scheduler_plan_cpu_s, bool)
                 or not isinstance(self.scheduler_plan_cpu_s, Real)
                 or not math.isfinite(self.scheduler_plan_cpu_s)
@@ -490,6 +493,12 @@ class BackendStep:
                 raise ValueError(
                     f"EngineCore host-round {name} must be finite and "
                     "non-negative")
+
+    def _raise_token_mismatch(self, supplied):
+        scheduled = {request.request_id for request in self.schedule.requests}
+        raise ValueError(
+            "generated_tokens must contain exactly the scheduled requests: "
+            f"missing={sorted(scheduled - supplied.keys())}, unknown={sorted(supplied.keys() - scheduled)}")
 
     @property
     def finished_request_ids(self) -> Tuple[str, ...]:

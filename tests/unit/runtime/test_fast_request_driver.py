@@ -9,7 +9,7 @@ from astermind.engine.cell_events import CellRequest
 from astermind.engine.clock import Time
 from astermind.engine.compute.cell_compute import CellTiming
 from astermind.engine.compute.placement import RankPlacement
-from astermind.engine.compute.request_worker import RequestWorker
+from astermind.engine.compute.request_worker import LocalQueue, RequestWorker
 from astermind.engine.request_driver import select_request_paths
 
 
@@ -51,6 +51,29 @@ def arrival(rid, at, count):
     return CellRequest(rid, Time.from_ns(at), 1, count), None
 
 
+class LocalQueueTests(TestCase):
+    def test_single_event_promotion_preserves_priority_and_fifo(self):
+        q = LocalQueue()
+        seen = []
+        def add(tick, priority, tag):
+            q.schedule(Time.from_ticks(tick), priority, tag, lambda: seen.append(tag))
+        add(10, 1, "first")
+        q.run_before(Time.from_ticks(10), lambda: False)
+        self.assertEqual(seen, [])
+        self.assertEqual(q.next_at.ticks, 10)
+        add(10, 1, "second")
+        add(10, 0, "early_priority")
+        add(9, 2, "earlier")
+        q.run_before(None, lambda: bool(seen))
+        self.assertEqual(seen, ["earlier"])
+        q.run_before(None, lambda: len(seen) > 1)
+        self.assertEqual(seen, ["earlier", "early_priority", "first", "second"])
+        self.assertIsNone(q.next_at)
+        add(10, 1, "same_tick")
+        q.run_before(None, lambda: True)
+        self.assertEqual(seen[-1], "same_tick")
+
+
 class RequestWorkerTests(TestCase):
     def setUp(self):
         self.control = Scheduler()
@@ -73,6 +96,38 @@ class RequestWorkerTests(TestCase):
         self.assertEqual(end.first_token_time_s, Time.from_ns(10))
         self.assertEqual(end.completion_time_s, Time.from_ns(1280))
 
+    def test_private_and_recorded_execution_match_across_admissions(self):
+        def run(compact):
+            worker = self.worker
+            if not compact:
+                worker.batch_executor.private_completion = None
+            packets = []
+            for now, limit, arrivals in [(0, 5, [arrival("a", 0, 5)]),
+                                         (5, 10, [arrival("b", 5, 2)]),
+                                         (10, 20, [arrival("c", 10, 2)]),
+                                         (20, 31, []), (30, None, [])]:
+                packets.append(worker.advance(Time.from_ns(now), Time.from_ns(limit) if limit else None,
+                                              arrivals, []))
+            self.assertFalse(worker.batch_executor._active)
+            self.assertEqual(self.audit.call_count, 5)
+            return packets, self.control.plans
+        compact = run(True)
+        self.setUp()
+        self.assertEqual(run(False), compact)
+
+    def test_local_load_samples_use_live_pool_through_mid_batch_arrival(self):
+        self.worker.storage_enabled = True
+        self.worker.backend.read_kv_bytes = Mock(side_effect=[0, 16, 16, 16, 32, 0])
+        self.control.storage_snapshot = Mock(side_effect=AssertionError("unexpected queue copy"))
+        first = self.worker.advance(Time(), Time.from_ns(3), [arrival("a", 0, 2)], [])
+        self.assertEqual((first["kv"], first["peak"], first["counts"]["load_samples"]), (16, 16, 2))
+        second = self.worker.advance(Time.from_ns(3), Time.from_ns(5), [arrival("b", 3, 1)], [])
+        self.assertEqual(self.worker._waiting, {"b"})
+        self.assertEqual(second["kv"], 16)
+        last = self.worker.advance(Time.from_ns(5), None, [], [])
+        self.assertEqual((last["kv"], last["peak"], last["counts"]["load_samples"]), (0, 32, 3))
+        self.assertEqual(self.worker._waiting, set())
+
     def test_arrival_exactly_at_batch_end(self):
         boundary = Time.from_ns(10)
         first = self.worker.advance(Time(), boundary, [arrival("a", 0, 3)], [])
@@ -93,10 +148,35 @@ class RequestWorkerTests(TestCase):
         self.assertEqual([r.request_id for r in second["completed"]], ["a", "b", "c"])
         self.assertEqual(len(self.control.plans), 2)
 
-    def test_explicit_request_mode_does_not_silently_change_detail(self):
-        cfg = NS(timeline_granularity="request", compute_mode="detail_mode")
-        with self.assertRaisesRegex(ValueError, "Fast"):
+    def test_detail_engine_placement_cannot_run_private_steps(self):
+        cfg = NS(timeline_granularity="request", compute_mode="detail_mode", compute_placement="engine")
+        with self.assertRaisesRegex(ValueError, "colocated"):
             select_request_paths(NS(config=cfg))
         cfg.timeline_granularity = "auto"
         self.assertIsNone(select_request_paths(NS(config=cfg)))
+
+    def test_detail_dag_streams_without_yielding_each_token(self):
+        from astermind.engine.compute.cell_compute import DetailCompute, TimedCall, TimedPlan
+        from src.kernel.kernel_spec import KernelKind
+
+        pool = NS(parallel_plan=NS(config=NS(data_parallel_size=1)),
+                  physical_ranks_for_pipeline_stage=lambda stage: (0,))
+        compute = DetailCompute.__new__(DetailCompute)
+        compute.config = NS(data_parallel_size=1)
+        compute.network = self.worker.transport.net
+        compute.execution = NS(deployment=NS(worker_pools={"main": pool}),
+                               host_runtime_prepare_profiles=None, host_launch_profiles=None)
+        call = TimedCall("v", "main", 0, KernelKind.VECTOR, ("gpu",), 1e-8, "card", None)
+        compute.predict = lambda step: TimedPlan({"v": call}, ((("v", 0), (), 0, None),),
+                                                 {"step": step.schedule.step_id}, {})
+        for stream in (True, False):
+            worker = RequestWorker(Scheduler(), compute, dict(
+                max_model_len=128, capacity=100, storage=False, stream_outputs=stream), self.audit)
+            packet = worker.advance(Time(), None, [arrival("a", 0, 3)], [])
+            self.assertEqual(packet["counts"]["batches"], 3)
+            self.assertEqual(packet["worker_stats"], {"step": 2})
+            self.assertEqual(packet["completed"][0].completion_time_s, Time.from_ns(30))
+            self.assertEqual([o.produced_time_s for o in packet["outputs"]],
+                             [Time.from_ns(i) for i in (10, 20, 30)] if stream else [])
+            self.assertFalse(worker.batch_executor.records)
 

@@ -16,6 +16,7 @@ class CellTiming(NamedTuple):
     stage_compute_s: tuple
     communication_s: float | None
     runtime: tuple | None
+    io_s: tuple = ()
 
 
 class TimedCall(NamedTuple):
@@ -44,13 +45,14 @@ class TimedPlan(NamedTuple):
 
 
 class DetailCompute:
-    """Lower and time device kernels here. Engine schedules the dependencies."""
+    """Lower and time device kernels for the local or Engine DAG executor."""
 
     def __init__(self, config, control, paths=None):
         from .runtime import create_midlayer_runtime
         from .executor_base import NetworkBatchExecutor
         if config.data_parallel_size != 1 or config.host_launch_profile_file:
             raise ValueError("detail Cell worker requires device-only DP1")
+        self.config = config
         self.requests = control.specs if hasattr(control, "specs") else control._requests
         _, self.execution, _ = create_midlayer_runtime(config, with_scheduler=False)
         self.network = CellNetwork(paths) if paths else None
@@ -74,10 +76,13 @@ class DetailCompute:
                                        step.schedule.token_count * 8, "payload", cell_id=net.cell_id,
                                        task_id=f"{net.cell_id}/main/{step_id}/input/0")
             self.adapter._bind_input_distribution(op, self.execution, pool)
-            prepared[None] = net.detail_plan(op)
+            if not (net.request_mode and net.external(op)):
+                prepared[None] = net.detail_plan(op)
         for call in plan.calls:
             if call.kernel_spec.kind is KernelKind.COMMUNICATION:
                 op = self.adapter._operator(call, self.execution, step_id)
+                if net.request_mode and net.external(op):
+                    continue  # ISL routes are resolved at the actual release tick.
                 local = net.detail_plan(op)
                 if local is not None:
                     prepared[call.call_id] = (op, local)
@@ -122,8 +127,7 @@ class CellCompute:
     def predict(self, step):
         lengths = (self.requests[r.request_id].input_tokens for r in step.schedule.requests)
         rows = scheduled_rows(step, lengths)
-        self.pending = step.schedule.step_id, rows
-        seconds = runtime = None
+        seconds = runtime = detail = None
         if self.network and self.network.live:
             estimate, detail = self.predictor.estimate(rows, with_detail=True)
             runtime = self.network.runtime_plan(estimate, detail)
@@ -131,11 +135,16 @@ class CellCompute:
             estimate = self.predictor.estimate(rows)
             if self.network:
                 seconds = self.network.price(estimate)
+        self.pending = step.schedule.step_id, estimate, detail
         return CellTiming(estimate.replica_tokens, estimate.replica_logits, estimate.stage_compute_s,
-                          seconds, runtime)
+                          seconds, runtime, estimate.io_s)
 
     def phase_detail(self, step_id):
         if self.pending is None or self.pending[0] != step_id:
             raise RuntimeError("phase request does not match the current Cell batch")
-        return self.predictor.estimate(self.pending[1], runtime_detail=True)
+        _, estimate, detail = self.pending
+        if detail is None:
+            detail = self.predictor.phase_detail(estimate)
+            self.pending = step_id, estimate, detail
+        return detail
 

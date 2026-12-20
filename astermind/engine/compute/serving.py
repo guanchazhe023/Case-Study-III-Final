@@ -286,8 +286,9 @@ class ServingScheduler:
                     self.on_first_execution(scheduled.request_id, start)
         self._apply_kv(step, releasing=False)
         self._record_load()
+        token_count = step.schedule.token_count
         if self.cell_worker is not None:  # Colocated DP=1
-            replica_tokens = [step.schedule.token_count]
+            replica_tokens = (token_count,)
         else:
             pool = self.execution.deployment.worker_pools[step.schedule.pool_name]
             replica_tokens = [0] * pool.parallel_plan.config.data_parallel_size
@@ -295,7 +296,7 @@ class ServingScheduler:
                 replica_tokens[row.data_parallel_rank] += row.scheduled_tokens
         self.batch_executor.start_batch(self.cell_id, step.schedule.step_id, plan,
                                        self.execution, self._complete_step,
-                                       token_count=step.schedule.token_count, pool_name=step.schedule.pool_name,
+                                       token_count=token_count, pool_name=step.schedule.pool_name,
                                        on_next_batch=self._continue_batch, replica_tokens=tuple(replica_tokens),
                                        on_failure=self._fail_step)
 

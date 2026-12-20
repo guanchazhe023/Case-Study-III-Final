@@ -125,6 +125,7 @@ class CellComputeTests(TestCase):
     def test_prefill_chunk_then_decode_and_runtime_fallback(self):
         spec = {"r": NS(input_tokens=9)}
         worker = CellCompute(config(), NS(specs=spec))
+        worker.predictor.estimate = Mock(wraps=worker.predictor.estimate)
         reference = Predictor(**config())
         for index, row in enumerate((Row("prefill",4,0,0,0), Row("prefill",5,4,0,1),
                                      Row("decode",1,9,0,1))):
@@ -137,8 +138,21 @@ class CellComputeTests(TestCase):
             self.assertEqual(actual.replica_logits, expected.replica_logits)
             self.assertEqual(actual.replica_tokens, expected.replica_tokens)
             self.assertEqual(worker.phase_detail(index), reference.estimate((row,),runtime_detail=True))
+            self.assertIs(worker.phase_detail(index), worker.phase_detail(index))
+            self.assertEqual(worker.predictor.estimate.call_count, index + 1)
             with self.assertRaises(RuntimeError):
                 worker.phase_detail(index-1)
+
+    def test_device_guard_interval_and_shutdown(self):
+        pipe = Mock()
+        pipe.recv.side_effect = [("has_work",)] * 2049 + [("close",)]
+        control = NS(scheduler_config=NS(scheduler_version="0.30.0"),
+                     has_work=lambda: False, close=Mock())
+        with patch.object(rpc, "_verify_no_cuda_context") as light, \
+             patch.object(rpc, "_verify_no_accelerator_access") as full:
+            rpc._serve_scheduler_commands(pipe, control, frozenset())
+        self.assertEqual(light.call_count, 2048)
+        self.assertEqual(full.call_count, 2)  # periodic and close
 
     def test_worker_packages_both_ordinary_and_paired_batches(self):
         commands = [

@@ -2,6 +2,7 @@
 import json
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from astermind.common.bootstrap import activate
 ROOT = activate()
@@ -43,7 +44,10 @@ class FastVectors(TestCase):
                 rows = [Row("decode",1,137,0,1), Row("prefill",17,6,dp-1,0)]
                 batch, detail = p.estimate(rows,with_detail=True)
                 self.assertEqual(batch,p.estimate(rows))
-                phases = list(pricing.runtime_phases(batch,detail=detail))
+                with patch.object(p, "estimate", side_effect=AssertionError("second estimate")), \
+                     patch.object(p, "io_times", side_effect=AssertionError("second I/O estimate")):
+                    self.assertEqual(p.phase_detail(batch), detail)
+                    phases = list(pricing.runtime_phases(batch))
                 self.assertEqual(sum(e.ticks for e in phases if isinstance(e,Time)),
                                  sum(Time(x).ticks for x in batch.stage_compute_s))
                 self.assertIsInstance(phases[1],Time)

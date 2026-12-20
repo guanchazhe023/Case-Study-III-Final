@@ -92,9 +92,9 @@ class RankCommunicationPricing:
     def runtime_phases(self, batch, *, detail=None):
         """Release operations in forward order within the original compute budget."""
         program = self.program
-        layers, output = (detail if detail is not None else
-                          program.p.estimate(batch.rows, runtime_detail=True))
-        embedding, sampling = program.p.io_times(max(batch.replica_tokens), max(batch.replica_logits))
+        layers, output = detail if detail is not None else program.p.phase_detail(batch)
+        embedding, sampling = (getattr(batch, "io_s", ()) or
+                               program.p.io_times(max(batch.replica_tokens), max(batch.replica_logits)))
 
         def operators(transfers):
             for transfer in transfers:

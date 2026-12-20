@@ -34,6 +34,7 @@ class FastModeExecutor(RuntimeBatchExecutor):
     compute_timing_reference = None
     portable_hardware = False
     link_contention = False
+    private_completion = None
 
     def configure(self, execution, config):
 
@@ -159,6 +160,14 @@ class FastModeExecutor(RuntimeBatchExecutor):
             raise ValueError("fast_mode requires the Scheduler's actual per-DP token counts")
         compute_s = sum(components.stage_compute_s)
         start = self.loop.now_s
+        # RequestWorker owns the only callbacks and keeps no per-batch log.
+        # A live transfer must still go through the full release/failure path.
+        if (self.private_completion is not None and components.communication_s is not None
+                and not self.link_contention and self._on_batch_boundary is None):
+            end = start + Time(compute_s + components.communication_s)
+            self._active.add(pool_name)
+            self.loop.schedule(end, 1, "cell:fast-mode-complete", self.private_completion)
+            return
         crossing = None
         fallback = None
         quote_started = perf_counter()

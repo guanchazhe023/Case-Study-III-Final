@@ -2,7 +2,7 @@
 
 from collections import Counter
 from functools import lru_cache
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import ceil, comb, expm1, log1p
 
 from . import mla_gqa
@@ -50,6 +50,10 @@ class BatchEstimate:
     # Stage-local time across all replicas. Routed experts are synchronized.
     stage_compute_s: tuple
     rows: tuple = ()
+    # Only this batch's formula results, never a link quote or another batch.
+    # Expand to per-layer releases lazily if the communication path needs it.
+    phase_inputs: tuple = field(default=(), repr=False, compare=False)
+    io_s: tuple = field(default=(), repr=False, compare=False)
 
 
 def causal_pairs(query, history, cap=None):
@@ -404,8 +408,26 @@ class Predictor:
                 projection += self._linear(heads * latent * (nope + value), prefill_context)
         return projection, context, 0.
 
+    def phase_detail(self, batch):
+        """Recover the original release weights without re-evaluating any kernels."""
+        if not batch.phase_inputs:  # Older, externally constructed estimates.
+            return self.estimate(batch.rows, runtime_detail=True)
+        replicas, metadata, output = batch.phase_inputs
+        by_kind = {}
+        for kind in self.unique_kinds:
+            attention = max(sum(replica[kind][:3]) for replica in replicas)
+            _, _, _, ffn, route, restore = max(
+                (replica[kind] for replica in replicas), key=lambda values: values[3])
+            by_kind[kind] = (attention, route, max(0., ffn - route - restore), restore)
+        layers = [by_kind[kind] for kind in self.layers]
+        first = 0
+        for stage in self.stage_kinds:
+            attention, *rest = layers[first]
+            layers[first] = (attention + metadata, *rest)
+            first += sum(stage.values())
+        return tuple(layers), output
+
     def estimate(self, rows, *, runtime_detail=False, with_detail=False):
-        runtime_detail = runtime_detail or with_detail
         rows = tuple(rows)
         replicas = [[] for _ in range(self.dp)]
         for r in rows:
@@ -438,11 +460,10 @@ class Predictor:
                 ffn_key = (dense, routed_rows)
                 if ffn_key not in ffn:
                     if n or self.dp > 1:
-                        ffn[ffn_key] = self._ffn_price(n, routed_rows, dense, split=runtime_detail)
+                        ffn[ffn_key] = self._ffn_price(n, routed_rows, dense, split=True)
                     else:
-                        ffn[ffn_key] = (0., 0., 0.) if runtime_detail else 0.
+                        ffn[ffn_key] = (0., 0., 0.)
                 ff = ffn[ffn_key]
-                ff = ff if runtime_detail else (ff,)
                 if n:
                     proj, attn, index = attention[self.attention_keys[kind]]
                     if self.family == "glm" and kind[1] != "full":
@@ -453,7 +474,8 @@ class Predictor:
             per_replica.append(values)
         vocab = ceil(self.model["vocab_size"] / 64) * 64 // self.tp
         n, selected = max(sizes), max(logits)
-        embedding, sampling = self.io_times(n, selected)
+        io_s = self.io_times(n, selected)
+        embedding, sampling = io_s
         # One shared variable-length metadata setup per local attention stage.
         # Account for the query offsets, context lengths and sequence indices.
         metadata = (self.hardware.roofline(0, 4 * (3 * max(map(len, replicas)) + 1))
@@ -463,22 +485,6 @@ class Predictor:
         output = self.hardware.roofline(0, 2 * self.hidden * BF16 * (n + selected) + 8 * selected)
         if selected:
             output += self._linear(self.hidden * vocab, selected, dtype=BF16) + sampling
-        if runtime_detail:
-            # Relative placement of compute within the original stage budget.
-            layers = []
-            for kind in self.layers:
-                attention = max(sum(replica[kind][:3]) for replica in per_replica)
-                _, _, _, ffn, route, restore = max(
-                    (replica[kind] for replica in per_replica), key=lambda values: values[3])
-                layers.append((attention, route, max(0., ffn - route - restore), restore))
-            first = 0
-            for stage in self.stage_kinds:
-                attention, *rest = layers[first]
-                layers[first] = (attention + metadata, *rest)
-                first += sum(stage.values())
-            detail = tuple(layers), output
-            if not with_detail:
-                return detail
         stage_components = []
         if len(per_replica) == 1:
             # Keep the exact summation order (including Python float sum).
@@ -494,5 +500,8 @@ class Predictor:
             stage_components[stage] = (row[0] + metadata + (embedding if stage == 0 else 0.), *row[1:])
         times = [sum(row) for row in stage_components]
         times[-1] += output
-        batch = BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows)
-        return (batch, detail) if with_detail else batch
+        batch = BatchEstimate(sizes, logits, tuple(stage_components), tuple(times), rows,
+                              (per_replica, metadata, output), io_s)
+        if with_detail:
+            return batch, self.phase_detail(batch)
+        return self.phase_detail(batch) if runtime_detail else batch

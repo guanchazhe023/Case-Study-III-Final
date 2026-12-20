@@ -50,13 +50,13 @@ class SimulationConfig(ComputeModeConfig):
     communication: CommPolicy = Field(default_factory=CommPolicy)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     cell_selection: Literal['least_loaded', 'nearest', 'estimated_arrival'] | FastCellSelection | CellPriority = 'least_loaded'
-    output_delivery: Literal["by_batch", "first_then_rest"] = "by_batch"
+    output_delivery: Literal["by_batch", "first_then_rest", "on_completion"] = "by_batch"
     # Explicit trace replay semantics. A declared parent is a candidate for
     # a local prefix, not a hard dependency on another turn's completion.
     fast_cell_local_history: bool = False
     # Cell workers predict compute. Routing and event publication stay in Engine.
     compute_placement: Literal["auto", "cell", "engine"] = "auto"
-    # Native colocated Cells default to request delivery. Select batch for streaming.
+    # Detail retains streaming delivery even on a request timeline.
     timeline_granularity: Literal["auto", "request", "batch"] = "auto"
     # Physical edge ID -> declared rigid separation. Empty means measured
     # positions everywhere, including arbitrarily small sample differences.
@@ -146,6 +146,8 @@ class SimulationConfig(ComputeModeConfig):
             raise ValueError("Fast orbital routing uses static bandwidth factors")
         if self.output_delivery == "first_then_rest" and self.compute_mode != "fast_mode":
             raise ValueError("First-token delivery with a combined decode response requires Fast Mode")
+        if self.output_delivery == "on_completion" and self.timeline_granularity == "batch":
+            raise ValueError("on_completion delivery requires the request timeline")
         if self.cell_selection in ("nearest_per_turn", "least_loaded_per_turn", "session_fixed"):
             if self.compute_mode != "fast_mode" or self.migrations:
                 raise ValueError("Case Study Cell policies require Fast Mode without KV migration")
