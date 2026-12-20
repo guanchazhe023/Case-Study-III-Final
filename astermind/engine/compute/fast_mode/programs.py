@@ -7,6 +7,7 @@ are emitted to the normal runtime, and never acquire a sampled duration.
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
+from .live import LiveGraph, LiveSchedule, clock_services
 from src.kernel.kernel_spec import KernelKind
 from src.serving.workload.runtime_inputs import (
     _shared_routing_group_id, seeded_expert_token_counts,
@@ -19,14 +20,13 @@ def _context_tile(tokens):
     return (tokens + width - 1) // width * width
 
 
-def _expert_load(execution, schedule):
+def _expert_load(execution, schedule, identity):
     """Same per-stage draws as Uni3Sim. Never freeze a prior step's routing."""
     model = execution.model
     routing = execution.runtime_inputs.expert_routing
     pool = execution.deployment.worker_pools[schedule.pool_name]
     config = pool.parallel_plan.config
     experts, topk = model.num_experts, model.num_experts_per_tok
-    identity = model.expert_routing_assumption_semantics_sha256 or model.config_sha256
     loads = []
     for stage in range(config.pipeline_parallel_size):
         ranks = pool.physical_ranks_for_pipeline_stage(stage)
@@ -57,6 +57,7 @@ class OperatorGraph:
     remote: frozenset
     wire: tuple
     instructions: tuple = field(init=False, repr=False)
+    live: LiveGraph | None = field(init=False, repr=False)
 
     def __post_init__(self):
         # Register 0 is the time origin. A node with k>2 inputs uses k-2
@@ -73,6 +74,7 @@ class OperatorGraph:
                 tape.append((op, left, right))
                 registers[i] = len(tape)
         object.__setattr__(self, "instructions", tuple(tape))
+        object.__setattr__(self, "live", LiveGraph.compile(self.edges, self.remote) if self.remote else None)
 
     @classmethod
     def compile(cls, calls, layout, step_id):
@@ -84,9 +86,9 @@ class OperatorGraph:
         wire = ()
         if layout.remote:
             # Retain only scalar placement and immutable transfer descriptors.
-            wire = tuple((c.call_id[len(step_id):], c.pool_name, c.rank, c.kernel_spec.kind,
+            wire = tuple((i, c.call_id[len(step_id):], c.pool_name, c.rank, c.kernel_spec.kind,
                           c.kernel_spec.hardware_id, c.kernel_spec.transfer)
-                         for c in calls)
+                         for i, c in enumerate(calls) if i in layout.remote)
         return cls(tuple(edges), layout.remote, wire)
 
     def solve(self, prices):
@@ -106,14 +108,83 @@ class OperatorGraph:
         if not self.remote:
             return TimedPlan({}, (), None, dict(duration=self.solve(prices), offsets={}))
 
-        ids = [step_id + c[0] for c in self.wire]
-        # Dependencies include all serialized resources from the native graph.
-        calls = {ids[i]: TimedCall(ids[i], pool, rank, kind, (), prices[i], hardware, transfer)
-                 for i, (_, pool, rank, kind, hardware, transfer) in enumerate(self.wire)}
-        keys = [(ids[i], occ) for i, _, _, _, occ, _ in self.edges]
-        logical = tuple((keys[j], tuple(keys[k] for k in (a, b, *rest) if k >= 0), pos, None)
-                        for j, (_, a, b, rest, _, pos) in enumerate(self.edges))
-        return TimedPlan(calls, logical, None, {})
+        ids = {i: step_id + suffix for i, suffix, *_ in self.wire}
+        calls = {ids[i]: TimedCall(ids[i], pool, rank, kind, (), None, hardware, transfer)
+                 for i, _, pool, rank, kind, hardware, transfer in self.wire}
+        return TimedPlan(calls, LiveSchedule(self.live, prices, ids), None, {})
+
+
+class ExpertServices:
+    """Factor the current routed expert services out of the attention graph.
+
+    For identical homogeneous weights on a linear shard, only the sorted
+    local histogram is reused. Each sample is an individual native operator
+    service. Unknown loads go through native lowering to obtain a new sample.
+    """
+    def __init__(self):
+        self.services = OrderedDict()
+        self.programs = OrderedDict()
+
+    def bind(self, shape, loads):
+        program = self.programs.get(shape)
+        if program is None:
+            return None
+        graph, base, groups = program
+        prices = list(base)
+        for (stage, rank, geometry), indices in groups:
+            service = self.services.get((geometry, loads[stage][rank]))
+            if service is None:
+                return None
+            for index in indices:
+                prices[index] = service
+        self.programs.move_to_end(shape)
+        return graph, tuple(prices)
+
+    def observe(self, execution, shape, loads, calls, graph, prices):
+        pool = execution.deployment.worker_pools[shape[0]]
+        parallel = pool.parallel_plan.config
+        stages = {rank: s for s in range(parallel.pipeline_parallel_size)
+                  for rank in pool.physical_ranks_for_pipeline_stage(s)}
+        groups, samples = {}, {}
+        base = list(prices)
+        for i, call in enumerate(calls):
+            spec = call.kernel_spec
+            if spec.kind is KernelKind.COMMUNICATION:
+                if spec.transfer.operation not in ("send_recv", "all_reduce", "all_gather"):
+                    return
+            if spec.kind is not KernelKind.FUSED_MOE:
+                continue
+            attr = spec.attributes
+            if (spec.variant != "routed_experts" or attr.get("routed_weight_dtype") not in ("bf16", "fp16")
+                    or not all(field in attr for field in ("local_tokens_per_expert", "expert_rank",
+                                                           "owned_experts", "expert_parallel_size"))):
+                return
+            stage = stages[call.rank]
+            rank = attr["expert_rank"]
+            if attr["expert_parallel_size"] != len(loads[stage]) or not 0 <= rank < len(loads[stage]):
+                return
+            counts = attr["local_tokens_per_expert"]
+            if len(counts) != execution.model.num_experts:
+                return
+            histogram = tuple(sorted(counts[j] for j in attr["owned_experts"]))
+            if histogram != loads[stage][rank]:
+                return
+            geometry = (bool(graph.remote), spec.hardware_id, spec.dtype, spec.variant, tuple(sorted(spec.shape.items())),
+                        attr["expert_parallel_size"], attr["routed_weight_dtype"])
+            key = geometry, histogram
+            if key in samples and samples[key] != prices[i]:
+                return
+            samples[key] = prices[i]
+            groups.setdefault((stage, rank, geometry), []).append(i)
+            base[i] = None
+        if not groups:
+            return
+        self.services.update(samples)
+        while len(self.services) > 1024:
+            self.services.popitem(last=False)
+        self.programs[shape] = (graph, tuple(base), tuple(groups.items()))
+        if len(self.programs) > 64:
+            self.programs.popitem(last=False)
 
 
 class OperatorPrograms:
@@ -126,6 +197,9 @@ class OperatorPrograms:
         self.capacity = capacity
         self.pending = None
         self.graphs = {}
+        self.experts = ExpertServices()
+        self.routing_identity = ((execution.model.expert_routing_assumption_semantics_sha256
+                                  or execution.model.config_sha256) if execution.model.num_experts else None)
         self.enabled = (not execution.host_launch_profiles and not execution.host_runtime_prepare_profiles
                         and execution._prediction_memo is not None and not execution.fresh_kernel_predictions)
 
@@ -152,7 +226,7 @@ class OperatorPrograms:
             if (execution.runtime_inputs.expert_routing.source_kind != "explicit_assumption"
                     or execution.model.num_experts % parallel.expert_parallel_size):
                 return None
-            routing = _expert_load(execution, schedule)
+            routing = _expert_load(execution, schedule, self.routing_identity)
         # Explicit token content can change the vocabulary-shard work.
         source = getattr(step, "embedding_token_source", None)
         ids = None if source == "vllm_length_only_simulation" else step.embedding_token_ids
@@ -165,11 +239,16 @@ class OperatorPrograms:
             self.stats["program_bypass"] += 1
             return None
         entry = self.entries.get(key)
+        if entry is not None:
+            self.entries.move_to_end(key)
+        elif key[2]:
+            entry = self.experts.bind((key[0], key[1], key[3]), key[2])
+            if entry is not None:
+                self.stats["expert_rebinds"] += 1
         if entry is None:
             self.pending = (step.schedule.step_id, key)
             self.stats["program_misses"] += 1
             return None
-        self.entries.move_to_end(key)
         graph, prices = entry
         self.stats["program_hits"] += 1
         self.stats["operator_calls"] += len(graph.edges)
@@ -198,6 +277,10 @@ class OperatorPrograms:
         _, graph = self.graphs[signature]
         prices = tuple(None if i in layout.remote else predictions[c.call_id].t_total_s
                        for i, c in enumerate(calls))
+        if graph.remote:
+            prices = clock_services(prices)
+        if key[2]:
+            self.experts.observe(self.execution, (key[0], key[1], key[3]), key[2], calls, graph, prices)
         self.entries[key] = graph, prices
         self.stats["operator_calls"] += len(layout.order)
         if len(self.entries) > self.capacity:

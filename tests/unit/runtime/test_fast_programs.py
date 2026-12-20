@@ -8,6 +8,9 @@ from tests.unit.runtime.test_fast_compiled import (
     create_midlayer_runtime, prepare_scheduled_step, predict_device_plan,
 )
 from astermind.engine.compute.fast_mode.programs import OperatorGraph
+from astermind.engine.compute.fast_mode.live import LiveGraph, LiveSchedule
+from astermind.engine.compute.request_worker import LocalQueue
+from astermind.engine.clock import Time
 
 
 def batch(number, rows):
@@ -71,6 +74,46 @@ class OperatorTests(TestCase):
                     self.assertLess(abs(actual / expected - 1), .10)
             target.model_source_inputs = object()
             self.assertIsNone(accelerated.fast_plans.programs.lookup(target))
+
+    def test_independent_releases_wait_for_live_completions(self):
+        # Two concurrent paths have different release times. Only one of
+        # them needs to finish for the third transfer to become runnable.
+        graph = LiveGraph.compile((
+            (0, -1, -1, (), -1, 0), (1, -1, -1, (), -1, 1),
+            (2, 0, -1, (), -1, 2), (3, 1, -1, (), -1, 3),
+            (4, 2, -1, (), -1, 4), (5, 3, 4, (), -1, 5),
+        ), {2, 3, 4})
+        ids = {2: "a", 3: "b", 4: "c"}
+        schedule = LiveSchedule(graph, (3, 7, None, None, None, 5), ids)
+        for delay, finish in ((2, 19), (30, 42)):
+            loop = LocalQueue()
+            starts = []
+            done = []
+
+            def submit(state, op, reply, task):
+                starts.append((op, loop.now_s.ticks))
+                cost = dict(a=delay, b=7, c=4)[op]
+                loop.schedule(Time.from_ticks(loop.now_s.ticks + cost), 1, "reply",
+                              lambda: reply(None))
+
+            executor = SimpleNamespace(loop=loop, cell_id="cell",
+                                       _operator=lambda call, *_: call, _submit_batch_task=submit)
+            schedule.start(executor, "step", "main", None, {v: v for v in ids.values()},
+                           {"alive": True}, lambda: done.append(loop.now_s.ticks))
+            loop.run_before(None, lambda: False)
+            self.assertEqual(sorted(starts), [("a", 3), ("b", 7), ("c", 3 + delay)])
+            self.assertEqual(done, [finish])
+
+    def test_dynamic_experts_are_repriced_on_the_current_step(self):
+        cfg = configuration("qwen3-30b-a3b", ep=True)
+        baseline, fast = runtime(cfg, False), runtime(cfg, True)
+        owners = {("main", rank): "s" for rank in (0, 1)}
+        for i in range(5):
+            step = batch(i, [(0, 512 + i)])
+            expected, _ = evaluate(baseline, step, owners)
+            actual, _ = evaluate(fast, step, owners, fast=True)
+            self.assertLess(abs(actual / expected - 1), .10)
+        self.assertGreater(fast.fast_plans.stats["expert_rebinds"], 0)
 
     def test_live_transfers_are_unpriced_and_rebound(self):
         execution = runtime(configuration(pp=2), True)

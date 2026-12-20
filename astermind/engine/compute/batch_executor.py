@@ -153,7 +153,12 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                                     f"{cell_id}/{pool_name}/{step_id}/input/{replica}")
 
     def _run_plan(self,step_id,plan,inputs,predictions,external,native,execution,pool_name,on_complete,on_next_batch,state,replica_tokens):
-        if self.fast_summary and native:
+        live = None
+        if self.fast_summary and isinstance(plan, TimedPlan) and not native:
+            from .fast_mode.live import LiveSchedule
+            if isinstance(plan.logical, LiveSchedule):
+                live = plan.logical
+        if self.fast_summary and (native or live is not None):
             # Private request workers discard per-call records. No global
             # time advance until the usual completion event actually fires.
             def complete_local():
@@ -165,13 +170,16 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                 self._active.remove(pool_name)
                 self._publish_completed_batch(dict(step_id=step_id, pool_name=pool_name,
                                                    cell_id=self.cell_id, status="completed",
-                                                   native_batch_duration_s=native["duration"]), on_complete)
+                                                   native_batch_duration_s=native.get("duration")), on_complete)
                 if self._on_batch_boundary:
                     self._on_batch_boundary()
                 if on_next_batch:
                     on_next_batch()
-            self.loop.schedule(self.loop.now_s + native["duration"], 1, "batch:complete",
-                               complete_local, owner_id=self.cell_id)
+            if live is not None:
+                live.start(self, step_id, pool_name, execution, plan.calls, state, complete_local)
+            else:
+                self.loop.schedule(self.loop.now_s + native["duration"], 1, "batch:complete",
+                                   complete_local, owner_id=self.cell_id)
             return
         start_time=self.loop.now_s
         start_ns=nanoseconds(start_time)

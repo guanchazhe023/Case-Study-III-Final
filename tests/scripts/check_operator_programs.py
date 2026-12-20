@@ -1,0 +1,65 @@
+"""Measure compiled service errors against independent Midlayer execution.
+
+Run with python -m tests.scripts.check_operator_programs. Report construction
+and hit times separately. This does not time vLLM or packet delivery.
+"""
+import argparse
+import json
+from time import perf_counter
+
+from tests.unit.runtime.test_fast_programs import batch, configuration, evaluate, runtime
+
+
+def probes():
+    for length in (1, 8, 64, 127, 128, 257, 512, 1024):
+        yield "prefill", ((length, 0),), ((length, 0),)
+    for length, delta in ((1, 123), (255, 0), (512, 119), (1024, 120),
+                          (4096, 493), (8192, 980), (32768, 3500)):
+        yield "decode", ((0, length),), ((0, length+delta),)
+    for length in (16, 64, 256):
+        yield "chunk", ((length, 512),), ((length, 512+min(55, length)),)
+        yield "mixed", ((0, 640), (length, 0)), ((0, 755), (length, 0))
+    yield "decode", ((0, 512), (0, 1024)), ((0, 614), (0, 1141))
+    yield "mixed", ((0, 512), (0, 8192), (32, 128)), ((0, 615), (0, 9124), (32, 200))
+
+
+def measure(cfg):
+    ref, worker = runtime(cfg, False), runtime(cfg, True)
+    owners = {("main", rank): "s" for rank in range(cfg.tensor_parallel_size * cfg.pipeline_parallel_size)}
+    results = []
+    for i, (role, calibration, target) in enumerate(probes()):
+        a, b = batch(2*i, calibration), batch(2*i+1, target)
+        start = perf_counter()
+        evaluate(worker, a, owners, fast=True)
+        build = perf_counter() - start
+        expected, _ = evaluate(ref, b, owners)
+        start = perf_counter()
+        actual, hit = evaluate(worker, b, owners, fast=True)
+        elapsed = perf_counter() - start
+        if expected <= 0 or actual <= 0:
+            raise ValueError("non-positive service time")
+        row = dict(model=cfg.model_file, hardware=cfg.hardware_id,
+                   tp=cfg.tensor_parallel_size, pp=cfg.pipeline_parallel_size,
+                   ep=cfg.enable_expert_parallel, role=role, seed=calibration, target=target,
+                   detail_s=expected, fast_s=actual, error=abs(actual/expected-1),
+                   initial_ms=build*1000, target_ms=elapsed*1000, hit=hit)
+        print(json.dumps(row), flush=True)
+        results.append(row)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="qwen3-8b")
+    parser.add_argument("--hardware", default="nvidia_h200")
+    parser.add_argument("--tp", type=int, default=2)
+    parser.add_argument("--pp", type=int, default=1)
+    parser.add_argument("--ep", action="store_true")
+    args = parser.parse_args()
+    results = measure(configuration(args.model, args.hardware, args.tp, args.pp, args.ep))
+    if not all(r["error"] <= .1 for r in results) or not any(r["hit"] for r in results):
+        raise SystemExit("accuracy or replay coverage failed")
+
+
+if __name__ == "__main__":
+    main()
