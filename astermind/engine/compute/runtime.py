@@ -348,7 +348,9 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
     if fast_mode:
         from .fast_mode.plans import FastPlans
         from .fast_mode.lowering import SlotLoweringMemo
+        from .fast_mode.programs import OperatorPrograms
         execution.fast_plans = FastPlans()
+        execution.fast_plans.programs = OperatorPrograms(execution)
         if execution._lowering_memo is not None:
             execution._lowering_memo = SlotLoweringMemo(execution.fast_plans.stats)
     if (not vendor_kimi and not portable_k3 and not portable_fp8 and config.fast_glm_dsa_score is None

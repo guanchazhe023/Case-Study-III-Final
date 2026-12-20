@@ -176,6 +176,8 @@ class FastPlans:
         external = {calls[i].call_id for i in layout.remote}
         predictions = self.price(execution, calls, layout, plan, external)
         if external:
+            if summary:
+                self.programs.observe(calls, layout, predictions)
             self.stats["isl_plans"] += 1
             if summary and batch_state is not None:
                 batch_state["fast_schedule"] = layout.live_schedule(calls)
@@ -184,5 +186,7 @@ class FastPlans:
             # Fractional services require the native capacity calendar.
             self.stats["calendar_plans"] += 1
             return predictions, external, None
+        if summary:
+            self.programs.observe(calls, layout, predictions)
         self.stats["compact_plans"] += 1
         return predictions, external, layout.solve(calls, predictions, summary)
