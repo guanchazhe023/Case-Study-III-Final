@@ -115,7 +115,7 @@ class FastPlans:
         return calls, layout
 
     @kernel.memory_prediction_source_scope()
-    def price(self, execution, calls, layout, plan, external):
+    def price(self, execution, calls, layout, plan, external, *, sample=False):
         """Use the original source-aware predictors, including FA3 validation."""
         started = perf_counter()
         memo = execution._prediction_memo
@@ -124,11 +124,28 @@ class FastPlans:
         context = _FA3SourceCallContext(calls)
         fa3 = fa3_plan_call_groups(calls, source_context=context)
         predictions = {}
+        # A calibration sample is local to this actual schedule. Only collapse
+        # source identities for repeated operator geometry on the same rank.
+        # FA3 service depends on its companion kernels as well as the main spec.
+        samples = {}
         for c in calls:
             name = c.call_id
             if name in external:
                 predictions[name] = c.kernel_spec.transfer
-            elif name in fa3:
+                continue
+            if name not in fa3 and c.memory_bindings is None:
+                continue
+            if sample and c.kernel_spec.kind is not KernelKind.COMMUNICATION:
+                companions = tuple(memo.contract_key(node.kernel_spec) for node in fa3[name]) if name in fa3 else ()
+                signature = (c.pool_name, c.rank, c.resource, type(c.memory_bindings),
+                             memo.contract_key(c.kernel_spec), companions)
+                if signature in samples:
+                    predictions[name] = samples[signature]
+                    self.stats["sampled_operators"] += 1
+                    continue
+            else:
+                signature = None
+            if name in fa3:
                 predictions[name] = predict_fa3_plan_call(
                     c, fa3[name], hardware_for_call(c, hardware), method,
                     memo.predict, source_calls=context)
@@ -136,6 +153,8 @@ class FastPlans:
                 predictions[name] = memo.predict(
                     c.kernel_spec, hardware_for_call(c, hardware), method,
                     memory_bindings=c.memory_bindings)
+            if signature is not None:
+                samples[signature] = predictions[name]
 
         # Different dynamic shapes can split a previous group. A valid but
         # newly mergeable pair may stay separate; the native memo still applies.
@@ -174,7 +193,8 @@ class FastPlans:
             return None
         calls, layout = self.bind(plan, execution, owners)
         external = {calls[i].call_id for i in layout.remote}
-        predictions = self.price(execution, calls, layout, plan, external)
+        predictions = self.price(execution, calls, layout, plan, external,
+                                 sample=summary and self.programs.pending is not None)
         if external:
             if summary:
                 self.programs.observe(calls, layout, predictions)
