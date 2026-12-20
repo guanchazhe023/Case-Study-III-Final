@@ -64,6 +64,19 @@ class OperatorTests(TestCase):
         self.assertNotEqual(sample(257, (0, 32)), sample(271, (0, 32)))
         self.assertNotEqual(sample(257), sample(257, (0, 32)))
 
+    def test_calibration_does_not_retain_full_source_bindings(self):
+        worker = runtime(configuration(), True)
+        owners = {("main", rank): "s" for rank in (0, 1)}
+        full = worker._prediction_memo
+        before = full.entry_count
+        for i, rows in enumerate(([(97, 0)], [(0, 234)], [(0, 230), (63, 128)])):
+            price, hit = evaluate(worker, batch(i, rows), owners, fast=True)
+            self.assertFalse(hit)
+            self.assertGreater(price, 0)
+        self.assertEqual(full.entry_count, before)
+        self.assertLessEqual(worker.fast_plans.calibration.entry_count, 256)
+        self.assertEqual(worker.fast_plans.stats["program_misses"], 3)
+
     def test_long_decode_rebinds_each_attention_service(self):
         cfg = configuration("qwen3-4b", "metax_c500", tp=1)
         fast, detail = runtime(cfg, True), runtime(cfg, False)

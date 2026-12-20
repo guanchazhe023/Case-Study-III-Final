@@ -92,6 +92,9 @@ class FastPlans:
         self.templates = OrderedDict()
         self.capacity = capacity
         self.stats = Counter()
+        # Private calibration already stores scalar per-operator services.
+        # Retain only a small working set of the unbound native contracts.
+        self.calibration = kernel.KernelPredictionMemo(max_entries=256)
 
     def bind(self, plan, execution, owners):
         calls = plan.topological_order()
@@ -118,7 +121,11 @@ class FastPlans:
     def price(self, execution, calls, layout, plan, external, *, sample=False):
         """Use the original source-aware predictors, including FA3 validation."""
         started = perf_counter()
-        memo = execution._prediction_memo
+        memo = self.calibration if sample else execution._prediction_memo
+        # A source binding may own a very large memory-access tree, unique to
+        # this one calibration. Evaluate it directly, dropping the tree instead
+        # of freezing it as a second persistent lookup key.
+        predict_bound = kernel._predict_with_memory if sample else memo.predict
         method = execution.prediction_method
         hardware = execution.hardware_by_id
         context = _FA3SourceCallContext(calls)
@@ -148,9 +155,9 @@ class FastPlans:
             if name in fa3:
                 predictions[name] = predict_fa3_plan_call(
                     c, fa3[name], hardware_for_call(c, hardware), method,
-                    memo.predict, source_calls=context)
+                    predict_bound, source_calls=context)
             elif c.memory_bindings is not None:
-                predictions[name] = memo.predict(
+                predictions[name] = predict_bound(
                     c.kernel_spec, hardware_for_call(c, hardware), method,
                     memory_bindings=c.memory_bindings)
             if signature is not None:

@@ -35,6 +35,12 @@ Fast 在 Cell 内用 Midlayer 校准各算子的服务时间，后续在近似�
 
 请求模式下可查看 `measurement.request_execution` 的 `fast_plan_builds`、`fast_plan_hits`、`fast_grouped_calls`、`fast_compact_plans`、`fast_isl_plans` 和 `fast_fallbacks`。未发生的计数可省略。模板仅随本次仿真的 Cell 存活。用 `python -m unittest tests.unit.runtime.test_fast_compiled` 逐项核对原生预测和依赖。
 
+### Fast 校准内存
+
+Fast 请求级路径的校准只保留有限数量的未绑定算子描述和按算子记录的标量服务时间。带访存绑定的算子在校准时直接使用原生预测公式，避免在预测完成后把完整访存树作为查找键保存。Detail 与 Fast 的原生回退保留原有预测逻辑。
+
+本机 WSL 实验使用 128 Cell 单星 TP2、Qwen3-8B、H200 和 ShareChat 工作日 1× 前 600 秒。724 条请求全部完成，实际使用 18 个 Cell。653,640 批中有 812 批需要校准，回放 224.01 秒，含初始化和收尾 258.16 秒，分别为 0.343 和 0.395 ms/批。进程树峰值 PSS 为 5.57 GiB。校准内存改动前后的请求与 QoS 文件逐字节相同。此吞吐量只对应当前负载，包含大量实时星间传输或频繁出现未见过的形状时应单独测量。
+
 ### Fast 精度与速度复查
 
 - `python -m tests.scripts.check_operator_programs` 对比独立 Midlayer 与 Fast，增加 `--project` 可检查未见过的预填充长度和对齐边界。用 `--model`、`--hardware`、`--tp`、`--pp`、`--ep` 切换配置。报告分开列出校准时间、目标时间及是否复用。样本误差按单批服务时间计算，10% 为测试目标，不保证任意负载的分位数误差。
