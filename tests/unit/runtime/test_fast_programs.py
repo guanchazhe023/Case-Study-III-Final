@@ -56,6 +56,22 @@ class OperatorTests(TestCase):
         self.assertEqual(graph.solve((2., 5., 1.)), 8.)
         self.assertEqual(graph.solve((7., 5., 1.)), 15.)
 
+    def test_binary_join_solver_against_python(self):
+        from unittest.mock import patch
+        import random
+        rng = random.Random(37)
+        edges = []
+        for i in range(700):
+            deps = rng.sample(range(i), min(i, rng.randrange(6)))
+            a, b, *rest = deps + [-1] * max(0, 2 - len(deps))
+            edges.append((i % 47, a, b, tuple(rest), -1, i))
+        graph = OperatorGraph(tuple(edges), frozenset(), ())
+        with patch("astermind.engine.compute.fast_mode.programs.compile_local", return_value=None):
+            python = OperatorGraph(tuple(edges), frozenset(), ())
+        for _ in range(20):
+            prices = tuple(rng.random()*1e-5 for _ in range(47))
+            self.assertEqual(graph.solve(prices), python.solve(prices))
+
     def test_replay_against_detail(self):
         for cfg in (configuration(), configuration("qwen3-4b", "nvidia_a800")):
             baseline = runtime(cfg, False)

@@ -8,6 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from .live import LiveGraph, LiveSchedule, clock_services
+from .native import NativeDAG, compile_local, pack
 from src.kernel.kernel_spec import KernelKind
 from src.serving.workload.runtime_inputs import (
     _shared_routing_group_id, seeded_expert_token_counts,
@@ -58,6 +59,7 @@ class OperatorGraph:
     wire: tuple
     instructions: tuple = field(init=False, repr=False)
     live: LiveGraph | None = field(init=False, repr=False)
+    native: NativeDAG | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         # Register 0 is the time origin. A node with k>2 inputs uses k-2
@@ -74,6 +76,7 @@ class OperatorGraph:
                 tape.append((op, left, right))
                 registers[i] = len(tape)
         object.__setattr__(self, "instructions", tuple(tape))
+        object.__setattr__(self, "native", compile_local(tape))
         object.__setattr__(self, "live", LiveGraph.compile(self.edges, self.remote) if self.remote else None)
 
     @classmethod
@@ -95,6 +98,8 @@ class OperatorGraph:
         # Accumulate in native order with the same rounding as Detail.
         if self.remote:
             raise ValueError("ISL nodes require network completion callbacks")
+        if self.native is not None:
+            return self.native.solve(prices)
         costs = prices + (0.,)
         end = [0.]
         append = end.append
@@ -250,6 +255,8 @@ class OperatorPrograms:
             self.stats["program_misses"] += 1
             return None
         graph, prices = entry
+        if graph.native is not None:
+            self.stats["native_graphs"] += 1
         self.stats["program_hits"] += 1
         self.stats["operator_calls"] += len(graph.edges)
         self.stats["isl_plans" if graph.remote else "compact_plans"] += 1
@@ -281,7 +288,7 @@ class OperatorPrograms:
             prices = clock_services(prices)
         if key[2]:
             self.experts.observe(self.execution, (key[0], key[1], key[3]), key[2], calls, graph, prices)
-        self.entries[key] = graph, prices
+        self.entries[key] = graph, pack(prices) if graph.native is not None else prices
         self.stats["operator_calls"] += len(layout.order)
         if len(self.entries) > self.capacity:
             self.entries.popitem(last=False)

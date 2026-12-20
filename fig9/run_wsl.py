@@ -172,7 +172,7 @@ if not args.collect:
         names+=sp.check_output(["git","ls-files","--others","--exclude-standard","-z",
                                "astermind","tests"],cwd=root).decode().split("\0")
         for name in ([] if args.baseline_test or args.source_revision else names):
-            if ((name.endswith(".py") or name.endswith("/hardware_profiles.json")
+            if ((name.endswith((".py", "/fast_mode/operators.c", "/hardware_profiles.json"))
                  or name.startswith("astermind/engine/compute/upstream/")
                  or name == "tests/scripts/compute_support_rejections.json")
                     and (root/name).is_file()):
@@ -278,6 +278,19 @@ trap 'rm -f "$out"' EXIT
 gcc -O3 -shared -fPIC -x c - -o "$out"
 cat "$out" """], input=src)
         linux("tee", tmp + "/" + library, input=binary, stdout=sp.DEVNULL)
+    # Build from this snapshot, including paths outside the upstream tree.
+    dag_source = tmp + "/astermind/engine/compute/fast_mode/operators.c"
+    dag = linux("bash", "-c", 'if [ -f "$1" ]; then cat "$1"; fi',
+                "bash", dag_source, stdout=sp.PIPE).stdout
+    if dag:
+        binary = sp.check_output(["wsl.exe", "-d", "Ubuntu", "--exec", "bash", "-c",
+            """set -eu
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+gcc -std=c99 -O3 -shared -fPIC -x c - -o "$out"
+cat "$out" """], input=dag)
+        linux("mkdir", "-p", tmp + "/astermind/engine/build")
+        linux("tee", tmp + "/astermind/engine/build/fast_operators.so", input=binary, stdout=sp.DEVNULL)
     linux("bash","-c",f"""set -eu
 cd {tmp}
 export PATH=/opt/astermind/python/bin:/usr/bin:/bin PYTHONPATH=. PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
