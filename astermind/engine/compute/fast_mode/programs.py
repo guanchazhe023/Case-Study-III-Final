@@ -54,6 +54,25 @@ def _expert_load(execution, schedule, identity, raw):
     return tuple(loads)
 
 
+class WireNames(Mapping):
+    """Defer step-specific identifiers until a new transfer program is needed."""
+    __slots__ = ("step", "wire", "names")
+
+    def __init__(self, step, wire):
+        self.step, self.wire, self.names = step, wire, None
+
+    def __len__(self):
+        return len(self.wire)
+
+    def __iter__(self):
+        return (row[0] for row in self.wire)
+
+    def __getitem__(self, index):
+        if self.names is None:
+            self.names = {row[0]: self.step + row[1] for row in self.wire}
+        return self.names[index]
+
+
 class WireCalls(Mapping):
     """Materialize named TimedCalls only when a worker needs to bind an operator."""
     __slots__ = ("wire", "ids", "calls")
@@ -156,7 +175,7 @@ class OperatorGraph:
         if not self.remote:
             return TimedPlan({}, (), None, dict(duration=self.solve(prices), offsets={}))
 
-        ids = {i: step_id + suffix for i, suffix, *_ in self.wire}
+        ids = WireNames(step_id, self.wire)
         calls = WireCalls(self.wire, ids)
         return TimedPlan(calls, LiveSchedule(self.live, prices, ids), None, {})
 
@@ -342,6 +361,12 @@ class OperatorPrograms:
                                       self.current_counts, self.execution)
             if entry is not None:
                 self.stats["expert_rebinds"] += 1
+                if entry[0].remote:
+                    # Reuse the same individual services on an exact repeat
+                    # of the routed load. Never specialize a network rate.
+                    self.entries[key] = entry
+                    if len(self.entries) > self.capacity:
+                        self.entries.popitem(last=False)
         if entry is None and self.decode:
             tile = decode_key(key)
             profile = self.decode.get(tile)

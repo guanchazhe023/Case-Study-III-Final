@@ -231,9 +231,16 @@ class RequestWorker(ServingScheduler):
             # Only this RPC boundary exposes counters to the Engine.
             stats = self.fast_plans.stats
             for key, value in stats.items():
-                self.counts["fast_" + key] += value - self.reported_stats[key]
-            self.reported_stats = stats.copy()
-            self.worker_stats = self.execution.performance_stats()
+                delta = value - self.reported_stats[key]
+                if delta:
+                    self.counts["fast_" + key] = delta
+                    self.reported_stats[key] = value
+            # The execution profile is cumulative. Intermediate ISL
+            # handshakes need current load and deltas, not a profile copy.
+            if self.completed or self.failures or not self.transport.relay:
+                self.worker_stats = self.execution.performance_stats()
+            else:
+                self.worker_stats = None
         return dict(starts=self.starts, completed=self.completed, failures=self.failures,
                     outputs=self.outputs, worker_stats=self.worker_stats,
                     releases=self.transport.releases, relay=self.transport.relay, next_at=loop.next_at,

@@ -135,6 +135,8 @@ class CellTransfers:
     """
     def __init__(self):
         self.programs = []
+        self.service_tags = {}
+        self.wire = {}
         self.cursor = 0
 
     def prepare(self, schedule, executor, step, pool, execution, calls):
@@ -142,24 +144,38 @@ class CellTransfers:
         if native_enabled(executor.comm.policy, executor.cell_id):
             return None
         graph, prices = schedule.program, schedule.services
+        match = self.service_tags.get(id(prices))
+        if match is not None:
+            previous, costs, plan = self.programs[match]
+            if previous is graph and costs is prices:
+                return (match, None) if plan is not None else None
         for tag, (previous, costs, plan) in enumerate(self.programs):
             if graph is previous and (costs is prices or costs == prices):
                 return (tag, None) if plan is not None else None
-        descriptors = {}
-        for index, name in schedule.ids.items():
-            if not name.startswith(step + ":"):
-                return None
-            op = executor._operator(calls[name], execution, step)
-            if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
-                return None
-            descriptors[index] = name[len(step):], transfer_fields(op)
+        wire = self.wire.get(id(graph))
+        if wire is not None and wire[0] is graph:
+            descriptors = wire[1]
+        else:
+            descriptors = {}
+            for index, name in schedule.ids.items():
+                if not name.startswith(step + ":"):
+                    return None
+                op = executor._operator(calls[name], execution, step)
+                if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
+                    return None
+                descriptors[index] = name[len(step):], transfer_fields(op)
+            if len(self.wire) >= 8:
+                self.wire.clear()
+            self.wire[id(graph)] = graph, descriptors
         plan = TransferPlan.compile(graph, prices, descriptors)
         tag = self.cursor
         self.cursor = (tag + 1) % 32
         if tag == len(self.programs):
             self.programs.append((graph, prices, plan))
         else:
+            self.service_tags.pop(id(self.programs[tag][1]), None)
             self.programs[tag] = graph, prices, plan
+        self.service_tags[id(prices)] = tag
         return (tag, plan) if plan is not None else None
 
 
