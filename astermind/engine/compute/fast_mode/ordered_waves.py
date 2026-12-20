@@ -3,6 +3,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from .event_records import Occurrence
+from .grants import evaluate
 from .task_history import DeliveryPaths, UsedTasks
 
 
@@ -49,6 +50,7 @@ class OrderedWaves:
             for target, delay in edges:
                 incoming[target].append((src, delay))
         self.has_entry = entry is not None
+        self.base_tail = 0 if self.has_entry else plan.tails[0]
         for i, desc in enumerate(plan.descriptors):
             if not i:
                 if not self.has_entry:
@@ -89,27 +91,15 @@ class OrderedWaves:
         # Only record timestamps need a translation table. The simulation
         # always walks the current services, even on a repeated layout.
         offsets = [] if self.trace_offsets is None else None
-        last = at if self.has_entry else at - self.instructions[0][0]
-        ends = [] if self.has_entry else [last]
-        finish = relay.end
-        for delay, other, service, tail in self.instructions:
-            start = last + delay
-            for src, weight in other:
-                bound = ends[src] + weight
-                if bound > start:
-                    start = bound
-            if offsets is not None:
-                offsets.append(start - at)
-            last = start + service
-            ends.append(last)
-            if last + tail > finish:
-                finish = last + tail
+        origin = at if self.has_entry else at - self.instructions[0][0]
+        last, finish, start = evaluate(self.instructions, origin, self.has_entry, offsets)
+        finish = max(finish, relay.end)
         if limit is not None and last >= limit:
             return None
         prefix = relay.prefix
         entry = relay.entry.task_id if self.has_entry else None
         if offsets is not None:
-            self.trace_offsets = offsets
+            self.trace_offsets = [t - at for t in offsets]
         if type(comm.used_ids) is set and type(comm.delivery_paths) is dict:
             comm.used_ids = UsedTasks(comm.used_ids)
             comm.delivery_paths = DeliveryPaths(comm.delivery_paths, comm.used_ids)

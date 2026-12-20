@@ -13,6 +13,7 @@ from astermind.engine.comm.flow_allocator import FlowAllocator
 from astermind.engine.comm.target_network import TargetRoutes
 from .event_records import InterleavedRecords, Occurrence
 from .ordered_waves import OrderedWaves
+from .grants import EngineGrants
 from .relay import transfer_fields
 
 
@@ -35,6 +36,7 @@ class IdleWindows:
         self.routes = None
         self.samples = {}
         self.layouts = {}
+        self.grants = EngineGrants(self)
 
     def available(self):
         c = self.comm
@@ -52,6 +54,7 @@ class IdleWindows:
         if self.routes is not c.routes:
             self.samples.clear()
             self.layouts.clear()
+            self.grants.reset()
             self.routes = c.routes
         if fields in self.samples or len(self.samples) >= 256:
             return callback
@@ -138,6 +141,8 @@ class IdleWindows:
                     self.layouts[token] = layout = (relay.plan, waves)
             if layout is not None and layout[1].instructions:
                 progress = layout[1].run(relay, at, limit, c, released)
+                if progress is not None:
+                    self.grants.learn(relay, layout[1], entry)
         if progress is None:
             progress = self._walk(relay, limit, host, c, released)
         if progress is None:
@@ -199,7 +204,8 @@ class IdleWindows:
         host.now = Time.from_ticks(end_tick)
         c.last_time = Time.from_ticks(settle)
         c.last_ns = settle / 10**9
-        relay.notify(driver)
+        if relay is not None:
+            relay.notify(driver)
         # Private timeline rows have no observers in request mode. Preserve
         # numbering for all subsequent real events, including deadlines.
         host.sequence += callbacks + consumed - released

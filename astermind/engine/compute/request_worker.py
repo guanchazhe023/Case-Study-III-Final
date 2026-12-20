@@ -125,7 +125,9 @@ class RequestWorker(ServingScheduler):
                                    and len({p.satellite_id for p in net.placements}) == 1)
         if executor.fast_summary and not executor.local_programs:
             from .fast_mode.relay import CellTransfers
+            from .fast_mode.grants import CellGrants
             self.transport.transfers = CellTransfers()
+            self.transport.grants = CellGrants()
         executor.records = deque(maxlen=0)
         executor.input_distributions = deque(maxlen=0)
         backend = LocalBackend(control, compute)
@@ -222,6 +224,9 @@ class RequestWorker(ServingScheduler):
             except (ValueError, RuntimeError) as error:
                 self._failure(dict(cell_id=self.cell_id, request_id=request.request_id,
                                    time_s=now, reason=str(error)))
+        grants = getattr(self.transport, "grants", None)
+        if grants is not None:
+            replies = grants.begin(self, replies)
         for reply in replies:
             self.transport.resume(*reply)
         if self._inflight is None and not self._closed and self.backend.has_work():
@@ -243,6 +248,7 @@ class RequestWorker(ServingScheduler):
                 self.worker_stats = None
         return dict(starts=self.starts, completed=self.completed, failures=self.failures,
                     outputs=self.outputs, worker_stats=self.worker_stats,
+                    receipts=grants.receipts if grants is not None else (),
                     releases=self.transport.releases, relay=self.transport.relay, next_at=loop.next_at,
                     counts=self.counts, tokens=self.tokens, hits=self.hits, content=self.content,
                     peak=self.peak, kv=self._kv_bytes, blocked=self._blocked)

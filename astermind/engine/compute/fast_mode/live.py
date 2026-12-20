@@ -59,9 +59,14 @@ class LiveSchedule:
                         clock.schedule(Time.from_ticks(end_tick), 1, "batch:complete",
                                        publish, owner_id=executor.cell_id)
 
+                message = tag, plan, handle, step_id, clock.now_s.ticks, state.get("relay_entry")
+                end = transport.grants.accept(*message)
+                if end is not None:
+                    complete(end)
+                    return
                 transport.tasks[handle] = complete, lambda e: executor._abort_batch(state, e)
                 state["tasks"].add(handle)
-                transport.relay = (tag, plan, handle, step_id, clock.now_s.ticks, state.get("relay_entry"))
+                transport.relay = message
                 return
         pending = list(graph.counts)
         ready_at = [clock.now_s.ticks] * len(pending)

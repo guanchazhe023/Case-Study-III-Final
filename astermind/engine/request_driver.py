@@ -153,7 +153,18 @@ class RequestDriver:
             self.ready[key] = packet["next_at"]
         for rid, at in packet["starts"]:
             self.emit(at, PREFILL, rid, lambda r=rid: self._prefill(cell, r), 1)
-        for output in packet.get("outputs", ()):
+        receipts = packet.get("receipts")
+        outputs = packet.get("outputs", ())
+        index = 0
+        if receipts:
+            for receipt in receipts:
+                while index < len(outputs) and outputs[index].produced_time_s.ticks <= receipt[3]:
+                    output = outputs[index]
+                    self.host.push(output.produced_time_s, 31, "external_callback",
+                                   payload=lambda row=output: self.sim._output(row))
+                    index += 1
+                self.idle_windows.grants.schedule(self, key, receipt)
+        for output in outputs[index:]:
             self.host.push(output.produced_time_s, 31, "external_callback",
                            payload=lambda row=output: self.sim._output(row))
         for result in packet["completed"]:
@@ -168,9 +179,12 @@ class RequestDriver:
             if key in self.transfers:
                 raise RuntimeError("Cell already has an active ISL graph")
             if program is not None:
+                if self.idle_windows is not None:
+                    self.idle_windows.grants.replace(key, tag)
                 self.transfer_plans[key, tag] = program
                 self.counts["isl_program_builds"] += 1
             self.transfers[key] = ActiveTransfers(self.transfer_plans[key, tag], key, handle, step, tick, entry)
+            self.transfers[key].tag = tag
             self.counts["isl_programs"] += 1
         for failure in packet["failures"]:
             self.host.push(failure["time_s"], 32, "external_callback",
@@ -224,6 +238,12 @@ class RequestDriver:
             options = dict(capacity=capacity, storage=cell.storage_enabled,
                            max_model_len=cell.max_model_len, stream_outputs=not self.deliver_on_completion)
             commands[key] = (at, boundary, self.arrivals.pop(key, ()), self.replies.pop(key, ()), options)
+        if self.idle_windows is not None and len(order) == 1 and commands:
+            key = order[0]
+            at, limit, inputs, replies, options = commands[key]
+            if not inputs:
+                replies = self.idle_windows.grants.issue(self, key, replies, limit)
+                commands[key] = at, limit, inputs, replies, options
         # Native Cells already have independent pipes and processes. Send all
         # grants first, then consume the same replies in deterministic order.
         # Keep the threaded path for synchronous third-party adapters.

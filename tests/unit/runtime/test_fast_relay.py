@@ -107,6 +107,31 @@ class TransferTests(TestCase):
                         queue.append(j)
             self.assertFalse(active.remaining)
 
+    def test_cell_grants_end_before_competition_and_first_token(self):
+        from astermind.engine.compute.fast_mode.grants import Grant, CellGrants
+        worker = NS(outputs=[], starts=[], completed=[], failures=[], transport=NS(releases=[]))
+        grants = CellGrants()
+        # Third operation waits on both predecessors. A long local branch
+        # remains the final sink even after the last transfer finishes.
+        ops = [(3, (), 4, 30), (1, (), 2, 0), (0, ((1, 7),), 2, 0)]
+        updates = {4: (ops, None, 0)}
+        def grant(end=38, epoch=1, fresh=False, payload=None):
+            value = Grant([], epoch, updates if fresh else {}, end)
+            self.assertEqual(grants.begin(worker, value), [])
+            return grants.accept(4, payload, "c/main/s", "s", 0, None)
+        self.assertIsNone(grant(37, fresh=True))
+        self.assertEqual(grant(), 37)
+        self.assertEqual(grants.receipts, [(4, "c/main/s", "s", 0, 37)])
+        worker.outputs = [NS(token_start=0)]
+        self.assertIsNone(grant())
+        worker.outputs = [NS(token_start=1)]
+        self.assertEqual(grant(), 37)
+        self.assertIsNone(grant(epoch=2))
+        self.assertIsNone(grant(epoch=2, fresh=True, payload=object()))
+        self.assertIsNone(grant(epoch=2))
+        grants.begin(worker, [])
+        self.assertIsNone(grants.accept(4, None, "c/main/s", "s", 0, None))
+
     def test_task_history_compacts_only_unambiguous_handles(self):
         from astermind.engine.compute.fast_mode.task_history import DeliveryPaths, UsedTasks
         used = UsedTasks({"c/main/s/other"})
