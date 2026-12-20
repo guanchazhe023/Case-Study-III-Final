@@ -65,6 +65,20 @@ class FastStartupTests(TestCase):
         self.addCleanup(case.close)
         return case
 
+    def test_only_this_case_hardware_files_are_preloaded(self):
+        with patch.object(info, "CaseModelInfo") as factory:
+            for cell in self.cells:
+                cell.hardware = "configs/hardware/nvidia_h200.yaml"
+            info.start(ROOT, self.cells, self.ids, True)
+            expected = str((ROOT / self.cells[0].hardware).resolve())
+            self.assertEqual(factory.call_args.kwargs["hardware_files"], (expected,))
+            self.cells[1].hardware = "configs/hardware/nvidia_a800.yaml"
+            info.start(ROOT, self.cells, self.ids, True)
+            self.assertEqual(factory.call_args.kwargs["hardware_files"],
+                             (expected, str((ROOT / self.cells[1].hardware).resolve())))
+            info.start(ROOT, self.cells, self.ids, False)
+            self.assertEqual(factory.call_args.kwargs["hardware_files"], ())
+
     def test_parallel_cases_and_failed_creation_restore_context(self):
         a, b = self.start_case(), self.start_case()
         self.assertNotEqual(a.root, b.root)

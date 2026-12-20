@@ -43,14 +43,14 @@ class Child:
 
 
 class Server:
-    def __init__(self, source, python, root, arch, env):
+    def __init__(self, source, python, root, arch, env, hardware_files=()):
         if not hasattr(os, "fork") or not Path("/proc/self/task").exists():
             raise RuntimeError("CPU import sharing requires Linux")
         self.lock = threading.Lock()
         self.pipe, remote = get_context("spawn").Pipe()
         try:
             self.process = subprocess.Popen(
-                [str(python), "-m", __name__, str(remote.fileno()), str(source), arch, str(root)],
+                [str(python), "-m", __name__, str(remote.fileno()), str(source), arch, str(root), *hardware_files],
                 env=env, pass_fds=(remote.fileno(),))
         except BaseException:
             self.pipe.close()
@@ -98,12 +98,12 @@ def template_inputs(startup):
     return (replace(requested, model="<case>"), *args, (Path(requested.model)/"config.json").read_bytes())
 
 
-def run(fd, source, arch, root):
+def run(fd, source, arch, root, hardware_files=()):
     from multiprocessing.connection import Connection
     import gc
     import traceback
     from src.serving.backend import vllm_scheduler_process as sdk
-    from src.serving.backend.case_model_info import inspect
+    from src.serving.backend.case_model_info import HardwareInputs, fork_hardware, inspect
     with Connection(fd) as conn:
         try:
             sdk.begin_case_release(source)
@@ -115,6 +115,24 @@ def run(fd, source, arch, root):
             import src.serving.kv_cache.vllm_allocation
             import astermind.engine.compute.cell_compute
             import astermind.engine.compute.request_worker
+            # Import pure code once, before the CPU-only fork. Construct all
+            # model, plan, price, KV and graph state in the respective Cell.
+            import astermind.engine.compute.runtime
+            import astermind.engine.compute.fast_mode.lowering
+            import astermind.engine.compute.fast_mode.plans
+            import astermind.engine.compute.fast_mode.programs
+            import src.serving.workload.traced_models
+            import src.serving.workload.traced_forward
+            import astermind.engine.compute.placement
+            import astermind.builder.config.communication
+            import astermind.engine.comm.frame_surrogate
+            import src.kernel.component_tree
+            # Avoid parsing YAML independently after each fork. The worker
+            # rereads the file, looks up by content and builds its own HWSpec.
+            documents = HardwareInputs()
+            for path in hardware_files:
+                documents.load(Path(path))
+            fork_hardware.set(documents)
             sdk._verify_no_accelerator_access(baseline)
             check_single_thread()
             # Isolate the class inspection itself from the clean scheduler template.
@@ -210,5 +228,5 @@ def run(fd, source, arch, root):
 
 if __name__ == "__main__":
     import sys
-    run(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+    run(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[5:])
 

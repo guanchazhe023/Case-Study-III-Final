@@ -15,6 +15,8 @@ import threading
 
 # Set locally in each startup thread. Never set a process-wide cache variable.
 current = ContextVar("case_model_info", default=None)
+# Only the disposable preload interpreter and its children see this binding.
+fork_hardware = ContextVar("case_fork_hardware", default=None)
 
 
 class HardwareInputs:
@@ -38,7 +40,7 @@ class HardwareInputs:
 
 
 class CaseModelInfo:
-    def __init__(self, source, python, config_sha, architecture, share_imports=False):
+    def __init__(self, source, python, config_sha, architecture, share_imports=False, *, hardware_files=()):
         self.key = (source, python, config_sha)
         self.tmp = tempfile.TemporaryDirectory(prefix="astermind-inspect-")
         self.root = Path(self.tmp.name)
@@ -59,7 +61,7 @@ class CaseModelInfo:
                 from .case_fork import Server
                 env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
                 env["PYTHONPATH"] += os.pathsep + str(Path(astermind.__file__).resolve().parents[1])
-                self.server = Server(source, python, self.root, architecture, env)
+                self.server = Server(source, python, self.root, architecture, env, hardware_files=hardware_files)
                 return
             self.process = subprocess.Popen(
                 [str(python), "-m", __name__, str(source), architecture, str(self.root)], env=env)
@@ -118,7 +120,11 @@ def start(root, cells, identities, share_imports=False):
     if automatic:
         share_imports = hasattr(os, "fork") and Path("/proc/self/task").is_dir()
     try:
-        return CaseModelInfo(Path(source).resolve(), Path(python).absolute(), hashes.pop(), arch[0], share_imports)
+        hardware_files = tuple(dict.fromkeys(
+            str((root / c.hardware).resolve()) for c in cells if getattr(c, "hardware", None)
+        )) if share_imports else ()
+        return CaseModelInfo(Path(source).resolve(), Path(python).absolute(), hashes.pop(), arch[0],
+                             share_imports, hardware_files=hardware_files)
     except OSError:
         if share_imports and not automatic:
             raise

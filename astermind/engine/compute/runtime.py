@@ -264,11 +264,12 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
         raise ValueError("watermark must be in [0, 1)")
     hardware_path = config.root / config.hardware_file
     if fast_mode:
-        from src.serving.backend.case_model_info import current
+        from src.serving.backend.case_model_info import current, fork_hardware
         case = current.get()
-        if case is not None:
+        documents = case.hardware if case is not None else fork_hardware.get()
+        if documents is not None:
             # HWSpec deep-copies dictionary inputs and validates every instance.
-            hardware_path = case.hardware.load(hardware_path)
+            hardware_path = documents.load(hardware_path)
     hardware = HWSpec(hardware_path)
     if hardware.hardware_id != config.hardware_id:
         raise ValueError("Cell hardware_id does not match the selected hardware profile")
