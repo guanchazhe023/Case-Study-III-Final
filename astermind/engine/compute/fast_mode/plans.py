@@ -203,11 +203,14 @@ class FastPlans:
         predictions = self.price(execution, calls, layout, plan, external,
                                  sample=summary and self.programs.pending is not None)
         if external:
-            if summary:
-                self.programs.observe(calls, layout, predictions)
+            sample = self.programs.observe(calls, layout, predictions) if summary else None
             self.stats["isl_plans"] += 1
             if summary and batch_state is not None:
-                batch_state["fast_schedule"] = layout.live_schedule(calls)
+                if sample is not None and batch_state.get("project_first") and sample[0].ordered_transfers():
+                    compiled, services = sample
+                    batch_state["first_plan"] = compiled.bind(batch_state["step"], services)
+                else:
+                    batch_state["fast_schedule"] = layout.live_schedule(calls)
             return predictions, external, {}
         if any(graph._call_bandwidth_services(c, predictions[c.call_id]) is not None for c in calls):
             # Fractional services require the native capacity calendar.

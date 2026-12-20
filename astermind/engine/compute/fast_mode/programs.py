@@ -95,6 +95,24 @@ class OperatorGraph:
                          for i, c in enumerate(calls) if i in layout.remote)
         return cls(tuple(edges), layout.remote, wire)
 
+    def ordered_transfers(self):
+        """True if all ISL occurrences form a chain under the actual edges.
+
+        The cold per-event walk and warm BFS can order simultaneous branches
+        differently. Use the projection on the first sample only when there
+        can be no such ties. Local branches remain fully parallel.
+        """
+        frontier = []
+        last = -1
+        for i, (op, a, b, rest, _, _) in enumerate(self.edges):
+            ancestor = max((frontier[j] for j in (a, b, *rest) if j >= 0), default=-1)
+            if op in self.remote:
+                if ancestor != last:
+                    return False
+                last = ancestor = i
+            frontier.append(ancestor)
+        return True
+
     def solve(self, prices):
         # Accumulate in native order with the same rounding as Detail.
         if self.remote:
@@ -318,7 +336,8 @@ class OperatorPrograms:
                 self.decode[tile] = profile
                 if len(self.decode) > self.capacity:
                     self.decode.popitem(last=False)
-                return
+                return graph, prices
         self.entries[key] = graph, pack(prices) if graph.native is not None else prices
         if len(self.entries) > self.capacity:
             self.entries.popitem(last=False)
+        return graph, prices

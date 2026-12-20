@@ -60,6 +60,15 @@ class TransferTests(TestCase):
                 self.assertEqual(active.remaining, 0)
                 self.assertEqual(active.end, max(elapsed))
 
+    def test_cold_projection_requires_an_ordered_transfer_chain(self):
+        from astermind.engine.compute.fast_mode.programs import OperatorGraph
+        def ordered(last):
+            edges = ((0, -1, -1, (), -1, 0), (1, 0, -1, (), -1, 1),
+                     (2, 0, -1, (), -1, 2), (3, 2, last, (), -1, 3))
+            return OperatorGraph(edges, frozenset((1, 3)), ()).ordered_transfers()
+        self.assertFalse(ordered(-1))
+        self.assertTrue(ordered(1))
+
     def test_fifo_matches_suspended_walk_across_joins(self):
         rng = Random(774)
         for _ in range(100):

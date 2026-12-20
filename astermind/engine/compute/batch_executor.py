@@ -99,9 +99,12 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
         predictions = inputs = None
         if isinstance(components, KernelPlan):
             if self.fast_summary:
+                state["project_first"] = hasattr(self.comm, "transfers")
                 predictions, external, native = predict_device_plan(
                     components, execution, owners, summary=True, batch_state=state)
-                if not native and "fast_schedule" not in state:
+                if "first_plan" in state:
+                    components = state.pop("first_plan")
+                elif not native and "fast_schedule" not in state:
                     inputs = _plan_schedule_inputs(components)
             else:
                 inputs = _plan_schedule_inputs(components)
