@@ -85,7 +85,26 @@ class IdleWindows:
             callback(result)
         return done
 
-    def advance(self, driver, key, relay, boundary):
+    def on_release(self, driver, relay, slot):
+        # This release has already been popped in its original tie order.
+        # Earlier output callbacks may have submitted traffic, so recheck
+        # both queues and the shared allocator *after* their execution.
+        if (not self.samples or driver.ready or relay.events or driver.sim._parent_waiters
+                or driver.transfers.get(relay.key) is not relay):
+            return False
+        now = driver.now
+        heaps = (driver.host.heap, driver.heap)
+        limit = min((q[0][0] for q in heaps if q), default=None)
+        if limit is not None and limit <= now.ticks:
+            return False
+        boundary = None if limit is None else Time.from_ticks(limit)
+        relay.events.append((now.ticks, 0, slot))
+        if self.advance(driver, relay.key, relay, boundary, released=True):
+            return True
+        relay.events.pop()
+        return False
+
+    def advance(self, driver, key, relay, boundary, released=False):
         c, host = self.comm, driver.host
         if (not self.samples or self.routes is not c.routes or not self.available()
                 or not relay.events or key in driver.arrivals or key in driver.replies):
@@ -99,7 +118,12 @@ class IdleWindows:
         consumed = callbacks = 0
         while relay.events:
             at, _, slot = relay.events[0]
-            suffix, fields, occurrence = relay.plan.descriptors[slot]
+            if slot:
+                suffix, fields, occurrence = relay.plan.descriptors[slot]
+            else:
+                op = relay.entry
+                fields = (op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
+                          op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id)
             program = self.samples.get(fields)
             if program is None or at < host.now.ticks:
                 break
@@ -107,22 +131,24 @@ class IdleWindows:
             if limit is not None and end >= limit:
                 break
             # Heap positions 1 and 2 contain the only possible runners-up.
-            if any(t <= end for t, _, _ in relay.events[1:3]):
+            if len(relay.events) > 1 and any(t <= end for t, _, _ in relay.events[1:3]):
                 break
-            task = relay.prefix + suffix
-            identity = f"{task}/{occurrence}"
+            if slot:
+                task = relay.prefix + suffix
+                identity = f"{task}/{occurrence}"
+            else:
+                identity = task = op.task_id
             if identity in c.used_ids:
                 break
             if not isinstance(c.trace, InterleavedRecords):
                 c.trace = InterleavedRecords(c.trace, True)
                 host.log = InterleavedRecords(host.log, False)
             heappop(relay.events)
-            host.now = Time.from_ticks(at)
-            c._register(identity, None, None)
-            del c.tasks[identity]
-            event = Occurrence(program, at - program.origin, c.serial - program.serial, identity, task)
+            c.used_ids.add(identity)
+            first = released and not consumed
+            event = Occurrence(program, at - program.origin, c.serial - program.serial, identity, task, first)
             c.trace.insert_run(event, len(program.rows))
-            host.log.insert_run(event, len(program.host_ticks))
+            host.log.insert_run(event, len(program.host_ticks) - first)
             callbacks += len(program.host_ticks) - 1
             consumed += 1
             c.serial += program.flows
@@ -130,15 +156,31 @@ class IdleWindows:
             c.stats["rate_allocations"] += program.allocations
             c.isl.version += program.allocations
             c.delivery_paths[identity] = program.path
-            host.now = Time.from_ticks(end)
-            c.last_time = Time.from_ticks(at + program.last_settle)
-            c.last_ns = c.last_time.ticks / 10**9
-            relay.reply(driver, slot)
+            end_tick = end
+            settle = at + program.last_settle
+            relay.finish(slot, end)
         if not consumed:
             return False
+        host.now = Time.from_ticks(end_tick)
+        c.last_time = Time.from_ticks(settle)
+        c.last_ns = settle / 10**9
+        relay.notify(driver)
         # Private timeline rows have no observers in request mode. Preserve
         # numbering for all subsequent real events, including deadlines.
-        host.sequence += callbacks + consumed
+        host.sequence += callbacks + consumed - released
+        # All these tasks already finished strictly before the horizon.
+        # Their consecutive cleanup callbacks are guaranteed no-ops. Keep
+        # one heap entry and the full event multiplicity in the host log.
+        horizon = c.network.horizon
+        if horizon is not None:
+            def expire():
+                c.loop._pending -= consumed
+                if consumed > 1:
+                    host.log.repeat_callback(horizon, consumed - 1)
+            host.push(horizon, 130, "external_callback", payload=expire)
+            host.sequence += consumed - 1
+            c.loop._pending += consumed
+            callbacks += consumed
         c.loop._sequence = count(next(c.loop._sequence) + callbacks)
         driver.counts["isl_operations"] += consumed
         driver.counts["isolated_isl_operations"] += consumed

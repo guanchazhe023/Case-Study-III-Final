@@ -152,7 +152,7 @@ class CellTransfers:
                 op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id))
         plan = TransferPlan.compile(graph, prices, descriptors)
         tag = self.cursor
-        self.cursor = (tag + 1) % 8
+        self.cursor = (tag + 1) % 32
         if tag == len(self.programs):
             self.programs.append((graph, prices, plan))
         else:
@@ -162,7 +162,7 @@ class CellTransfers:
 
 class ActiveTransfers:
     """State of one network dependency graph, private to the Engine."""
-    def __init__(self, plan, key, handle, step, start):
+    def __init__(self, plan, key, handle, step, start, entry=None):
         self.plan = plan
         self.key = key
         self.handle = handle
@@ -173,7 +173,11 @@ class ActiveTransfers:
         self.end = start
         self.events = []
         self.sequence = 0
-        self.finish(0, start)
+        if entry is None:
+            self.finish(0, start)
+        else:
+            self.entry = entry
+            self.events.append((start, 0, 0))
 
     def finish(self, slot, tick):
         self.end = max(self.end, tick + self.plan.tails[slot])
@@ -196,13 +200,22 @@ class ActiveTransfers:
                              payload=lambda i=slot: self.submit(driver, i))
 
     def submit(self, driver, slot):
+        if driver.idle_windows is not None and driver.idle_windows.on_release(driver, self, slot):
+            return
         # Siblings already released by the Cell stay submitted even when
         # a simultaneous transfer fails. Only their replies become stale.
-        suffix, fields, occurrence = self.plan.descriptors[slot]
-        task = self.prefix + suffix
-        op = CommunicationOperator(*fields, task)
+        if slot:
+            suffix, fields, occurrence = self.plan.descriptors[slot]
+            task = self.prefix + suffix
+            op = CommunicationOperator(*fields, task)
+            identity = f"{task}/{occurrence}"
+        else:
+            op = self.entry
+            identity = op.task_id
+            fields = (op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
+                      op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id)
         driver.counts["isl_operations"] += 1
-        identity = f"{task}/{occurrence}"
+
         def done(_):
             self.reply(driver, slot)
         if driver.idle_windows is not None:
@@ -215,9 +228,12 @@ class ActiveTransfers:
             return
         if error is None:
             self.finish(slot, driver.now.ticks)
-            if self.remaining:
-                driver.ready[self.key] = driver.now
-                return
+        self.notify(driver, error)
+
+    def notify(self, driver, error=None):
+        if self.remaining and error is None:
+            driver.ready[self.key] = driver.now
+            return
         del driver.transfers[self.key]
         driver.replies[self.key].append((self.handle, self.end, error))
         driver.ready[self.key] = driver.now

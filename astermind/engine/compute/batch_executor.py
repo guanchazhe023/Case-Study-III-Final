@@ -111,7 +111,12 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                 predictions, external, native = predict_device_plan(components, execution, owners)
         else:
             native = components.native
-            external = {key for key, call in components.calls.items() if call.duration is None}
+            if self.fast_summary:
+                from .fast_mode.live import LiveSchedule
+            if self.fast_summary and isinstance(components.logical, LiveSchedule):
+                external = components.calls
+            else:
+                external = {key for key, call in components.calls.items() if call.duration is None}
         pool=execution.deployment.worker_pools[pool_name]
         dp=pool.parallel_plan.config.data_parallel_size
         counts=(token_count,) if dp==1 and replica_tokens is None else replica_tokens
@@ -132,6 +137,17 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                 pending.append((replica,CommunicationOperator("broadcast",None,
                     tuple(self._device(pool_name,r) for r in group),count*8,"payload",
                     cell_id=self.cell_id,task_id=f'{self.cell_id}/{pool_name}/{step_id}/input/{replica}')))
+        if pending and dp == 1 and self.fast_summary and isinstance(components, TimedPlan):
+            from .fast_mode.live import LiveSchedule
+            live = components.logical
+            transfers = getattr(self.comm, "transfers", None)
+            if isinstance(live, LiveSchedule) and transfers is not None:
+                binding = transfers.prepare(live, self, step_id, pool_name, execution, components.calls)
+                if binding is not None:
+                    # Input broadcast is the root dependency, before all
+                    # local work. A failure still aborts the whole batch.
+                    state["relay_binding"] = binding
+                    state["relay_entry"] = pending.pop()[1]
         deliveries=[]
         def start():
             if not state['alive']:return

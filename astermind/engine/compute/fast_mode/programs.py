@@ -5,6 +5,7 @@ the device dependency graph is evaluated again. Transfers crossing satellites
 are emitted to the normal runtime, and never acquire a sampled duration.
 """
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .live import LiveGraph, LiveSchedule, clock_services
@@ -50,6 +51,28 @@ def _expert_load(execution, schedule, identity):
         width = experts // len(ranks)
         loads.append(tuple(tuple(sorted(counts[i:i + width])) for i in range(0, experts, width)))
     return tuple(loads)
+
+
+class WireCalls(Mapping):
+    """Materialize named TimedCalls only when a worker needs to bind an operator."""
+    __slots__ = ("wire", "ids", "calls")
+
+    def __init__(self, wire, ids):
+        self.wire, self.ids, self.calls = wire, ids, None
+
+    def __len__(self):
+        return len(self.wire)
+
+    def __iter__(self):
+        return iter(self.ids.values())
+
+    def __getitem__(self, key):
+        if self.calls is None:
+            from ..cell_compute import TimedCall
+            ids = self.ids
+            self.calls = {ids[i]: TimedCall(ids[i], pool, rank, kind, (), None, hw, transfer)
+                          for i, _, pool, rank, kind, hw, transfer in self.wire}
+        return self.calls[key]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,13 +151,12 @@ class OperatorGraph:
         return max(end)
 
     def bind(self, step_id, prices):
-        from ..cell_compute import TimedCall, TimedPlan
+        from ..cell_compute import TimedPlan
         if not self.remote:
             return TimedPlan({}, (), None, dict(duration=self.solve(prices), offsets={}))
 
         ids = {i: step_id + suffix for i, suffix, *_ in self.wire}
-        calls = {ids[i]: TimedCall(ids[i], pool, rank, kind, (), None, hardware, transfer)
-                 for i, _, pool, rank, kind, hardware, transfer in self.wire}
+        calls = WireCalls(self.wire, ids)
         return TimedPlan(calls, LiveSchedule(self.live, prices, ids), None, {})
 
 

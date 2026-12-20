@@ -164,13 +164,13 @@ class RequestDriver:
                            payload=lambda i=identity, op=operator: self._network(key, i, op))
         if packet.get("relay") is not None:
             from .compute.fast_mode.relay import ActiveTransfers
-            tag, program, handle, step, tick = packet["relay"]
+            tag, program, handle, step, tick, entry = packet["relay"]
             if key in self.transfers:
                 raise RuntimeError("Cell already has an active ISL graph")
             if program is not None:
                 self.transfer_plans[key, tag] = program
                 self.counts["isl_program_builds"] += 1
-            self.transfers[key] = ActiveTransfers(self.transfer_plans[key, tag], key, handle, step, tick)
+            self.transfers[key] = ActiveTransfers(self.transfer_plans[key, tag], key, handle, step, tick, entry)
             self.counts["isl_programs"] += 1
         for failure in packet["failures"]:
             self.host.push(failure["time_s"], 32, "external_callback",
@@ -251,15 +251,7 @@ class RequestDriver:
                         pending.pop(key, None)
                         worker = self.sim.cells[key].cell_worker
                         self._receive(key, worker.advance_requests(*commands[key]))
-                    # A sole new ISL graph has no earlier Cell grants to
-                    # interleave. Check the fresh heap boundary (including
-                    # outputs in this reply) before its first transfer.
-                    if (len(order) == 1 and key in commands and key in self.transfers
-                            and not self.ready and self.idle_windows is not None
-                            and self.idle_windows.samples and self.transfers[key].events):
-                        self.ready[key] = self.transfers[key].next_at
-                    else:
-                        self._grant_transfers(key, boundary)
+                    self._grant_transfers(key, boundary)
             finally:
                 for worker in pending.values():
                     worker._force_close()

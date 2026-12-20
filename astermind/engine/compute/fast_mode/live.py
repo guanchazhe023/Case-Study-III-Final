@@ -47,7 +47,9 @@ class LiveSchedule:
         transport = getattr(executor, "comm", None)
         transfers = getattr(transport, "transfers", None)
         if transfers is not None:
-            binding = transfers.prepare(self, executor, step_id, pool_name, execution, calls)
+            binding = state.get("relay_binding")
+            if binding is None:
+                binding = transfers.prepare(self, executor, step_id, pool_name, execution, calls)
             if binding is not None:
                 tag, plan = binding
                 handle = f"{executor.cell_id}/{pool_name}/{step_id}"
@@ -59,7 +61,7 @@ class LiveSchedule:
 
                 transport.tasks[handle] = complete, lambda e: executor._abort_batch(state, e)
                 state["tasks"].add(handle)
-                transport.relay = (tag, plan, handle, step_id, clock.now_s.ticks)
+                transport.relay = (tag, plan, handle, step_id, clock.now_s.ticks, state.get("relay_entry"))
                 return
         pending = list(graph.counts)
         ready_at = [clock.now_s.ticks] * len(pending)

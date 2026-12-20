@@ -13,9 +13,10 @@ class Occurrence:
     serial_shift: int
     identity: str
     task: str
+    released: bool = False
 
     def host_row(self, index):
-        tick = self.sample.host_ticks[index] + self.shift
+        tick = self.sample.host_ticks[index + self.released] + self.shift
         return dict(time_s=Time.from_ticks(tick), kind="external_callback",
                     request_id=None, time_ticks=str(tick))
 
@@ -41,18 +42,30 @@ class Occurrence:
         return self.identity + "/p2p/" + str(int(key.rsplit("/", 1)[1]) + self.serial_shift)
 
 
+@dataclass(slots=True)
+class RepeatedCallback:
+    tick: int
+
+    def host_row(self, index):
+        return dict(time_s=Time.from_ticks(self.tick), kind="external_callback",
+                    request_id=None, time_ticks=str(self.tick))
+
+
 class InterleavedRecords(CompressedRecords):
     """Unmodified live storage plus runs reconstructed on read, in emission order."""
     def __init__(self, live, is_trace):
         list.__init__(self)
         self.live = live
         self.loop = getattr(live, "loop", None)
-        self.render = Occurrence.trace_row if is_trace else Occurrence.host_row
+        self.render = Occurrence.trace_row if is_trace else lambda event, i: event.host_row(i)
         self.starts, self.blocks = [], []
         self.extra = 0
 
     def append(self, row):
         self.live.append(row)
+
+    def repeat_callback(self, at, count):
+        self.insert_run(RepeatedCallback(at.ticks), count)
 
     def insert_run(self, event, count):
         self.starts.append(len(self))

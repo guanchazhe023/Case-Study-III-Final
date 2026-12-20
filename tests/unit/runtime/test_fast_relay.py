@@ -113,14 +113,14 @@ class TransferTests(TestCase):
         executor = NS(comm=NS(policy=None), cell_id="c",
                       _operator=lambda call, _, s: CommunicationOperator(
                           "send_recv", None, ("a","b"), 10, "payload", task_id=f"c/main/{s}/{call}"))
-        for i in range(12):
+        for i in range(36):
             for step in ("x", "y"):
                 name = step + ":send"
                 schedule = NS(program=graph, services=(i, None), ids={1: name})
                 tag, plan = store.prepare(schedule, executor, step, "main", None, {name:name})
-                self.assertEqual(tag, i % 8)
+                self.assertEqual(tag, i % 32)
                 self.assertEqual(plan is None, step == "y")
-        self.assertEqual(len(store.programs), 8)
+        self.assertEqual(len(store.programs), 32)
         executor.comm.policy = NS(intra_mode="IntraSatelliteRoofline")
         self.assertIsNone(store.prepare(schedule, executor, step, "main", None, {}))
 
