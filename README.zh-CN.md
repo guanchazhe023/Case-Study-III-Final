@@ -1,4 +1,4 @@
-当前版本保留 `fast_mode` 配置入口，执行时使用 Detail 的 Midlayer 逐算子预测和依赖图。旧的聚合估时已移除。下列 Fast 实验数据对应历史版本，复现原预测器请使用提交 `05550d1`。参见[当前执行流程与加速计划](doc/detail-acceleration.md)。
+请求模式下 `fast_mode` 通过 Detail 的 Midlayer 校准算子耗时，对邻近形状作近似预测，每批重新求解依赖图。跨星操作等待实际网络回调。旧的聚合估时已移除。下列 Fast 实验数据对应历史版本，复现原预测器请使用提交 `05550d1`。参见[当前执行流程与加速计划](doc/detail-acceleration.md)。
 
 **[V1 Fast W41](FAST-W41.md)**
 

@@ -8,13 +8,35 @@
 
 结果中的 `provenance.requested_compute_mode` 记录用户入口，`provenance.compute_mode` 记录实际执行模式，`provenance.compute_modes` 列出各 Cell 的预测方法。旧的整机性能数字只适用于历史版本。
 
-## Fast 路径
+## Fast 请求级算子执行
+
+Fast 在 Cell 内用 Midlayer 校准各算子的服务时间，后续在近似形状上复用或修正这些服务时间。**这条路径有近似误差。** 每批按依赖图重新求完成时间，不保存整批延迟。Detail 仍按原有方法运行。两者都保留 vLLM 的调度和 KV 管理。
+
+1. [OperatorPrograms](../astermind/engine/compute/fast_mode/programs.py) 只在私有请求级 Cell 中启用。按池、阶段、DP rank、查询长度、KV 长度区间及显式输入区分样本。首次遇到新形状时，从实际执行图和硬件预测取得各算子的服务时间。同 rank、同资源、同算子描述及 FA3 伴随算子描述的重复层允许共享校准值，忽略部分来源标识差异。
+2. [RowProfiles](../astermind/engine/compute/fast_mode/geometry.py) 对纯长度输入、同星稠密模型的相邻预填充长度做局部估算。按每行和整批的 16、128 对齐状态隔离样本。保留启动开销，普通半精度 GEMM 按硬件 Roofline 比例修正，Attention 按因果查询键对数修正，其他随行数变化的服务按行数修正。相同查询长度时，KV 长度在同一区间内仍可能产生误差。
+3. 对支持的 MoE，每步按当前路由种子和步号计算专家负载。只在相同分片的局部负载分布匹配时复用对应的专家服务。动态流量矩阵、特殊 FP8、抢占、KV 换入换出、显式模型输入、主机时序等不满足模板条件时，重新生成计划或转回原生执行。
+4. 安装时可执行 `python -m astermind.common.build_native`。同星图由 C 或 Python 按拓扑顺序逐算子求解。跨星图只保存消息描述和依赖，在前驱实际结束时提交给共享通信模块。网络完成回调解锁后继。全局请求、KV 和集合通信使用同一个链路分配器。跨星服务时间不进入样本。
+
+通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。所有样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
+
+### 单次冷启动
+
+对使用同一已支持模型文件、原生 vLLM 0.30、同置部署且 DP 为 1 的 Fast Cell，Linux 默认在本次仿真内预加载 CPU 依赖。无前缀缓存的显式 vLLM 0.30 配置也可使用。调度器配置、模型内容、内存预算、会话标记和流水线分区匹配时才派生空调度器。每个子进程自行处理队列和 KV。仿真关闭时回收预加载进程和临时模型信息。使用 `share_cpu_imports=False` 可关闭进程派生，使用 `preinspect_model=False` 可关闭预检查。
+
+多 Cell 在请求回放前按 `cell_init_workers` 的并发上限绑定各自的计算器，所有绑定完成后才开始回放。比较时应把创建仿真对象、绑定与入队、回放、收尾分别计时。与 `eb16464` 相比，`a20cec8` 在本机 WSL 的单 Cell Qwen3-8B、H200 TP2、512 输入和 64 输出测试中，初始化墙钟时间由 44.92 秒变为 13.28 秒，峰值进程树 PSS 由 1123 MiB 变为 837 MiB。16 Cell、ShareChat 首 120 秒测试的绑定与入队时间由 7.06 秒变为 2.51 秒，两次的请求明细与 QoS 完全一致。测试环境存在负载波动，不将回放速度差异归因于启动优化。
+
+### 未命中时的执行流程
 
 1. 每个 Cell 从首次出现的批次建立[算子模板](../astermind/engine/compute/fast_mode/lowering.py)。按槽位查找上一批的静态参数，必须同时匹配原生算子描述和硬件。每批重新绑定请求、依赖、KV 和访存。槽位未命中时调用原生构建逻辑。
 2. [FastPlans](../astermind/engine/compute/fast_mode/plans.py) 保存最近四种执行结构。每批对同组未绑定访存的算子重新检查等价性，按原生预测器的等价条件复用本批的值。FA3 和绑定访存的算子按当前输入走原生预测。保留 Uni³Sim 自带的预测复用机制，不保存 Batch 时间。
 3. 模板保存重复块、回边、资源串行边和依赖顺序。同星独占资源按原有次序计算前驱结束时间的最大值，再加当前算子时间。请求模式下的 Cell 只发布整批完成事件。跨星图仍在前驱完成时逐次释放 ISL 操作，实时读取网络状态。带主机时序、特殊 FP8 分阶段算子、显式流量矩阵等情形保留原生执行，需共享带宽日历时保留原生时间线。
 
 请求模式下可查看 `measurement.request_execution` 的 `fast_plan_builds`、`fast_plan_hits`、`fast_grouped_calls`、`fast_compact_plans`、`fast_isl_plans` 和 `fast_fallbacks`。未发生的计数可省略。模板仅随本次仿真的 Cell 存活。用 `python -m unittest tests.unit.runtime.test_fast_compiled` 逐项核对原生预测和依赖。
+
+### Fast 精度与速度复查
+
+- `python -m tests.scripts.check_operator_programs` 对比独立 Midlayer 与 Fast，增加 `--project` 可检查未见过的预填充长度和对齐边界。用 `--model`、`--hardware`、`--tp`、`--pp`、`--ep` 切换配置。报告分开列出校准时间、目标时间及是否复用。样本误差按单批服务时间计算，10% 为测试目标，不保证任意负载的分位数误差。
+- 速度按回放墙钟时间除以实际执行批次数计算。另报含初始化的总墙钟时间。多 Cell 同时运行时，全局墙钟均值反映吞吐量，不能当作单个 Cell 的单批执行耗时。复测时保留原始请求时间、通信配置和回传方式。
 
 ## Detail 中一个 Batch 如何得到时间
 
@@ -61,7 +83,7 @@ Detail 的 Midlayer 基准是本机独立 Uni³Sim `ec4c797f3009f918b21df6655511
 
 在同一个 Qwen3-8B TP2 Decode 批次上，固定预测结果，交替执行新旧图调度各 16 次，前两次预热，计时区间关闭自动循环垃圾回收。1,026 个逻辑节点的完整记录一致。图执行线程 CPU 中位数从 10.961 ms 到 7.092 ms，降低约 35.3%。计时不含 vLLM、KernelPlan 生成和设备预测。独立整段运行中该项墙钟耗时波动明显，不能据此推断回放加速比例。
 
-## 验收
+## 精确执行阶段的历史验收条件
 
 - `python fig9/run_wsl.py --detail` 对照 Engine、Cell 批次模式、Cell 请求模式以及 Fast 编译执行路径。`python fig9/run_wsl.py --test-fast` 覆盖离线调度、KV、通信、并行节点合流、同资源串行与启动检查。
 - 保留同一时间粒度下的批次构成、逐算子预测值、执行顺序、起止整数 tick 和通信事件。请求级测试核对选址、首 token、计算完成、输出到达、TTFT、TPOT、E2E。允许改变墙钟耗时，仿真时刻必须精确相同。

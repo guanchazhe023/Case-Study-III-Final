@@ -80,8 +80,10 @@ def main():
         parser.error("This summary requires Fast Mode, colocated Cells and no migrations")
     settings = describe_run(cfg)
     settings.update(requested_compute_mode=cfg.compute_mode, compute_mode=cfg.compute_mode,
-                    detail_prediction_method="midlayer")
-    print("fast_mode uses compiled plans with native Midlayer kernel timing.", file=sys.stderr)
+                    detail_prediction_method="midlayer",
+                    fast_operator_model="midlayer_calibrated_operator_graph")
+    print("Fast uses Midlayer calibration with approximate operator services for similar shapes.",
+          file=sys.stderr)
     settings.update(preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports,
                     compress_trace=args.compress_trace)
     for message in settings["warnings"]:

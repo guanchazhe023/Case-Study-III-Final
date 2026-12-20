@@ -1,4 +1,4 @@
-The `fast_mode` configuration now uses Detail's Midlayer kernel predictor and dependency graph. The Fast results below are historical. Use commit `05550d1` to reproduce the retired grouped predictor. See the [execution and optimization plan](doc/detail-acceleration.md) in Chinese.
+In request mode, `fast_mode` calibrates operator services with Detail's Midlayer predictor, approximates nearby shapes and solves the dependency graph on every step. Live ISL operations wait for actual network completion. The Fast results below are historical. Use commit `05550d1` to reproduce the retired grouped predictor. See the [execution and optimization plan](doc/detail-acceleration.md) in Chinese.
 
 **[V1 Fast W41](FAST-W41.md)**
 
