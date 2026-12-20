@@ -44,6 +44,23 @@ class LiveSchedule:
         """
         clock = executor.loop
         graph = self.program
+        transport = getattr(executor, "comm", None)
+        transfers = getattr(transport, "transfers", None)
+        if transfers is not None:
+            binding = transfers.prepare(self, executor, step_id, pool_name, execution, calls)
+            if binding is not None:
+                tag, plan = binding
+                handle = f"{executor.cell_id}/{pool_name}/{step_id}"
+
+                def complete(end_tick):
+                    if state["alive"]:
+                        clock.schedule(Time.from_ticks(end_tick), 1, "batch:complete",
+                                       publish, owner_id=executor.cell_id)
+
+                transport.tasks[handle] = complete, lambda e: executor._abort_batch(state, e)
+                state["tasks"].add(handle)
+                transport.relay = (tag, plan, handle, step_id, clock.now_s.ticks)
+                return
         pending = list(graph.counts)
         ready_at = [clock.now_s.ticks] * len(pending)
         remaining = len(pending)

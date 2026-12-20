@@ -113,6 +113,7 @@ class RequestWorker(ServingScheduler):
         net.request_mode = True
         loop = LocalQueue()
         self.transport = LocalCommunication(net, loop)
+        self.transport.relay = None
         executor = RuntimeBatchExecutor(net.cell_id, loop, self.transport, net.placements,
                                         on_batch_complete=self._batch)
         self.fast_plans = getattr(compute.execution, "fast_plans", None)
@@ -122,6 +123,9 @@ class RequestWorker(ServingScheduler):
         # This private worker has exactly one DP replica and immutable placement.
         executor.local_programs = (executor.fast_summary
                                    and len({p.satellite_id for p in net.placements}) == 1)
+        if executor.fast_summary and not executor.local_programs:
+            from .fast_mode.relay import CellTransfers
+            self.transport.transfers = CellTransfers()
         executor.records = deque(maxlen=0)
         executor.input_distributions = deque(maxlen=0)
         backend = LocalBackend(control, compute)
@@ -183,7 +187,7 @@ class RequestWorker(ServingScheduler):
             super()._continue_batch()
 
     def _pause(self):
-        return self.completed or self.failures or self.transport.releases
+        return self.completed or self.failures or self.transport.releases or self.transport.relay
 
     def _admit(self, request, history):
         rid = request.request_id
@@ -209,6 +213,7 @@ class RequestWorker(ServingScheduler):
         self.starts, self.completed, self.failures = [], [], []
         self.outputs = []
         self.transport.releases = []
+        self.transport.relay = None
         self.counts, self.tokens, self.hits, self.content = (Counter() for _ in range(4))
         self.peak = self._kv_bytes
         for request, history in arrivals:
@@ -231,7 +236,7 @@ class RequestWorker(ServingScheduler):
             self.worker_stats = self.execution.performance_stats()
         return dict(starts=self.starts, completed=self.completed, failures=self.failures,
                     outputs=self.outputs, worker_stats=self.worker_stats,
-                    releases=self.transport.releases, next_at=loop.next_at,
+                    releases=self.transport.releases, relay=self.transport.relay, next_at=loop.next_at,
                     counts=self.counts, tokens=self.tokens, hits=self.hits, content=self.content,
                     peak=self.peak, kv=self._kv_bytes, blocked=self._blocked)
 

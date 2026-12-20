@@ -1,0 +1,219 @@
+"""ISL dependencies at a Cell boundary. Only the Engine assigns network service."""
+from dataclasses import dataclass
+from heapq import heappop, heappush
+
+from astermind.engine.clock import Time
+from astermind.engine.comm.operator import CommunicationOperator
+
+
+@dataclass(frozen=True, slots=True)
+class TransferPlan:
+    """Each edge carries only local kernel time, in the native integer clock.
+
+    Node 0 denotes the start of the device graph. All other nodes are actual
+    ISL operations. A terminal edge ends at a local sink, not another transfer.
+    """
+    descriptors: tuple
+    successors: tuple
+    counts: tuple
+    tails: tuple
+
+    @staticmethod
+    def _release_order(graph, origin, children, slots, limit):
+        # When two siblings tie, retain the original local FIFO rather than
+        # their topological sort order. Only descendants can still be waiting
+        # on this reply. Other parents of an unlocked call are already done.
+        # A branch blocked by another ISL cannot affect the relative order
+        # of the ready subsequence. Do not traverse through the next ISL.
+        counts = {origin: 0}
+        queue = [origin]
+        work = 0
+        for i in queue:
+            for child in graph.successors[i]:
+                work += 1
+                if work > limit:
+                    return work
+                if child not in counts:
+                    counts[child] = 0
+                    if child not in slots:
+                        queue.append(child)
+                counts[child] += 1
+        order = {}
+        queue = [origin]
+        for i in queue:
+            for child in graph.successors[i]:
+                counts[child] -= 1
+                if not counts[child]:
+                    if child in slots:
+                        order[slots[child]] = len(order)
+                    else:
+                        queue.append(child)
+        children.sort(key=lambda edge: order[edge[0]])
+        return work
+
+    @classmethod
+    def compile(cls, graph, services, descriptors):
+        # Distribute max(predecessors) + kernel_time over the last ISL
+        # completions on each path. Keep every possible critical predecessor.
+        # Never sum competing transfer times or predict the next network rate.
+        n = len(graph.nodes)
+        inputs = [{} for _ in range(n)]
+        pending = list(graph.counts)
+        queue = list(graph.roots)
+        for i in queue:
+            inputs[i][0] = 0
+        ops, edges, tails, counts = [None], [[]], [0], [0]
+        slots = {}
+        incoming = [{}]
+        work = 0
+        for i in queue:
+            index, occurrence, remote = graph.nodes[i]
+            ready = inputs[i]
+            if len(ready) > 1 and graph.counts[i] > 1:
+                # A link cannot finish before it starts. If B depends on A
+                # with local delay d, then B+t dominates A+s for d+t >= s.
+                # Use only direct proofs so long residual paths stay bounded.
+                for src, delay in tuple(ready.items()):
+                    work += len(incoming[src])
+                    if work > 32 * n:
+                        return None
+                    for parent, bound in incoming[src].items():
+                        if parent in ready and bound + delay >= ready[parent]:
+                            del ready[parent]
+            if remote:
+                incoming.append(ready)
+                slot = len(ops)
+                slots[i] = slot
+                ops.append((*descriptors[index], occurrence))
+                edges.append([])
+                tails.append(0)
+                counts.append(len(ready))
+                for source, delay in ready.items():
+                    edges[source].append((slot, delay))
+                finish = {slot: 0}
+            else:
+                cost = services[index]
+                finish = {src: offset + cost for src, offset in ready.items()}
+            inputs[i] = None
+            if not graph.successors[i]:
+                for src, offset in finish.items():
+                    tails[src] = max(tails[src], offset)
+            for j in graph.successors[i]:
+                work += len(finish)
+                if work > 32 * n:
+                    # Dense, high fan-in graphs keep the original live walk.
+                    return None
+                dest = inputs[j]
+                for src, offset in finish.items():
+                    if offset > dest.get(src, -1):
+                        dest[src] = offset
+                pending[j] -= 1
+                if not pending[j]:
+                    queue.append(j)
+        if len(queue) != n or len(ops) < 2:
+            raise ValueError("incomplete ISL execution graph")
+        for origin, slot in slots.items():
+            children = edges[slot]
+            if len(children) > 1:
+                work += cls._release_order(graph, origin, children, slots, 32 * n - work)
+                if work > 32 * n:
+                    return None
+        return cls(tuple(ops), tuple(map(tuple, edges)), tuple(counts), tuple(tails))
+
+
+class CellTransfers:
+    """Bounded dictionary shared by one Cell and its ordered IPC peer.
+
+    Equal graph objects from different deployments are never interchangeable.
+    Rebind the step ID on every use, and specialize only identical integer
+    per-kernel service vectors. Dynamic matrices use the original executor.
+    """
+    def __init__(self):
+        self.programs = []
+        self.cursor = 0
+
+    def prepare(self, schedule, executor, step, pool, execution, calls):
+        from astermind.engine.comm.native_intra import native_enabled
+        if native_enabled(executor.comm.policy, executor.cell_id):
+            return None
+        graph, prices = schedule.program, schedule.services
+        for tag, (previous, costs, plan) in enumerate(self.programs):
+            if graph is previous and (costs is prices or costs == prices):
+                return (tag, None) if plan is not None else None
+        descriptors = {}
+        for index, name in schedule.ids.items():
+            if not name.startswith(step + ":"):
+                return None
+            op = executor._operator(calls[name], execution, step)
+            if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
+                return None
+            descriptors[index] = (name[len(step):], (
+                op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
+                op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id))
+        plan = TransferPlan.compile(graph, prices, descriptors)
+        tag = self.cursor
+        self.cursor = (tag + 1) % 8
+        if tag == len(self.programs):
+            self.programs.append((graph, prices, plan))
+        else:
+            self.programs[tag] = graph, prices, plan
+        return (tag, plan) if plan is not None else None
+
+
+class ActiveTransfers:
+    """State of one network dependency graph, private to the Engine."""
+    def __init__(self, plan, key, handle, step, start):
+        self.plan = plan
+        self.key = key
+        self.handle = handle
+        self.prefix = handle + "/" + step
+        self.pending = list(plan.counts)
+        self.ready = [0] * len(self.pending)
+        self.remaining = len(self.pending)
+        self.end = start
+        self.events = []
+        self.sequence = 0
+        self.finish(0, start)
+
+    def finish(self, slot, tick):
+        self.end = max(self.end, tick + self.plan.tails[slot])
+        self.remaining -= 1
+        for child, delay in self.plan.successors[slot]:
+            self.ready[child] = max(self.ready[child], tick + delay)
+            self.pending[child] -= 1
+            if not self.pending[child]:
+                self.sequence += 1
+                heappush(self.events, (self.ready[child], self.sequence, child))
+
+    @property
+    def next_at(self):
+        return Time.from_ticks(self.events[0][0]) if self.events else None
+
+    def release(self, driver, at):
+        while self.events and self.events[0][0] == at.ticks:
+            _, _, slot = heappop(self.events)
+            driver.host.push(at, 31, "external_callback",
+                             payload=lambda i=slot: self.submit(driver, i))
+
+    def submit(self, driver, slot):
+        # Siblings already released by the Cell stay submitted even when
+        # a simultaneous transfer fails. Only their replies become stale.
+        suffix, fields, occurrence = self.plan.descriptors[slot]
+        task = self.prefix + suffix
+        op = CommunicationOperator(*fields, task)
+        driver.counts["isl_operations"] += 1
+        driver.sim.network.communication_policy.submit(
+            op, lambda _: self.reply(driver, slot),
+            lambda e: self.reply(driver, slot, e), task_id=f"{task}/{occurrence}")
+
+    def reply(self, driver, slot, error=None):
+        if driver.transfers.get(self.key) is not self:
+            return
+        if error is None:
+            self.finish(slot, driver.now.ticks)
+            if self.remaining:
+                driver.ready[self.key] = driver.now
+                return
+        del driver.transfers[self.key]
+        driver.replies[self.key].append((self.handle, self.end, error))
+        driver.ready[self.key] = driver.now

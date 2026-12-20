@@ -1,0 +1,182 @@
+"""Differential tests of the Fast request worker's ISL dependency projection."""
+from collections import Counter, defaultdict
+from heapq import heapify
+from random import Random
+from types import SimpleNamespace as NS
+from unittest import TestCase
+
+from astermind.builder.config import SimulationConfig
+from astermind.engine.clock import Time
+from astermind.engine.comm.operator import CommunicationOperator
+from astermind.engine.compute.fast_mode.live import LiveGraph
+from astermind.engine.compute.fast_mode.relay import ActiveTransfers, CellTransfers, TransferPlan
+from astermind.engine.network_host import DeviceRuntimeHost, DeviceCommunicationRuntime
+from astermind.engine.request_driver import RequestDriver
+from examples.native.compute_comm_matrix import scene
+
+
+def dag(parents, remote):
+    edges = [(i, *(deps + [-1, -1])[:2], deps[2:], -1, i) for i, deps in enumerate(parents)]
+    return LiveGraph.compile(edges, remote)
+
+
+def driver(host, network):
+    runtime = RequestDriver.__new__(RequestDriver)
+    runtime.sim = NS(network=network, _parent_waiters={}, cells={})
+    runtime.host = host
+    runtime.transfers, runtime.ready, runtime.arrivals = {}, {}, {}
+    runtime.heap, runtime.replies, runtime.counts = [], defaultdict(list), Counter()
+    return runtime
+
+
+class TransferTests(TestCase):
+    def test_equivalent_to_full_dag_with_variable_service(self):
+        rng = Random(2154)
+        base = 2**78
+        for _ in range(180):
+            n = rng.randint(6, 100)
+            parents = [rng.sample(range(i), rng.randint(0, min(i, 4))) for i in range(n)]
+            remote = set(rng.sample(range(n), rng.randint(1, n)))
+            costs = tuple(None if i in remote else rng.randrange(20) for i in range(n))
+            plan = TransferPlan.compile(dag(parents, remote), costs, {i: (i, ()) for i in remote})
+            self.assertIsNotNone(plan)
+            for _ in range(3):
+                elapsed, issued = [], {}
+                durations = [rng.randrange(40) if i in remote else costs[i] for i in range(n)]
+                for i, deps in enumerate(parents):
+                    now = max((elapsed[j] for j in deps), default=base)
+                    if i in remote:
+                        issued[i] = now
+                    elapsed.append(now + durations[i])
+                active = ActiveTransfers(plan, "c", "c/main/step", "step", base)
+                # Network replies may arrive in any causal order.
+                while active.events:
+                    tick, _, slot = active.events.pop(rng.randrange(len(active.events)))
+                    heapify(active.events)
+                    i = plan.descriptors[slot][0]
+                    self.assertEqual(issued.pop(i), tick)
+                    active.finish(slot, tick + durations[i])
+                self.assertFalse(issued)
+                self.assertEqual(active.remaining, 0)
+                self.assertEqual(active.end, max(elapsed))
+
+    def test_fifo_matches_suspended_walk_across_joins(self):
+        rng = Random(774)
+        for _ in range(100):
+            n = 50
+            deps = [rng.sample(range(i), rng.randint(0, min(i, 3))) for i in range(n)]
+            remote = set(rng.sample(range(n), 13))
+            graph = dag(deps, remote)
+            plan = TransferPlan.compile(graph, (0,)*n, {i: (i, ()) for i in remote})
+            pending = list(graph.counts)
+            active = ActiveTransfers(plan, "c", "c/main/s", "s", 0)
+            queue = list(graph.roots)
+            waiting = []
+            for step in range(len(remote) + 1):
+                for i in queue:
+                    if i in remote:
+                        waiting.append(i)
+                        continue
+                    for j in graph.successors[i]:
+                        pending[j] -= 1
+                        if not pending[j]:
+                            queue.append(j)
+                ordered = sorted(active.events)
+                self.assertEqual([plan.descriptors[k][0] for _, _, k in ordered], waiting)
+                if not waiting:
+                    break
+                pick = rng.randrange(len(waiting))
+                finished = waiting.pop(pick)
+                active.events.remove(ordered[pick])
+                heapify(active.events)
+                active.finish(ordered[pick][2], 0)
+                queue = []
+                for j in graph.successors[finished]:
+                    pending[j] -= 1
+                    if not pending[j]:
+                        queue.append(j)
+            self.assertFalse(active.remaining)
+
+    def test_slot_replacement_and_step_rebinding(self):
+        store = CellTransfers()
+        graph = dag([[], [0]], {1})
+        executor = NS(comm=NS(policy=None), cell_id="c",
+                      _operator=lambda call, _, s: CommunicationOperator(
+                          "send_recv", None, ("a","b"), 10, "payload", task_id=f"c/main/{s}/{call}"))
+        for i in range(12):
+            for step in ("x", "y"):
+                name = step + ":send"
+                schedule = NS(program=graph, services=(i, None), ids={1: name})
+                tag, plan = store.prepare(schedule, executor, step, "main", None, {name:name})
+                self.assertEqual(tag, i % 8)
+                self.assertEqual(plan is None, step == "y")
+        self.assertEqual(len(store.programs), 8)
+        executor.comm.policy = NS(intra_mode="IntraSatelliteRoofline")
+        self.assertIsNone(store.prepare(schedule, executor, step, "main", None, {}))
+
+    def test_exclusive_limit_sibling_and_late_failure(self):
+        pending = []
+        host = NS(end=None, now=Time(), push=lambda *args, payload: pending.append(payload))
+        submitted = []
+        network = NS(communication_policy=NS(submit=lambda op, done, fail, task_id:
+                                            submitted.append((task_id, done, fail))))
+        d = driver(host, network)
+        fields = ("send_recv", None, ("a","b"), 10, "payload", (), None, (), (), "c")
+        plan = TransferPlan.compile(dag([[], [0], [0], [1]], {1, 2, 3}), (17, None, None, None),
+                                    {i: (":"+str(i), fields) for i in (1, 2, 3)})
+        d.transfers["c"] = ActiveTransfers(plan, "c", "c/main/s", "s", 0)
+        d.ready["c"] = Time()
+        self.assertTrue(d.advance(Time.from_ticks(17)))
+        self.assertFalse(d.advance(Time.from_ticks(17)))
+        self.assertFalse(pending)
+        self.assertTrue(d.advance(Time.from_ticks(18)))
+        host.now = Time.from_ticks(17)
+        for run in pending:
+            run()
+        self.assertEqual([row[0] for row in submitted], ["c/main/s/s:1/-1","c/main/s/s:2/-1"])
+        submitted[0][2]("failed")
+        submitted[1][1](None)
+        self.assertNotIn("c", d.transfers)
+        self.assertEqual(d.replies["c"], [("c/main/s", 0, "failed")])
+
+    def run_link(self, compete, projected):
+        data = scene("DS03", compute_mode="fast_mode")
+        data["requests"] = []
+        data["physical"]["links"][-1]["capacity_schedule_ns"] = [(350, .25), (1800, 1.)]
+        for cell in data["cells"]:
+            cell.update(fast_link_contention=True)
+        data["communication"].update(trace_service=True)
+        cfg = SimulationConfig.model_validate(data)
+        topology = cfg.topology()
+        host = DeviceRuntimeHost(topology, cfg)
+        network = DeviceCommunicationRuntime(host, topology)
+        comm = network.communication_policy
+        a, b = "satA-gpu-0", "satB-gpu-0"
+        fields = ("all_reduce", "ring", (a,b), 16384, "per_rank_input", (), "sum", (), (), "c")
+        try:
+            if compete:
+                for k in ("kv", "request_input"):
+                    comm.submit_transfer(k, a, b, 64000, lambda: None, self.fail)
+            if projected:
+                d = driver(host, network)
+                plan = TransferPlan.compile(dag([[]], {0}), (None,), {0: (":op", fields)})
+                d.transfers["c"] = ActiveTransfers(plan, "c", "c/main/s", "s", 0)
+                d._grant_transfers("c", None)
+            else:
+                done = []
+                name = "c/main/s/s:op"
+                host.push(Time(), 31, "external_callback", payload=lambda: comm.submit(
+                    CommunicationOperator(*fields, name), lambda _: done.append(host.now.ticks),
+                    self.fail, task_id=name+"/-1"))
+            host.run()
+            end = d.replies["c"][0][1] if projected else done[0]
+            self.assertFalse(comm.active or comm.flows or comm.tasks)
+            return end, list(comm.trace)
+        finally:
+            network.close()
+            host.close()
+
+    def test_competes_with_request_and_kv_under_link_updates(self):
+        reference = self.run_link(True, False)
+        self.assertEqual(self.run_link(True, True), reference)
+        self.assertGreater(reference[0], self.run_link(False, True)[0])

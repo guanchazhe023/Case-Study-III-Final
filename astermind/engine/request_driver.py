@@ -46,6 +46,8 @@ class RequestDriver:
         self.deliver_on_completion = sim.config.output_delivery == "on_completion"
         self.heap = []
         self.ready = {}
+        self.transfers = {}
+        self.transfer_plans = {}
         self.arrivals, self.replies = defaultdict(list), defaultdict(list)
         self.counts = Counter()
         self.pool = None
@@ -86,6 +88,18 @@ class RequestDriver:
         self.counts["isl_operations"] += 1
         self.sim.network.communication_policy.submit(
             op, reply, lambda error: reply(error=error), task_id=identity)
+
+    def _grant_transfers(self, key, boundary):
+        """Mirror LocalQueue.run_before, including its first-release pause."""
+        relay = self.transfers.get(key)
+        if relay is None:
+            return
+        at = relay.next_at
+        if at is not None and (boundary is None or at < boundary):
+            relay.release(self, at)
+            at = relay.next_at
+        if at is not None and (key not in self.ready or at < self.ready[key]):
+            self.ready[key] = at
 
     def _prefill(self, cell, rid):
         cell._waiting.discard(rid)
@@ -139,6 +153,16 @@ class RequestDriver:
         for at, identity, operator in packet["releases"]:
             self.host.push(at, 31, "external_callback",
                            payload=lambda i=identity, op=operator: self._network(key, i, op))
+        if packet.get("relay") is not None:
+            from .compute.fast_mode.relay import ActiveTransfers
+            tag, program, handle, step, tick = packet["relay"]
+            if key in self.transfers:
+                raise RuntimeError("Cell already has an active ISL graph")
+            if program is not None:
+                self.transfer_plans[key, tag] = program
+                self.counts["isl_program_builds"] += 1
+            self.transfers[key] = ActiveTransfers(self.transfer_plans[key, tag], key, handle, step, tick)
+            self.counts["isl_programs"] += 1
         for failure in packet["failures"]:
             self.host.push(failure["time_s"], 32, "external_callback",
                            payload=lambda f=failure: self._failure(cell, f))
@@ -165,12 +189,18 @@ class RequestDriver:
             bound = Time.from_ticks(min(self.ready.values()).ticks + 1)
             boundary = min(boundary, bound) if boundary is not None else bound
         commands = {}
+        order = []
         for key, at in sorted(tuple(self.ready.items())):
             if boundary is not None and at >= boundary:
                 continue
             if at < self.now:
                 raise RuntimeError("missed Cell execution window")
             del self.ready[key]
+            # Use the same conservative grant boundary as a private Cell.
+            # Arrivals still enter the scheduler while a transfer is pending.
+            order.append(key)
+            if key in self.transfers and key not in self.arrivals and key not in self.replies:
+                continue
             cell = self.sim.cells[key]
             cfg = cell.backend.config
             capacity = cell._kv_capacity
@@ -189,8 +219,10 @@ class RequestDriver:
                 self.pool = ThreadPoolExecutor(max_workers=len(self.sim.cells))
             pending = {k: self.pool.submit(self.sim.cells[k].cell_worker.advance_requests, *args)
                        for k, args in commands.items()}
-            for key, future in pending.items():
-                self._receive(key, future.result())
+            for key in order:
+                if key in pending:
+                    self._receive(key, pending[key].result())
+                self._grant_transfers(key, boundary)
         else:
             pending = {}
             try:
@@ -199,16 +231,21 @@ class RequestDriver:
                         worker = self.sim.cells[key].cell_worker
                         worker.submit_advance(*args)
                         pending[key] = worker
-                for key, args in commands.items():
-                    pending.pop(key, None)
-                    self._receive(key, self.sim.cells[key].cell_worker.advance_requests(*args))
+                for key in order:
+                    if key in commands:
+                        pending.pop(key, None)
+                        worker = self.sim.cells[key].cell_worker
+                        self._receive(key, worker.advance_requests(*commands[key]))
+                    self._grant_transfers(key, boundary)
             finally:
                 for worker in pending.values():
                     worker._force_close()
-        return bool(commands)
+        return bool(order)
 
     def close(self):
         if self.pool is not None:
             self.pool.shutdown()
+        self.transfers.clear()
+        self.transfer_plans.clear()
         self.heap.clear()
 
