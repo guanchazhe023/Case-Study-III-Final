@@ -125,7 +125,7 @@ class TransferTests(TestCase):
         self.assertEqual(len(paths), 3)
 
     def test_slot_replacement_and_step_rebinding(self):
-        store = CellTransfers()
+        store = CellTransfers(capacity=32)
         graph = dag([[], [0]], {1})
         executor = NS(comm=NS(policy=None), cell_id="c",
                       _operator=lambda call, _, s: CommunicationOperator(
@@ -138,6 +138,10 @@ class TransferTests(TestCase):
                 self.assertEqual(tag, i % 32)
                 self.assertEqual(plan is None, step == "y")
         self.assertEqual(len(store.programs), 32)
+        for price, expected in ((4, (4, None)), (36, 5), (4, (4, None))):
+            schedule.services = (price, None)
+            binding = store.prepare(schedule, executor, step, "main", None, {name:name})
+            self.assertEqual(binding[0] if price == 36 else binding, expected)
         executor.comm.policy = NS(intra_mode="IntraSatelliteRoofline")
         self.assertIsNone(store.prepare(schedule, executor, step, "main", None, {}))
 

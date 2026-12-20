@@ -1,4 +1,5 @@
 """ISL dependencies at a Cell boundary. Only the Engine assigns network service."""
+from collections import OrderedDict
 from dataclasses import dataclass
 from heapq import heappop, heappush
 
@@ -133,25 +134,28 @@ class CellTransfers:
     Rebind the step ID on every use, and specialize only identical integer
     per-kernel service vectors. Dynamic matrices use the original executor.
     """
-    def __init__(self):
-        self.programs = []
+    def __init__(self, capacity=128):
+        # One dictionary per Cell. A tag is replaced on both peers in
+        # the same ordered packet. Keep frequently revisited EP loads
+        # across context tiles without retaining every novel prefill.
+        self.capacity = capacity
+        self.programs = OrderedDict()
         self.service_tags = {}
+        self.by_cost = {}
         self.wire = {}
-        self.cursor = 0
 
     def prepare(self, schedule, executor, step, pool, execution, calls):
         from astermind.engine.comm.native_intra import native_enabled
         if native_enabled(executor.comm.policy, executor.cell_id):
             return None
         graph, prices = schedule.program, schedule.services
-        match = self.service_tags.get(id(prices))
-        if match is not None:
-            previous, costs, plan = self.programs[match]
-            if previous is graph and costs is prices:
-                return (match, None) if plan is not None else None
-        for tag, (previous, costs, plan) in enumerate(self.programs):
-            if graph is previous and (costs is prices or costs == prices):
-                return (tag, None) if plan is not None else None
+        identity = id(graph), id(prices)
+        tag = self.service_tags.get(identity)
+        if tag is None:
+            tag = self.by_cost.get((id(graph), prices))
+        if tag is not None:
+            self.programs.move_to_end(tag)
+            return (tag, None) if self.programs[tag][2] is not None else None
         wire = self.wire.get(id(graph))
         if wire is not None and wire[0] is graph:
             descriptors = wire[1]
@@ -168,14 +172,15 @@ class CellTransfers:
                 self.wire.clear()
             self.wire[id(graph)] = graph, descriptors
         plan = TransferPlan.compile(graph, prices, descriptors)
-        tag = self.cursor
-        self.cursor = (tag + 1) % 32
-        if tag == len(self.programs):
-            self.programs.append((graph, prices, plan))
-        else:
-            self.service_tags.pop(id(self.programs[tag][1]), None)
-            self.programs[tag] = graph, prices, plan
-        self.service_tags[id(prices)] = tag
+        tag = len(self.programs)
+        if tag == self.capacity:
+            tag, (previous, costs, _) = self.programs.popitem(last=False)
+            del self.service_tags[id(previous), id(costs)]
+            del self.by_cost[id(previous), costs]
+        # Retain both objects as long as their identity keys are reachable.
+        self.programs[tag] = graph, prices, plan
+        self.service_tags[identity] = tag
+        self.by_cost[id(graph), prices] = tag
         return (tag, plan) if plan is not None else None
 
 
