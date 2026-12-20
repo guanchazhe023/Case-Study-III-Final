@@ -8,6 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from .live import LiveGraph, LiveSchedule, clock_services
+from .geometry import RowProfiles, projection_key
 from .native import NativeDAG, compile_local, pack
 from src.kernel.kernel_spec import KernelKind
 from src.serving.workload.runtime_inputs import (
@@ -195,7 +196,7 @@ class ExpertServices:
 class OperatorPrograms:
     """Bounded, per-execution operator programs for the private Cell worker."""
 
-    def __init__(self, execution, capacity=64):
+    def __init__(self, execution, capacity=192):
         self.execution = execution
         self.stats = execution.fast_plans.stats
         self.entries = OrderedDict()
@@ -203,6 +204,7 @@ class OperatorPrograms:
         self.pending = None
         self.graphs = {}
         self.experts = ExpertServices()
+        self.rows = RowProfiles()
         self.routing_identity = ((execution.model.expert_routing_assumption_semantics_sha256
                                   or execution.model.config_sha256) if execution.model.num_experts else None)
         self.enabled = (not execution.host_launch_profiles and not execution.host_runtime_prepare_profiles
@@ -250,8 +252,15 @@ class OperatorPrograms:
             entry = self.experts.bind((key[0], key[1], key[3]), key[2])
             if entry is not None:
                 self.stats["expert_rebinds"] += 1
+        row_key = None
+        if entry is None and not key[2]:
+            row_key = projection_key(step)
+            if row_key is not None:
+                entry = self.rows.lookup(row_key, step.schedule)
+                if entry is not None:
+                    self.stats["row_projections"] += 1
         if entry is None:
-            self.pending = (step.schedule.step_id, key)
+            self.pending = (step.schedule, key, row_key)
             self.stats["program_misses"] += 1
             return None
         graph, prices = entry
@@ -267,27 +276,32 @@ class OperatorPrograms:
         sample, self.pending = self.pending, None
         if sample is None:
             return
-        step_id, key = sample
+        schedule, key, row_key = sample
+        step_id = schedule.step_id
         if any(not c.call_id.startswith(step_id + ":") or
                (c.kernel_spec.transfer is not None and c.kernel_spec.transfer.traffic_matrix_bytes)
                for c in calls):
             return
         # Reuse topology independently of the service values. A new transfer
         # descriptor (including byte count) requires a different wire program.
-        signature = (id(layout), tuple(c.kernel_spec.transfer for c in calls
-                                      if c.kernel_spec.kind is KernelKind.COMMUNICATION)
-                     if layout.remote else ())
+        signature = (layout.order, tuple(
+            (i, c.call_id[len(step_id):], c.pool_name, c.rank, c.kernel_spec.hardware_id,
+             c.kernel_spec.transfer) for i, c in enumerate(calls) if i in layout.remote
+        ) if layout.remote else ())
         if signature not in self.graphs:
             if len(self.graphs) >= 8:
                 self.graphs.clear()
-            self.graphs[signature] = (layout, OperatorGraph.compile(calls, layout, step_id))
-        _, graph = self.graphs[signature]
+            self.graphs[signature] = OperatorGraph.compile(calls, layout, step_id)
+        graph = self.graphs[signature]
         prices = tuple(None if i in layout.remote else predictions[c.call_id].t_total_s
                        for i, c in enumerate(calls))
         if graph.remote:
             prices = clock_services(prices)
         if key[2]:
             self.experts.observe(self.execution, (key[0], key[1], key[3]), key[2], calls, graph, prices)
+        elif row_key is not None:
+            self.rows.learn(row_key, schedule, graph, calls, predictions, prices,
+                            self.execution.hardware_by_id)
         self.entries[key] = graph, pack(prices) if graph.native is not None else prices
         self.stats["operator_calls"] += len(layout.order)
         if len(self.entries) > self.capacity:

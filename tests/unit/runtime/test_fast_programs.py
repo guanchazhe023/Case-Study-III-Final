@@ -50,6 +50,20 @@ def evaluate(execution, step, owners, *, fast=False):
 
 
 class OperatorTests(TestCase):
+    def test_query_projection_alignment(self):
+        from astermind.engine.compute.fast_mode.geometry import projection_key
+
+        def sample(q, *others):
+            step = batch(1, [(q, 0), *others])
+            self.assertIsNone(projection_key(step))
+            step.embedding_token_source = "vllm_length_only_simulation"
+            return projection_key(step)
+
+        self.assertEqual(sample(257), sample(270))
+        self.assertNotEqual(sample(63), sample(64))
+        self.assertNotEqual(sample(257, (0, 32)), sample(271, (0, 32)))
+        self.assertNotEqual(sample(257), sample(257, (0, 32)))
+
     def test_each_call_changes_critical_path(self):
         graph = OperatorGraph(((0, -1, -1, (), 0, 0), (1, -1, -1, (), 0, 1),
                                (2, 0, 1, (), 0, 2), (0, 2, -1, (), 1, 3)), frozenset(), ())

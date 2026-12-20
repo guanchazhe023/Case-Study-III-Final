@@ -23,12 +23,27 @@ def probes():
     yield "mixed", ((0, 512), (0, 8192), (32, 128)), ((0, 615), (0, 9124), (32, 200))
 
 
-def measure(cfg):
+def projection_probes():
+    # Include both held-out lengths and discontinuities at aligned M.
+    for source, target in ((251, 249), (257, 270), (264, 267), (513, 535), (520, 539),
+                           (1190, 1203), (63, 62), (132, 135), (34, 33), (63, 64),
+                           (124, 121), (127, 128), (129, 136), (249, 256), (257, 272),
+                           (370, 382), (497, 512), (513, 544), (961, 992)):
+        yield "prefill", ((source, 0),), ((target, 0),)
+    for source, target, kv in ((65, 68, 128), (253, 249, 512), (500, 511, 640)):
+        yield "chunk", ((source, kv),), ((target, kv),)
+    for source, target, kv in ((260, 270, 128), (303, 292, 0), (257, 271, 128)):
+        yield "mixed", ((0, 512), (source, kv)), ((0, 512), (target, kv))
+
+
+def measure(cfg, *, project=False):
     ref, worker = runtime(cfg, False), runtime(cfg, True)
     owners = {("main", rank): "s" for rank in range(cfg.tensor_parallel_size * cfg.pipeline_parallel_size)}
     results = []
-    for i, (role, calibration, target) in enumerate(probes()):
+    for i, (role, calibration, target) in enumerate(projection_probes() if project else probes()):
         a, b = batch(2*i, calibration), batch(2*i+1, target)
+        if project:
+            a.embedding_token_source = b.embedding_token_source = "vllm_length_only_simulation"
         start = perf_counter()
         evaluate(worker, a, owners, fast=True)
         build = perf_counter() - start
@@ -55,8 +70,9 @@ def main():
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--pp", type=int, default=1)
     parser.add_argument("--ep", action="store_true")
+    parser.add_argument("--project", action="store_true", help="change query length on the second step")
     args = parser.parse_args()
-    results = measure(configuration(args.model, args.hardware, args.tp, args.pp, args.ep))
+    results = measure(configuration(args.model, args.hardware, args.tp, args.pp, args.ep), project=args.project)
     if not all(r["error"] <= .1 for r in results) or not any(r["hit"] for r in results):
         raise SystemExit("accuracy or replay coverage failed")
 
