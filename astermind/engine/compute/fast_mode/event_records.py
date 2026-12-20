@@ -57,7 +57,8 @@ class InterleavedRecords(CompressedRecords):
         list.__init__(self)
         self.live = live
         self.loop = getattr(live, "loop", None)
-        self.render = Occurrence.trace_row if is_trace else lambda event, i: event.host_row(i)
+        self.render = ((lambda event, i: event.trace_row(i)) if is_trace
+                       else (lambda event, i: event.host_row(i)))
         self.starts, self.blocks = [], []
         self.extra = 0
 

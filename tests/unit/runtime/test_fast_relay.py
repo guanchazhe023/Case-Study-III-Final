@@ -264,10 +264,14 @@ class TransferTests(TestCase):
         if enabled:
             d.idle_windows = IdleWindows(comm)
         advance = d.advance
+        completed = []
         def grant(boundary):
             if d.replies.get("c"):
-                d.ready.clear()
-                return False
+                completed.append(d.replies.pop("c")[0])
+                if len(completed) == 2:
+                    d.ready.clear()
+                    return False
+                d.transfers["c"] = ActiveTransfers(plan, "c", "c/main/t", "t", host.now.ticks)
             return advance(boundary)
         d.advance = grant
         done = []
@@ -279,15 +283,17 @@ class TransferTests(TestCase):
             host.run()
             if enabled:
                 self.assertGreater(d.counts["isolated_isl_operations"], 0)
-                self.assertLess(d.counts["isolated_isl_operations"], n)
-            self.assertEqual(d.counts["isl_operations"], n)
+                self.assertLess(d.counts["isolated_isl_operations"], 2*n)
+                if interrupt is None:
+                    self.assertTrue(d.idle_windows.layouts)
+            self.assertEqual(d.counts["isl_operations"], 2*n)
             self.assertFalse(comm.tasks or comm.active or comm.flows)
             self.assertEqual(bool(done), interrupt is not None)
             rows = list(comm.trace)
             self.assertEqual(rows, list(comm.trace[:]))
             self.assertEqual(rows[-1], comm.trace[-1])
             return (rows, list(host.log), host.sequence, next(comm.loop._sequence),
-                    d.replies, done, comm.generation, comm.serial, comm.isl.version,
+                    completed, done, comm.generation, comm.serial, comm.isl.version,
                     comm.used_ids, comm.delivery_paths, comm.stats["rate_allocations"])
         finally:
             network.close()
@@ -297,7 +303,7 @@ class TransferTests(TestCase):
         live = self.run_chain(False)
         self.assertEqual(live, self.run_chain(True))
         times = [int(r["time_ticks"]) for r in live[0] if r["kind"] == "comm_plan"]
-        for tick in (times[4], times[6]+1, times[9]-1):
+        for tick in (times[4], times[6]+1, times[9]-1, times[20]+1):
             with self.subTest(tick=tick):
                 expected = self.run_chain(False, tick)
                 self.assertEqual(expected, self.run_chain(True, tick))

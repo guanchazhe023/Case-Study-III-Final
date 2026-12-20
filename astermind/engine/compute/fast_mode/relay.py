@@ -6,6 +6,11 @@ from astermind.engine.clock import Time
 from astermind.engine.comm.operator import CommunicationOperator
 
 
+def transfer_fields(op):
+    return (op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
+            op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id)
+
+
 @dataclass(frozen=True, slots=True)
 class TransferPlan:
     """Each edge carries only local kernel time, in the native integer clock.
@@ -147,9 +152,7 @@ class CellTransfers:
             op = executor._operator(calls[name], execution, step)
             if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
                 return None
-            descriptors[index] = (name[len(step):], (
-                op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
-                op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id))
+            descriptors[index] = name[len(step):], transfer_fields(op)
         plan = TransferPlan.compile(graph, prices, descriptors)
         tag = self.cursor
         self.cursor = (tag + 1) % 32
@@ -212,8 +215,7 @@ class ActiveTransfers:
         else:
             op = self.entry
             identity = op.task_id
-            fields = (op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
-                      op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id)
+            fields = transfer_fields(op)
         driver.counts["isl_operations"] += 1
 
         def done(_):

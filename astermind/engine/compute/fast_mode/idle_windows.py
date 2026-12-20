@@ -12,6 +12,8 @@ from astermind.engine.clock import Time
 from astermind.engine.comm.flow_allocator import FlowAllocator
 from astermind.engine.comm.target_network import TargetRoutes
 from .event_records import InterleavedRecords, Occurrence
+from .ordered_waves import OrderedWaves
+from .relay import transfer_fields
 
 
 @dataclass(slots=True)
@@ -32,6 +34,7 @@ class IdleWindows:
         self.comm = comm
         self.routes = None
         self.samples = {}
+        self.layouts = {}
 
     def available(self):
         c = self.comm
@@ -48,6 +51,7 @@ class IdleWindows:
             return callback
         if self.routes is not c.routes:
             self.samples.clear()
+            self.layouts.clear()
             self.routes = c.routes
         if fields in self.samples or len(self.samples) >= 256:
             return callback
@@ -115,6 +119,34 @@ class IdleWindows:
             limit = until.ticks
         if host.end is not None and (limit is None or host.end.ticks < limit):
             limit = host.end.ticks
+        progress = None
+        at, _, first_slot = relay.events[0]
+        if (first_slot <= 1 and len(relay.events) == 1 and at >= host.now.ticks
+                and relay.remaining == len(relay.plan.descriptors) - first_slot
+                and isinstance(c.trace, InterleavedRecords)):
+            entry = None if first_slot else transfer_fields(relay.entry)
+            token = id(relay.plan), entry
+            layout = self.layouts.get(token)
+            if layout is None:
+                try:
+                    waves = OrderedWaves(relay.plan, entry, self.samples)
+                except KeyError:
+                    pass  # Unseen operator. Let the real allocator price it.
+                else:
+                    if len(self.layouts) >= 128:
+                        self.layouts.clear()
+                    self.layouts[token] = layout = (relay.plan, waves)
+            if layout is not None and layout[1].instructions:
+                progress = layout[1].run(relay, at, limit, c, released)
+        if progress is None:
+            progress = self._walk(relay, limit, host, c, released)
+        if progress is None:
+            return False
+        consumed, callbacks, end_tick, settle = progress
+        self._publish(driver, relay, consumed, callbacks, end_tick, settle, released)
+        return True
+
+    def _walk(self, relay, limit, host, c, released):
         consumed = callbacks = 0
         while relay.events:
             at, _, slot = relay.events[0]
@@ -122,8 +154,7 @@ class IdleWindows:
                 suffix, fields, occurrence = relay.plan.descriptors[slot]
             else:
                 op = relay.entry
-                fields = (op.operation, op.algorithm, op.participants, op.bytes, op.bytes_semantics,
-                          op.ring_order, op.reduction, op.partition_bytes, op.traffic_matrix_bytes, op.cell_id)
+                fields = transfer_fields(op)
             program = self.samples.get(fields)
             if program is None or at < host.now.ticks:
                 break
@@ -159,8 +190,12 @@ class IdleWindows:
             end_tick = end
             settle = at + program.last_settle
             relay.finish(slot, end)
-        if not consumed:
-            return False
+        if consumed:
+            return consumed, callbacks, end_tick, settle
+        return None
+
+    def _publish(self, driver, relay, consumed, callbacks, end_tick, settle, released):
+        c, host = self.comm, driver.host
         host.now = Time.from_ticks(end_tick)
         c.last_time = Time.from_ticks(settle)
         c.last_ns = settle / 10**9
@@ -184,4 +219,3 @@ class IdleWindows:
         c.loop._sequence = count(next(c.loop._sequence) + callbacks)
         driver.counts["isl_operations"] += consumed
         driver.counts["isolated_isl_operations"] += consumed
-        return True
