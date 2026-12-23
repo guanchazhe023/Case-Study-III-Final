@@ -50,7 +50,9 @@ class CellGrants:
         if self.epoch != replies.epoch:
             self.epoch = replies.epoch
             self.programs.clear()
-        self.programs.update(replies.updates)
+        for tag, (instructions, entry, tail) in replies.updates.items():
+            _, duration, _ = evaluate(instructions, 0, entry is not None)
+            self.programs[tag] = max(duration, tail), entry
         self.limit = replies.limit
         self.allowed = True
         return replies.replies
@@ -71,11 +73,10 @@ class CellGrants:
             if not outputs[i].token_start:
                 return None
         self.output_index = len(outputs)
-        instructions, expected, tail = self.programs[tag]
+        duration, expected = self.programs[tag]
         if expected != (transfer_fields(entry) if entry is not None else None):
             return None
-        _, end, _ = evaluate(instructions, start, entry is not None)
-        end = max(end, start + tail)
+        end = start + duration
         if self.limit is not None and end >= self.limit:
             return None
         self.receipts.append((tag, handle, step, start, end))

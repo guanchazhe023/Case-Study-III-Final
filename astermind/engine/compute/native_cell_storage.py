@@ -122,8 +122,30 @@ class StorageControlPlane(LatestControlPlane):
         self._parked = None
         self.version = 0
 
+    def begin_fast_prediction(self):
+        """Scope the kernel source check to the private offline Cell.
+
+        This worker runs one immutable simulation synchronously, just like
+        Uni3Sim's serving loop. The native scope verifies the source again
+        at shutdown. It does not store predictions or skip operand checks.
+        """
+        if (not getattr(self, "_omit_record_history", False)
+                or getattr(self, "_fast_source_lifetime", None) is not None):
+            return
+        from contextlib import ExitStack
+        from src.kernel.memory_access_builder import memory_prediction_source_scope
+        stack = ExitStack()
+        stack.enter_context(memory_prediction_source_scope())
+        self._fast_source_lifetime = stack
+
     def close(self):
-        self.scheduler.shutdown()
+        try:
+            self.scheduler.shutdown()
+        finally:
+            lifetime = getattr(self, "_fast_source_lifetime", None)
+            if lifetime is not None:
+                self._fast_source_lifetime = None
+                lifetime.close()
 
     @property
     def pool(self):
@@ -158,7 +180,7 @@ class StorageControlPlane(LatestControlPlane):
             return full[len(request.block_hashes):]
         if getattr(self, "_fast_steps_enabled", False):
             from .offline.prefix import incremental_hasher
-            hasher = incremental_hasher(history, spec, hash_block_size)
+            hasher = incremental_hasher(history, spec, hash_block_size, bulk=True)
         elif (getattr(self, "_fast_grouped_transport", False)
               and not self.runtime_info.get("incremental_session_hash")):
             # Grouped backends can hash at a smaller granularity than the

@@ -38,7 +38,7 @@ class SeriesRecords:
 
 
 class OrderedWaves:
-    """No end-time lookup. Recompute all local and remote edges for each run."""
+    """A fixed graph of measured services, scoped to one idle routing frame."""
     def __init__(self, plan, entry, samples):
         self.ops, self.names, self.ids, self.paths = [], [], [], []
         self.log_ends, self.trace_ends, self.serials = [], [], []
@@ -84,22 +84,26 @@ class OrderedWaves:
         self.distinct = (len(self.ids) == len(self.by_name)
                          and all(k is None or k.startswith(":") for k in self.ids))
         self.trace_offsets = None
+        if self.instructions:
+            offsets = []
+            last, finish, start = evaluate(self.instructions, 0, self.has_entry, offsets)
+            self.span = last, max(finish, self.base_tail), start
+            self.trace_offsets = tuple(t - offsets[0] for t in offsets)
 
     def run(self, relay, at, limit, comm, released):
         # Keep temporary results private until the whole interval is proven
         # safe. Otherwise the caller advances just up to the first conflict.
-        # Only record timestamps need a translation table. The simulation
-        # always walks the current services, even on a repeated layout.
-        offsets = [] if self.trace_offsets is None else None
+        # max(parent + delay) is translation invariant in integer ticks.
+        # IdleWindows checks the live allocator, frame and next event.
         origin = at if self.has_entry else at - self.instructions[0][0]
-        last, finish, start = evaluate(self.instructions, origin, self.has_entry, offsets)
-        finish = max(finish, relay.end)
+        last, finish, start = self.span
+        last += origin
+        start += origin
+        finish = max(finish + origin, relay.end)
         if limit is not None and last >= limit:
             return None
         prefix = relay.prefix
         entry = relay.entry.task_id if self.has_entry else None
-        if offsets is not None:
-            self.trace_offsets = [t - at for t in offsets]
         if type(comm.used_ids) is set and type(comm.delivery_paths) is dict:
             comm.used_ids = UsedTasks(comm.used_ids)
             comm.delivery_paths = DeliveryPaths(comm.delivery_paths, comm.used_ids)

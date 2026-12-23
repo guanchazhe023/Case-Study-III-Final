@@ -25,6 +25,72 @@ def make_step(key, phase, length):
 
 
 class CompiledFastTests(TestCase):
+    def test_coordinated_plan_resamples_experts_and_rolls_back_rejected_source(self):
+        from unittest.mock import patch
+        from tests.unit.runtime.test_fast_programs import batch, configuration, runtime
+        from astermind.engine.compute.cell_compute import TimedPlan
+        from astermind.engine.compute.fast_mode.coordinated import CoordinatedPlans
+        from astermind.engine.compute.fast_mode.phase_plans import PhasePlan
+
+        for hw, pp in (("nvidia_h200", 1), ("nvidia_a800", 2)):
+            with self.subTest(hw=hw, pp=pp):
+                cfg = replace(configuration("qwen3-30b-a3b", hw, tp=1, pp=pp, ep=True),
+                              data_parallel_size=2, max_requests=64)
+                fast, ref = runtime(cfg, True), runtime(cfg, False)
+                owners = {("main", i): "local" for i in range(2*pp)}
+                plans = fast.fast_plans
+                plans.sample_full_plan = True
+                program = plans.coordinated = CoordinatedPlans(fast, owners)
+                for i, kv in enumerate((1023, 1024, 1055, 1178)):
+                    step = batch(i, [(0, kv), (0, kv+70)])
+                    step.schedule = replace(step.schedule, requests=tuple(
+                        replace(r, data_parallel_rank=j) for j, r in enumerate(step.schedule.requests)))
+                    detail = prepare_scheduled_step(ref, step, (40, 40))
+                    _, _, native = predict_device_plan(detail, ref, owners)
+                    if i == 2:
+                        # Reject *after* the source has already seen this ID.
+                        with patch.object(PhasePlan, "bind", return_value=None) as reject:
+                            plan = program.prepare(step, (40, 40))
+                            reject.assert_called_once()
+                    else:
+                        plan = program.prepare(step, (40, 40))
+                    self.assertEqual(isinstance(plan, TimedPlan), i == 1)
+                    result = (plan.native if isinstance(plan, TimedPlan)
+                              else predict_device_plan(plan, fast, owners, summary=True)[2])
+                    self.assertEqual(result["duration"], native["duration"])
+                self.assertEqual(plans.stats["coordinated_hits"], 1)
+                self.assertEqual(plans.stats["coordinated_fallbacks"], 1)
+                self.assertGreater(plans.stats["coordinated_logical_calls"],
+                                   plans.stats["coordinated_source_calls"])
+
+    def test_complete_rank_plan_keeps_experts_and_dependency_offsets(self):
+        from tests.unit.runtime.test_fast_programs import batch, configuration, runtime
+
+        # Both schedulers contribute. The second step moves one request to
+        # a different replica. Reusing the first routing outcome is invalid.
+        for hardware, pp in (("nvidia_h200", 1), ("nvidia_a800", 2)):
+            with self.subTest(hardware=hardware, pp=pp):
+                cfg = replace(configuration("qwen3-30b-a3b", hardware, tp=1, pp=pp, ep=True),
+                              data_parallel_size=2, max_requests=64)
+                fast, detail = runtime(cfg, True), runtime(cfg, False)
+                local = {("main", r): "A" for r in range(2 * pp)}
+                self.assertFalse(fast.fast_plans.sample_full_plan)
+                fast.fast_plans.sample_full_plan = True
+                for i, replica in enumerate((0, 1)):
+                    step = batch(i, [(0, 512+i), (0, 340+i), (0, 860+i)])
+                    step.schedule = replace(step.schedule, requests=tuple(
+                        replace(row, data_parallel_rank=rank)
+                        for row, rank in zip(step.schedule.requests, (0, 1, replica), strict=True)))
+                    expected = prepare_scheduled_step(detail, step, (40, 40, 40))
+                    current = prepare_scheduled_step(fast, step, (40, 40, 40))
+                    ref, _, timeline = predict_device_plan(expected, detail, local)
+                    actual, external, result = predict_device_plan(current, fast, local)
+                    self.assertFalse(external)
+                    self.assertEqual(set(actual), set(ref))
+                    self.assertEqual(timeline, result)
+                self.assertGreater(fast.fast_plans.stats["sampled_operators"], 0)
+                self.assertFalse(fast.fast_plans.programs.entries)
+
     def test_fast_and_detail_native_plans(self):
         for pp, ep in ((1, False), (2, False), (1, True)):
             model = "qwen3-30b-a3b" if ep else "qwen3-8b"

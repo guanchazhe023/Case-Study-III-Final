@@ -63,10 +63,16 @@ class LocalCommunication:
     def submit(self, op, done, failed, *, task_id):
         if not self.net.external(op):
             raise ValueError("same-satellite communication belongs to the Uni3Sim timeline")
+        if hasattr(self, "private"):
+            return self.private.submit(op, done, failed, task_id)
         self.tasks[task_id] = done, failed
         self.releases.append((self.loop.now_s, task_id, op))
 
     def cancel(self, identity):
+        if hasattr(self, "private"):
+            if identity in self.private.runtime.tasks:
+                self.private.runtime.cancel(identity)
+            return
         self.tasks.pop(identity, None)
 
     def resume(self, identity, result, error):
@@ -117,13 +123,24 @@ class RequestWorker(ServingScheduler):
         executor = RuntimeBatchExecutor(net.cell_id, loop, self.transport, net.placements,
                                         on_batch_complete=self._batch)
         self.fast_plans = getattr(compute.execution, "fast_plans", None)
+        self.group_outputs = self.fast_plans is not None and options.get("group_outputs", False)
+        if self.fast_plans is not None and options.get("approximate_decode"):
+            self.fast_plans.programs.approximate_decode = True
+        if self.fast_plans is not None and options.get("approximate_prefill"):
+            self.fast_plans.programs.approximate_prefill = True
+            prompts = self.fast_plans.programs.prompts
+            prompts.policy, prompts.cell_id = net.policy, net.cell_id
         executor.fast_summary = self.fast_plans is not None
         self.reported_stats = Counter()
         self.defer_performance_stats = executor.fast_summary
         # This private worker has exactly one DP replica and immutable placement.
         executor.local_programs = (executor.fast_summary
                                    and len({p.satellite_id for p in net.placements}) == 1)
-        if executor.fast_summary and not executor.local_programs:
+        if options.get("private_isl"):
+            from .fast_mode.cell_isl import CellISL
+            self.transport.private = CellISL(loop, net.policy, options.get("cell_horizon"))
+            self.transport.network = self.transport.private
+        elif executor.fast_summary and not executor.local_programs:
             from .fast_mode.relay import CellTransfers
             from .fast_mode.grants import CellGrants
             self.transport.transfers = CellTransfers()
@@ -141,7 +158,18 @@ class RequestWorker(ServingScheduler):
         self.detail_config = compute.config
         self._native_fast_plan = True
         self.steps = SimpleNamespace(count=0, native_step=self._step)
+        self._repeat_step = None
+        self._fold_local = ((executor.local_programs or hasattr(self.transport, "private"))
+                            and (self.group_outputs or self._on_output is None)
+                            and bool(options.get("approximate_decode")))
+        self._idle_horizon = (options.get("idle_horizon")
+                              if self.group_outputs and self._fold_local else None)
+        self._deferred = None
         self.on_first_execution = self._started
+        if self.group_outputs and self.fast_plans.programs.approximate_prefill:
+            enter = getattr(control, "begin_fast_prediction", None)
+            if enter is not None:
+                enter()
 
     def storage_rpc(self, name, *args):
         return getattr(self.backend.control, name)(*args)
@@ -167,7 +195,12 @@ class RequestWorker(ServingScheduler):
 
     def _step(self, step):
         self.audit_device()
+        if hasattr(self.transport, "private"):
+            self.transport.private.clear_finished()
         count_step(step, self.tokens, self.hits, self.content, self.counts)
+        if self.group_outputs or self._fold_local:
+            self._repeat_step = step
+            self._repeat_start = self._inflight[1]
 
     def _started(self, rid, start):
         self.starts.append((rid, start))
@@ -178,6 +211,18 @@ class RequestWorker(ServingScheduler):
     def _token_output(self, output):
         # Buffer the exact production tick across private steps. The Engine
         # replays network submissions in order before advancing its clock.
+        if self.group_outputs and output.token_start:
+            # first_then_rest sends no middle token over the network. Keep
+            # request IDs so the Engine can still reject stale attempts.
+            last = self.outputs[-1] if self.outputs else None
+            if (getattr(last, "count_request_ids", None) is not None
+                    and last.produced_time_s == output.produced_time_s):
+                last.count_request_ids.append(output.request_id)
+            else:
+                self.outputs.append(SimpleNamespace(produced_time_s=output.produced_time_s,
+                                                    token_start=output.token_start,
+                                                    count_request_ids=[output.request_id]))
+            return
         self.outputs.append(output)
 
     def _failure(self, failure):
@@ -186,6 +231,11 @@ class RequestWorker(ServingScheduler):
     def _continue_batch(self):
         # Leave the next plan open to admissions at the same completion tick.
         if not self.completed and not self.failures:
+            if self._repeat_step is not None:
+                from .fast_mode.continuation import continue_decode
+                step, self._repeat_step = self._repeat_step, None
+                if continue_decode(self, step):
+                    return
             super()._continue_batch()
 
     def _pause(self):
@@ -208,16 +258,29 @@ class RequestWorker(ServingScheduler):
 
     def advance(self, now, limit, arrivals, replies):
         loop = self.loop
+        self._repeat_until = limit
         next_at = loop.next_at
         if now < loop.now_s or (next_at is not None and next_at < now):
             raise RuntimeError("Cell advanced past an external dependency")
-        loop.now_s = now
         self.starts, self.completed, self.failures = [], [], []
         self.outputs = []
         self.transport.releases = []
         self.transport.relay = None
         self.counts, self.tokens, self.hits, self.content = (Counter() for _ in range(4))
         self.peak = self._kv_bytes
+        if self._deferred is not None:
+            from .fast_mode.continuation import settle_deferred
+            settle_deferred(self, now)
+        loop.now_s = now
+        private = getattr(self.transport, "private", None)
+        if private is not None:
+            if hasattr(replies, "frame"):
+                private.refresh(replies.frame)
+                replies = replies.replies
+                self.counts["cell_isl_frames"] += 1
+            if private.until is not None and (limit is None or private.until < limit):
+                limit = self._repeat_until = private.until
+            before = private.operators, private.reuses, private.runtime.stats["rate_allocations"]
         for request, history in arrivals:
             try:
                 self._admit(request, history)
@@ -232,6 +295,21 @@ class RequestWorker(ServingScheduler):
         if self._inflight is None and not self._closed and self.backend.has_work():
             self._request_dispatch()
         loop.run_before(limit, self._pause)
+        wake = self._deferred.wake if self._deferred is not None else loop.next_at
+        if private is not None:
+            if private.runtime.tasks:
+                for deadline in (private.until, private.end):
+                    if deadline is not None and (wake is None or deadline < wake):
+                        wake = deadline
+                if private.end is not None and now >= private.end:
+                    for task in tuple(private.runtime.tasks):
+                        if task in private.runtime.tasks:
+                            private.runtime.cancel(task, "communication deadline exceeded")
+                    wake = loop.next_at
+            self.counts["cell_isl_operators"] += private.operators - before[0]
+            self.counts["cell_isl_logical_operators"] += private.operators - before[0]
+            self.counts["cell_isl_reuses"] += private.reuses - before[1]
+            self.counts["cell_isl_allocations"] += private.runtime.stats["rate_allocations"] - before[2]
         if self.fast_plans is not None:
             # Only this RPC boundary exposes counters to the Engine.
             stats = self.fast_plans.stats
@@ -249,7 +327,7 @@ class RequestWorker(ServingScheduler):
         return dict(starts=self.starts, completed=self.completed, failures=self.failures,
                     outputs=self.outputs, worker_stats=self.worker_stats,
                     receipts=grants.receipts if grants is not None else (),
-                    releases=self.transport.releases, relay=self.transport.relay, next_at=loop.next_at,
+                    releases=self.transport.releases, relay=self.transport.relay, next_at=wake,
                     counts=self.counts, tokens=self.tokens, hits=self.hits, content=self.content,
                     peak=self.peak, kv=self._kv_bytes, blocked=self._blocked)
 

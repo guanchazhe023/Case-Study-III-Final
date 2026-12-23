@@ -3,7 +3,20 @@
 Run from the checkout root with PYTHONPATH=. and the ordinary native vLLM
 environment. Supply a complete SimulationConfig, including requests and paths
 valid from the current directory. No model, topology or KV settings are added.
+Set fast_approximate_decode in the scenario to opt in to mean uniform FP8
+expert occupancy and nearby Decode widths. Two compatible native widths
+are required to resize ISL messages. Within a validated MLA program,
+reuse a service vector while the worst path change from attention stays
+within 1% of the fixed compute graph lower bound. This local test gives
+no bound on live queueing or E2E. With count-only communication logs,
+disjoint capacity pools may also advance
+independently. Detailed trace row counts are not comparable in that mode.
 A missing summary.json means the output directory is incomplete.
+Set fast_approximate_prefill to project nearby prompt lengths using
+calibration samples from the current Cell. The two flags are independent.
+Use --arrival-window-s to check the input window and drain all its requests.
+Provide physical coverage and horizon_ns for the entire tail. Neither
+requests nor output tokens are clipped at the end of the arrival window.
 """
 from argparse import ArgumentParser
 from collections import Counter
@@ -41,6 +54,8 @@ def describe_run(cfg):
                         else cfg.cell_selection.model_dump(mode="json")),
         output_delivery=cfg.output_delivery,
         fast_cell_local_history=cfg.fast_cell_local_history,
+        fast_approximate_decode=getattr(cfg, "fast_approximate_decode", False),
+        fast_approximate_prefill=getattr(cfg, "fast_approximate_prefill", False),
         declared_formation_links=len(cfg.fast_formation_distances_km),
         orbital_frames=bool(cfg.fast_orbital_route_frames),
         prepared_device_frames=bool(cfg.fast_device_route_frames),
@@ -56,8 +71,13 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output", type=Path, help="New result directory")
+    parser.add_argument("--arrival-window-s", type=int,
+                        help="Require arrivals in [0, S), then run through the final delivery")
     parser.add_argument("--keep-hops", action="store_true", help="Keep individual orbital hop observations")
-    parser.add_argument("--compress-trace", action="store_true", help="Store the communication log losslessly in compressed chunks")
+    trace = parser.add_mutually_exclusive_group()
+    trace.add_argument("--compress-trace", action="store_true", help="Store the communication log losslessly in compressed chunks")
+    trace.add_argument("--count-communication-events", action="store_true",
+                       help="Count communication events in simulation.omitted_rows without storing per-flow rows")
     startup = parser.add_mutually_exclusive_group()
     startup.add_argument("--share-cpu-imports", action="store_true", default=None,
                          help="Require case-local CPU sharing (automatic on eligible multi-Cell Linux runs)")
@@ -75,17 +95,25 @@ def main():
     digest = hashlib.sha256(raw).hexdigest()
     cfg = SimulationConfig.model_validate(json.loads(raw))
     del raw
-    if (cfg.compute_mode != "fast_mode" or cfg.migrations
+    if (cfg.compute_mode != "fast_mode"
             or any(cell.deployment != "colocated" for cell in cfg.cells)):
-        parser.error("This summary requires Fast Mode, colocated Cells and no migrations")
+        parser.error("This summary requires Fast Mode and colocated Cells")
     settings = describe_run(cfg)
+    window_ns = None
+    if args.arrival_window_s is not None:
+        window_ns = args.arrival_window_s * 10**9
+        if window_ns <= 0 or any(r.arrival_ns >= window_ns for r in cfg.requests):
+            parser.error("expected a positive arrival window containing every input request")
+        if cfg.horizon_ns is not None and cfg.horizon_ns <= window_ns:
+            parser.error("extend horizon_ns and network coverage beyond the arrival window for draining")
+        settings.update(arrival_window_ns=window_ns, horizon_ns=cfg.horizon_ns)
     settings.update(requested_compute_mode=cfg.compute_mode, compute_mode=cfg.compute_mode,
                     detail_prediction_method="midlayer",
                     fast_operator_model="midlayer_calibrated_operator_graph")
     print("Fast uses Midlayer calibration with approximate operator services for similar shapes.",
           file=sys.stderr)
     settings.update(preinspect_model=not args.no_preinspect, share_cpu_imports=args.share_cpu_imports,
-                    compress_trace=args.compress_trace)
+                    compress_trace=args.compress_trace, count_communication_events=args.count_communication_events)
     for message in settings["warnings"]:
         print("Warning. " + message, file=sys.stderr)
     args.output.mkdir(parents=True, exist_ok=False)
@@ -93,13 +121,18 @@ def main():
         settings["share_cpu_imports"] = sim.share_cpu_imports
         settings["routing_policy"] = sim.host.spec.routing_policy
         summary = FastSummary.for_offline(sim, keep_hops=args.keep_hops,
-                                          compress_trace=args.compress_trace)
+                                          compress_trace=args.compress_trace,
+                                          count_communication_events=args.count_communication_events)
         ready = perf_counter()
-        result = sim.run()
+        result = sim.run(drain=True) if window_ns is not None else sim.run()
         settings.update(timeline_granularity=result["measurement"]["timeline_granularity"],
+                        isl_scope=result["measurement"]["isl_scope"],
                         output_delivery=result["measurement"]["output_delivery"])
         ended = perf_counter()
         report = summary.report()
+        if (args.count_communication_events or cfg.fast_approximate_decode
+                or cfg.fast_approximate_prefill) and sim.request_driver is not None:
+            report["request_driver"] = dict(sim.request_driver.counts)
     hits = report.pop("scheduler_hit_tokens")
     content = report.pop("content_hit_tokens")
     counts = Counter()
@@ -113,9 +146,19 @@ def main():
         written[key] = write_rows(args.output, key, result[key])
     success = (result["status"] == "completed" and counts["completed"] == len(cfg.requests)
                and written["requests"] == len(cfg.requests))
+    window = {}
+    if window_ns is not None:
+        if written["requests"] != len(cfg.requests) or counts["completed"] + counts["failed"] != len(cfg.requests):
+            raise RuntimeError("incomplete workload accounting")
+        last = max((s["completed_ns"] for s in result["requests"].values()
+                    if s["status"] == "completed"), default=None)
+        late = sum(s["status"] == "completed" and s["completed_ns"] > window_ns
+                   for s in result["requests"].values())
+        window = dict(last_delivery_ns=last, completed_after_window=late,
+                      drain_ns=max(0, (last or 0) - window_ns) if success else None)
     document = dict(format="fast-request-summary-v1", timeline_playback=False,
                     settings=settings, config_sha256=digest, status=result["status"], all_completed=success,
-                    request_counts=dict(counts), rows=written, simulation=report,
+                    request_counts=dict(counts), rows=written, simulation=report, **window,
                     scheduler_hit_tokens=sum(hits.values()), content_hit_tokens=sum(content.values()),
                     setup_wall_s=ready-started, simulation_and_result_wall_s=ended-ready,
                     close_and_export_wall_s=perf_counter()-ended)

@@ -34,6 +34,11 @@ class ISLService:
         self.usage = usage
         self.version += 1
 
+    def publish_usage(self, usage):
+        """Accept the native ordered per-resource sums for this allocation."""
+        self.usage = usage
+        self.version += 1
+
     def view(self, capacities, resources=None):
         result = {}
         for key in capacities if resources is None else resources:

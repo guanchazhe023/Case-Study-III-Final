@@ -5,6 +5,7 @@ from heapq import heappop, heappush
 
 from astermind.engine.clock import Time
 from astermind.engine.comm.operator import CommunicationOperator
+from .transfer_costs import TransferCosts
 
 
 def transfer_fields(op):
@@ -58,7 +59,7 @@ class TransferPlan:
         return work
 
     @classmethod
-    def compile(cls, graph, services, descriptors):
+    def compile(cls, graph, services, descriptors, *, tape=None):
         # Distribute max(predecessors) + kernel_time over the last ISL
         # completions on each path. Keep every possible critical predecessor.
         # Never sum competing transfer times or predict the next network rate.
@@ -84,7 +85,10 @@ class TransferPlan:
                     if work > 32 * n:
                         return None
                     for parent, bound in incoming[src].items():
-                        if parent in ready and bound + delay >= ready[parent]:
+                        if parent not in ready:
+                            continue
+                        if (tape.dominates(bound, delay, ready[parent]) if tape is not None
+                                else bound + delay >= ready[parent]):
                             del ready[parent]
             if remote:
                 incoming.append(ready)
@@ -99,11 +103,13 @@ class TransferPlan:
                 finish = {slot: 0}
             else:
                 cost = services[index]
-                finish = {src: offset + cost for src, offset in ready.items()}
+                finish = {src: (tape.combine(offset, cost) if tape is not None else offset + cost)
+                          for src, offset in ready.items()}
             inputs[i] = None
             if not graph.successors[i]:
                 for src, offset in finish.items():
-                    tails[src] = max(tails[src], offset)
+                    tails[src] = (tape.combine(tails[src], offset, True) if tape is not None
+                                  else max(tails[src], offset))
             for j in graph.successors[i]:
                 work += len(finish)
                 if work > 32 * n:
@@ -111,7 +117,9 @@ class TransferPlan:
                     return None
                 dest = inputs[j]
                 for src, offset in finish.items():
-                    if offset > dest.get(src, -1):
+                    if tape is not None:
+                        dest[src] = tape.combine(offset, dest.get(src, 0), True)
+                    elif offset > dest.get(src, -1):
                         dest[src] = offset
                 pending[j] -= 1
                 if not pending[j]:
@@ -125,6 +133,17 @@ class TransferPlan:
                 if work > 32 * n:
                     return None
         return cls(tuple(ops), tuple(map(tuple, edges)), tuple(counts), tuple(tails))
+
+
+@dataclass(frozen=True, slots=True)
+class TransferUpdate:
+    """Use an already delivered slot for the wire identities, never its costs."""
+    reference: int
+    successors: tuple
+    tails: tuple
+
+    def expand(self, previous):
+        return TransferPlan(previous.descriptors, self.successors, previous.counts, self.tails)
 
 
 class CellTransfers:
@@ -143,6 +162,32 @@ class CellTransfers:
         self.service_tags = {}
         self.by_cost = {}
         self.wire = {}
+        self.last_sent = None
+
+    def encode(self, tag, plan):
+        """Ordered pipes deliver each new tag before it can be referenced."""
+        if plan is None:
+            return None
+        previous = self.last_sent
+        self.last_sent = tag, plan
+        if previous is not None:
+            ref, original = previous
+            if (original.counts == plan.counts and original.descriptors == plan.descriptors):
+                return TransferUpdate(ref, plan.successors, plan.tails)
+        return plan
+
+    @staticmethod
+    def descriptors(schedule, executor, step, pool, execution, calls):
+        """Bind this invocation's transfer sizes and rank placement."""
+        descriptors = {}
+        for index, name in schedule.ids.items():
+            if not name.startswith(step + ":"):
+                return None
+            op = executor._operator(calls[name], execution, step)
+            if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
+                return None
+            descriptors[index] = name[len(step):], transfer_fields(op)
+        return descriptors
 
     def prepare(self, schedule, executor, step, pool, execution, calls):
         from astermind.engine.comm.native_intra import native_enabled
@@ -157,21 +202,24 @@ class CellTransfers:
             self.programs.move_to_end(tag)
             return (tag, None) if self.programs[tag][2] is not None else None
         wire = self.wire.get(id(graph))
+        plan = None
         if wire is not None and wire[0] is graph:
             descriptors = wire[1]
+            # A second distinct price vector is the first evidence that
+            # preparing an expression for this graph may be useful.
+            if wire[2] is None:
+                wire[2] = TransferCosts.learn(TransferPlan, graph, prices, descriptors) or False
+            if wire[2]:
+                plan = wire[2].evaluate(prices)
         else:
-            descriptors = {}
-            for index, name in schedule.ids.items():
-                if not name.startswith(step + ":"):
-                    return None
-                op = executor._operator(calls[name], execution, step)
-                if op.traffic_matrix_bytes or op.task_id != f"{executor.cell_id}/{pool}/{step}/{name}":
-                    return None
-                descriptors[index] = name[len(step):], transfer_fields(op)
+            descriptors = self.descriptors(schedule, executor, step, pool, execution, calls)
+            if descriptors is None:
+                return None
             if len(self.wire) >= 8:
                 self.wire.clear()
-            self.wire[id(graph)] = graph, descriptors
-        plan = TransferPlan.compile(graph, prices, descriptors)
+            self.wire[id(graph)] = [graph, descriptors, None]
+        if plan is None:
+            plan = TransferPlan.compile(graph, prices, descriptors)
         tag = len(self.programs)
         if tag == self.capacity:
             tag, (previous, costs, _) = self.programs.popitem(last=False)
@@ -243,6 +291,9 @@ class ActiveTransfers:
             self.reply(driver, slot)
         if driver.idle_windows is not None:
             done = driver.idle_windows.observe(driver, fields, identity, done)
+            driver.idle_windows.comm.submit(
+                op, done, lambda e: self.reply(driver, slot, e), task_id=identity, _relay_release=(self, slot))
+            return
         driver.sim.network.communication_policy.submit(
             op, done, lambda e: self.reply(driver, slot, e), task_id=identity)
 
@@ -257,6 +308,11 @@ class ActiveTransfers:
         if self.remaining and error is None:
             driver.ready[self.key] = driver.now
             return
+        if error is None and driver.idle_windows is not None:
+            comm = driver.idle_windows.comm
+            if comm._discard_trace():
+                from .task_history import compact_history
+                compact_history(comm, self)
         del driver.transfers[self.key]
         driver.replies[self.key].append((self.handle, self.end, error))
         driver.ready[self.key] = driver.now

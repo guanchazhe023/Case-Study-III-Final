@@ -46,6 +46,7 @@ from .traced_operators import (
     _dsa_source_phase, _dsa_sm90_k5_flattening,
 )
 from .workload_graph import WorkloadKind, WorkloadEdge
+from .traced_forward import decoder_layers
 from .rope_dispatch import ROPE_PROGRAM_FUSED, vllm_rope_program
 
 
@@ -577,7 +578,12 @@ class MLAFreshPrefillBackend:
         if type(allow_empty_kv) is not bool or (allow_empty_kv and (causal or not return_lse)):
             raise ValueError("empty KV source requires noncausal context with explicit LSE")
         empty_context = allow_empty_kv and any(length == 0 for length in kv_lens)
-        node = WorkloadNode(self.trace.unique_name(self.prefix + ":prefill-attention"), WorkloadKind.FLASH_ATTN,
+        # A fresh FA3 call can lower to :0, :1, ... . Do not let a
+        # subsequent single-kernel context call reuse one of those IDs.
+        name = self.prefix + ":prefill-attention"
+        if not causal and getattr(self, "name_context_chunks", False):
+            name += f":context-{fa3_metadata_key[1]}"
+        node = WorkloadNode(self.trace.unique_name(name), WorkloadKind.FLASH_ATTN,
             self.pool, {"batch": len(self.q_lens), "q_len": max(self.q_lens), "kv_len": max(kv_lens),
                 "num_query_heads": self.heads, "qk_head_dim": model.qk_nope_head_dim + model.qk_rope_head_dim,
                 "v_head_dim": model.v_head_dim, "kv_lora_rank": model.kv_lora_rank},
@@ -1518,7 +1524,7 @@ class DeepseekV32Model:
         # scope. Wrapped or replaced source must execute every actual layer.
         attention_frames = (startup_attention_factory is None and pcp_context is None
             and _DENSE_METADATA_SOURCE_CONTRACT.unchanged())
-        for layer in range(start, end):
+        for layer in decoder_layers(start, end):
             prefix = f"layer-{layer}"
             cache = (trace.tensor(prefix + ":cache", (cache_capacity_tokens,
                 model.kv_lora_rank + model.qk_rope_head_dim), "bf16", persistent=True)
@@ -2701,7 +2707,7 @@ class DeepseekV4Model:
                 initial_capacity_bytes=workspace_initial_capacity_bytes, locked=False))
         self.workspace = workspace
         self.rope_tables = ropes if aux_hidden_state_layers else None
-        for layer in range(start, end):
+        for layer in decoder_layers(start, end):
             rope = ropes["swa" if model.compress_ratios[layer] <= 1 else "compressed"]
             self.layers.append(DeepseekV4DecoderLayer(trace, model, pool, f"layer-{layer}", group, config,
                 rope, topk_buffer, layer_index=layer, q_lens=q_lens, kv_lens=kv_lens,
@@ -5199,7 +5205,7 @@ class Qwen3Model:
         self._rope_constructor_cache_views = (_ascend018_interleaved_rope_constructor_views(trace, self.rope_cache)
             if ascend018 and model.rope_scaling_type == "default" else ())
         self.layers = []
-        for layer in range(*layer_range):
+        for layer in decoder_layers(*layer_range):
             prefix = f"layer-{layer}"
             cache = None if profile_no_metadata else trace.tensor(prefix + ":kv-cache",
                 gqa_cache_shape(cache_capacity_tokens, model.kv_heads_per_tensor_parallel_rank(tp_size), model.head_dim),
@@ -6891,7 +6897,7 @@ def trace_kimi_k3_forward(model, step, pool, expert_routing, *, input_ids, posit
         capacity = -(-end // source.attention_residual_block_size)
         layers = []
         fa3_length_inputs = {} if fa3_hardware is not None else None
-        for layer in range(start, end):
+        for layer in decoder_layers(start, end):
             kind = source.layer_attention_types[layer]
             prefix = f"layer-{layer}"
             base = f"language_model.model.layers.{layer}"
@@ -7274,7 +7280,7 @@ class DeepseekV2KimiModel(Qwen3Model):
         slot_mapping = None if dummy_run else (self.slot_mapping if physical_rows == rows else self.slot_mapping.narrow(0, 0, rows))
         fa3_length_inputs = {} if fa3_hardware is not None else None
         self.layers = []
-        for layer in range(start, end):
+        for layer in decoder_layers(start, end):
             prefix = f"layer-{layer}"
             cache = None if dummy_run else trace.tensor(prefix + ":kv-cache", (cache_capacity_tokens,
                 model.kv_lora_rank + model.qk_rope_head_dim), "bf16", persistent=True)

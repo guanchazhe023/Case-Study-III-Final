@@ -31,6 +31,60 @@ def driver(host, network):
 
 
 class TransferTests(TestCase):
+    def test_count_only_decode_preserves_first_output_and_fenced_counts(self):
+        from astermind.engine.compute.offline.summary import _CountOnly
+        from astermind.engine.compute.request_worker import RequestWorker
+        worker = NS(group_outputs=True, outputs=[])
+        for rid, start, ns in (("a", 0, 7), ("b", 2, 7), ("c", 3, 7), ("d", 1, 8)):
+            RequestWorker._token_output(worker, NS(request_id=rid, token_start=start,
+                                                produced_time_s=Time.from_ns(ns)))
+        self.assertEqual(len(worker.outputs), 3)
+        self.assertEqual(worker.outputs[1].count_request_ids, ["b", "c"])
+        actions, first = [], []
+        def push(at, priority, kind, payload):
+            host.sequence += 1
+            actions.append((host.sequence, payload))
+        host = NS(sequence=0, push=push, log=_CountOnly())
+        d = driver(host, None)
+        d.sim.outputs = _CountOnly()
+        d.sim._attempt_current = lambda rid, attempt: rid != "c"
+        d.sim._output = first.append
+        for output in worker.outputs:
+            d._publish_output(output)
+        self.assertEqual([x[0] for x in actions], [1, 2, 4])
+        for _, action in actions:
+            host.log.count += 1
+            action()
+        self.assertEqual(first, [worker.outputs[0]])
+        self.assertEqual(d.sim.outputs.count, 2)
+        self.assertEqual(host.log.count, 4)
+
+    def test_repriced_edges_follow_maxima_and_decline_changed_dependencies(self):
+        from astermind.engine.compute.fast_mode.transfer_costs import TransferCosts
+        graph = dag([[], [], [0, 1], [2], [0, 3]], {2, 4})
+        wires = {i: (i, ()) for i in (2, 4)}
+        costs = (3, 3, None, 0, None)
+        tape = TransferCosts.learn(TransferPlan, graph, costs, wires)
+        self.assertIsNone(tape.evaluate((3, 4, None, 0, None)))
+        graph = dag([[], [], [0], [2], [1, 3]], {2, 4})
+        tape = TransferCosts.learn(TransferPlan, graph, (9, 5, None, 1, None), wires)
+        self.assertIsNone(tape.evaluate((1, 5, None, 1, None)))
+        rng = Random(23489)
+        for _ in range(100):
+            parents = [rng.sample(range(i), rng.randint(0, min(i, 4))) for i in range(65)]
+            remote = set(rng.sample(range(65), 12))
+            graph = dag(parents, remote)
+            wires = {i: (i, ()) for i in remote}
+            costs = tuple(None if i in remote else rng.randrange(10) for i in range(65))
+            tape = TransferCosts.learn(TransferPlan, graph, costs, wires)
+            for scale in (1, 1 << 78):
+                current = tuple(None if x is None else x * scale for x in costs)
+                self.assertEqual(tape.evaluate(current), TransferPlan.compile(graph, current, wires))
+            current = tuple(None if x is None else 10-x for x in costs)
+            result = tape.evaluate(current)
+            if result is not None:
+                self.assertEqual(result, TransferPlan.compile(graph, current, wires))
+
     def test_equivalent_to_full_dag_with_variable_service(self):
         rng = Random(2154)
         base = 2**78
@@ -122,6 +176,13 @@ class TransferTests(TestCase):
         self.assertIsNone(grant(37, fresh=True))
         self.assertEqual(grant(), 37)
         self.assertEqual(grants.receipts, [(4, "c/main/s", "s", 0, 37)])
+        # Shift the origin well past 64-bit ticks. Reusing the duration
+        # must still test the exclusive bound for this occurrence.
+        origin = 10**22
+        grants.begin(worker, Grant([], 1, {}, origin+37))
+        self.assertIsNone(grants.accept(4, None, "c/main/t", "t", origin, None))
+        grants.begin(worker, Grant([], 1, {}, origin+38))
+        self.assertEqual(grants.accept(4, None, "c/main/t", "t", origin, None), origin+37)
         worker.outputs = [NS(token_start=0)]
         self.assertIsNone(grant())
         worker.outputs = [NS(token_start=1)]
@@ -281,13 +342,16 @@ class TransferTests(TestCase):
             network.close()
             host.close()
 
-    def run_chain(self, enabled, interrupt=None, trace=True, horizon=True):
+    def run_chain(self, enabled, interrupt=None, trace=True, horizon=True, sinks=None, waves=False,
+                  mixed=False, wait_for_route=False):
         from collections import deque
         from astermind.engine.compute.fast_mode.idle_windows import IdleWindows
         from astermind.engine.record_store import CompressedRecords
         data = scene("DS03", compute_mode="fast_mode")
         data["requests"] = []
         data["horizon_ns"] = 600_000_000_000 if horizon else None
+        if mixed:
+            data["physical"]["links"][-1]["capacity_schedule_ns"] = [(350, .25), (1800, 1.)]
         data["communication"].update(trace_service=trace)
         cfg = SimulationConfig.model_validate(data)
         topology = cfg.topology()
@@ -296,12 +360,21 @@ class TransferTests(TestCase):
         host.log = CompressedRecords(chunk_size=64)
         network = DeviceCommunicationRuntime(host, topology)
         comm = network.communication_policy
+        if sinks:
+            from astermind.engine.compute.offline.summary import _CountOnly
+            host.log = _CountOnly()
+            if sinks == 'both':
+                comm.trace = _CountOnly()
         comm.loop.events = deque(maxlen=0)
         comm.prepare_fast_frames()
         d = driver(host, network)
         host.request_driver = d
+        if waves:
+            from astermind.engine.compute.fast_mode.wave_windows import WaveWindows
+            comm.fast_frame.wave_windows = WaveWindows(d)
         a, b = "satA-gpu-0", "satB-gpu-0"
-        fields = ("all_reduce", None, (a,b), 16384, "per_rank_input", (), "sum", (), (), "c")
+        ranks = (a,"satA-gpu-1",b,"satB-gpu-1") if mixed else (a,b)
+        fields = ("all_reduce", "ring" if mixed else None, ranks, 16384, "per_rank_input", (), "sum", (), (), "c")
         n = 15
         plan = TransferPlan.compile(dag([[]]+[[i] for i in range(n-1)], set(range(n))),
                                     (None,)*n, {i: (":"+str(i), fields) for i in range(n)})
@@ -324,7 +397,18 @@ class TransferTests(TestCase):
         if interrupt is not None:
             def inject():
                 comm.submit_transfer("kv", a, b, 65536, lambda: done.append(host.now.ticks), self.fail)
-            host.push(Time.from_ticks(interrupt), 31, "external_callback", payload=inject)
+            if wait_for_route:
+                attempt = comm._attempt
+                def offline(flow, initial_route=None):
+                    if flow["task"] == "kv" and host.now.ticks < interrupt:
+                        flow["state"] = "waiting"
+                        return
+                    return attempt(flow, initial_route)
+                comm._attempt = offline
+                inject()
+                host.push(Time.from_ticks(interrupt), 0, "external_callback", payload=comm.network_changed)
+            else:
+                host.push(Time.from_ticks(interrupt), 31, "external_callback", payload=inject)
         try:
             host.run()
             if enabled:
@@ -333,12 +417,20 @@ class TransferTests(TestCase):
                 if interrupt is None:
                     self.assertTrue(d.idle_windows.layouts)
             self.assertEqual(d.counts["isl_operations"], 2*n)
+            if waves:
+                self.assertGreater(d.counts["isolated_wave_prefixes"], 0)
+                if mixed and interrupt is None:
+                    self.assertGreater(d.counts["merged_collective_waves"], 0)
             self.assertFalse(comm.tasks or comm.active or comm.flows)
             self.assertEqual(bool(done), interrupt is not None)
-            rows = list(comm.trace)
-            self.assertEqual(rows, list(comm.trace[:]))
-            self.assertEqual(rows[-1], comm.trace[-1])
-            return (rows, list(host.log), host.sequence, next(comm.loop._sequence),
+            if sinks == 'both':
+                self.assertEqual(list(comm.trace), [])
+                rows = comm.trace.count
+            else:
+                rows = list(comm.trace)
+                self.assertEqual(rows, list(comm.trace[:]))
+                self.assertEqual(rows[-1], comm.trace[-1])
+            return (rows, host.log.count if sinks else list(host.log), host.sequence, next(comm.loop._sequence),
                     completed, done, comm.generation, comm.serial, comm.isl.version,
                     comm.used_ids, comm.delivery_paths, comm.stats["rate_allocations"])
         finally:
@@ -356,7 +448,204 @@ class TransferTests(TestCase):
         self.assertEqual(self.run_chain(True, trace=False, horizon=False),
                          self.run_chain(False, trace=False, horizon=False))
 
+    def test_route_wait_rejoins_competition_on_network_update(self):
+        times = [int(r["time_ticks"]) for r in self.run_chain(False)[0] if r["kind"] == "comm_plan"]
+        for tick in (times[18], times[20]+1):
+            with self.subTest(tick=tick):
+                expected = self.run_chain(False, tick, wait_for_route=True)
+                self.assertEqual(expected, self.run_chain(True, tick, wait_for_route=True))
+                self.assertEqual((len(expected[0]), len(expected[1]), *expected[2:]),
+                                 self.run_chain(False, tick, sinks="both", waves=True, wait_for_route=True))
+
+    def test_summary_retains_live_counts_and_competition(self):
+        live = self.run_chain(False)
+        tick = [int(r["time_ticks"]) for r in live[0] if r["kind"] == "comm_plan"][6] + 1
+        for interrupt in (None, tick):
+            expected = self.run_chain(False, interrupt)
+            for sinks in ("host", "both"):
+                with self.subTest(interrupt=interrupt, sinks=sinks):
+                    rows = len(expected[0]) if sinks == "both" else expected[0]
+                    self.assertEqual((rows, len(expected[1]), *expected[2:]),
+                                     self.run_chain(True, interrupt, sinks=sinks))
+
     def test_competes_with_request_and_kv_under_link_updates(self):
         reference = self.run_link(True, False)
         self.assertEqual(self.run_link(True, True), reference)
         self.assertGreater(reference[0], self.run_link(False, True)[0])
+
+    def run_shared_collectives(self, optimized, refresh=None, cancel=False, outage=None):
+        """Overlapping ring operations, a request upload and a KV transfer."""
+        from astermind.engine.compute.fast_mode.wave_windows import WaveWindows
+        from astermind.engine.compute.offline.summary import _CountOnly
+        from collections import deque
+
+        data = scene("DS03", compute_mode="fast_mode")
+        data["requests"] = []
+        data["communication"].update(trace_service=True)
+        if outage:
+            data["physical"]["links"][-1]["capacity_schedule_ns"] = [(outage, 0.), (outage + 600, 1.)]
+        cfg = SimulationConfig.model_validate(data)
+        topology = cfg.topology()
+        host = DeviceRuntimeHost(topology, cfg)
+        host.use_integer_keys()
+        host.log = _CountOnly()
+        network = DeviceCommunicationRuntime(host, topology)
+        comm = network.communication_policy
+        comm.loop.events = deque(maxlen=0)
+        d = host.request_driver = driver(host, network)
+        if optimized:
+            comm.trace = _CountOnly()
+            comm.prepare_fast_frames()
+            comm.fast_frame.wave_windows = windows = WaveWindows(d)
+        a, b = "satA-gpu-0", "satB-gpu-0"
+        ranks = (a, "satA-gpu-1", b, "satB-gpu-1")
+        fields = ("all_reduce", "ring", ranks, 4096, "per_rank_input", (), "sum", (), (), "c")
+        done = []
+        def issue(label):
+            op = CommunicationOperator(*fields, label)
+            comm.submit(op, lambda _: done.append((label, host.now.ticks)),
+                        lambda err: done.append((err.reason, host.now.ticks)), task_id=label)
+        def inject(label):
+            comm.submit_transfer(label, a, b, 12000, lambda: done.append((label, host.now.ticks)), self.fail)
+        for ns, label in ((0, "warm"), (40000, "alpha"), (40400, "beta"), (80000, "gamma")):
+            host.push(Time.from_ns(ns), 31, "external_callback", payload=lambda k=label: issue(k))
+        for ns, label in ((40000, "upload"), (44100, "kv")):
+            host.push(Time.from_ns(ns), 31, "external_callback", payload=lambda k=label: inject(k))
+        if refresh is not None:
+            def update():
+                if optimized:
+                    self.assertTrue(windows.pending)
+                if cancel:
+                    comm.cancel("gamma")
+                else:
+                    comm.network_changed()
+            host.push(Time.from_ticks(refresh), 0, "external_callback", payload=update)
+        try:
+            host.run()
+            if optimized:
+                self.assertGreater(d.counts["inlined_wave_prefixes"], 0)
+                self.assertFalse(windows.pending)
+            self.assertFalse(comm.active or comm.tasks or comm.flows or comm.isl.usage)
+            self.assertGreater(comm.stats["peak_active_flows"], 2)
+            self.assertEqual(comm.loop.pending_count, 0)
+            return (comm.trace.count if optimized else len(comm.trace), host.log.count, host.sequence,
+                    next(comm.loop._sequence), done, comm.generation, comm.serial, comm.isl.version,
+                    comm.used_ids, comm.delivery_paths, comm.stats["peak_active_flows"],
+                    comm.stats["rate_allocations"], comm.stats["retries"])
+        finally:
+            network.close()
+            host.close()
+
+    def test_finite_network_can_stop_at_last_delivery_with_ties(self):
+        data = scene("DS03", compute_mode="fast_mode")
+        data.update(requests=[], horizon_ns=100000)
+        cfg = SimulationConfig.model_validate(data)
+        host = DeviceRuntimeHost(cfg.topology(), cfg)
+        self.addCleanup(host.close)
+        host.use_integer_keys()
+        done = []
+        for at in (100, 250, 250, 900):
+            host.push(Time.from_ns(at), 31, "external_callback", payload=lambda at=at: done.append(at))
+        host.run(stop_when=lambda: len(done) >= 2)
+        self.assertEqual(done, [100, 250, 250])
+        self.assertEqual(host.now, Time.from_ns(250))
+
+    def test_summary_horizon_preserves_live_failures_and_fifo(self):
+        from collections import deque
+        from astermind.engine.compute.fast_mode.wave_windows import WaveWindows
+        from astermind.engine.compute.offline.summary import _CountOnly
+
+        def measure(compact):
+            data = scene("DS03", compute_mode="fast_mode")
+            data.update(requests=[], horizon_ns=100000)
+            cfg = SimulationConfig.model_validate(data)
+            topology = cfg.topology()
+            host = DeviceRuntimeHost(topology, cfg)
+            host.use_integer_keys()
+            host.log = _CountOnly()
+            network = DeviceCommunicationRuntime(host, topology)
+            comm = network.communication_policy
+            comm.loop.events = deque(maxlen=0)
+            comm.trace = _CountOnly()
+            comm.prepare_fast_frames()
+            d = host.request_driver = driver(host, network)
+            if compact:
+                comm.fast_frame.wave_windows = windows = WaveWindows(d)
+            order = []
+            def send(label, size, deadline=None):
+                def failed(error):
+                    event = comm.loop.current_event
+                    order.append((label, error.reason, event.sequence, event.priority, host.now.ticks))
+                comm.submit_transfer(label, "satA-gpu-0", "satB-gpu-0", size,
+                                     lambda: order.append((label, "ok")), failed, deadline_s=deadline)
+            try:
+                # A zero-byte acknowledgement is independent of startup
+                # latency and completes at the current tick.
+                send("early", 0)
+                send("left", 10000000)
+                host.push(host.end, 130, "external_callback", payload=lambda: order.append(("middle",)))
+                send("right", 10000000)
+                send("explicit", 10000000, Time.from_ns(50000))
+                if compact:
+                    self.assertEqual(windows.cleanup.reserved, 3)
+                    self.assertEqual(sum(q[1] == 130 for q in host.heap), 2)
+                host.run()
+                self.assertEqual([x[0] for x in order], ["early", "explicit", "left", "middle", "right"])
+                self.assertEqual(order[0], ("early", "ok"))
+                self.assertEqual([order[i][3] for i in (1, 2, 4)], [0, 100, 100])
+                self.assertFalse(comm.tasks or comm.active or comm.flows)
+                if compact:
+                    self.assertFalse(windows.cleanup.reserved)
+                return (order, host.log.count, host.sequence, next(comm.loop._sequence),
+                        comm.loop.pending_count, comm.trace.count, comm.generation)
+            finally:
+                network.close()
+                host.close()
+        self.assertEqual(measure(False), measure(True))
+
+    def test_interleaved_waves_match_full_allocator_across_interruptions(self):
+        expected = self.run_shared_collectives(False)
+        self.assertEqual(self.run_shared_collectives(True), expected)
+        # At the last arrival and one tick earlier, the last wave is still
+        # in flight. Test both restoration to native flows and cancellation.
+        finish = dict(expected[4])["gamma"]
+        for tick in (finish - 1, finish):
+            for cancel in (False, True):
+                with self.subTest(tick=tick, cancel=cancel):
+                    self.assertEqual(self.run_shared_collectives(False, tick, cancel),
+                                     self.run_shared_collectives(True, tick, cancel))
+        cut = finish // 10**9 - 100
+        lost = self.run_shared_collectives(False, outage=cut)
+        self.assertGreater(lost[-1], 0)
+        self.assertEqual(lost, self.run_shared_collectives(True, outage=cut))
+
+    def test_wave_serialization_preserves_competition_and_tail_arrivals(self):
+        rows = self.run_chain(False)[0]
+        # Inject new traffic at admission, during serialization and in flight.
+        by_kind = {k: [int(r["time_ticks"]) for r in rows if r["kind"] == k]
+                   for k in ("admit", "p2p_complete")}
+        tick = by_kind["admit"][13]
+        for interrupt in (None, tick, tick+1, by_kind["p2p_complete"][13]-1):
+            with self.subTest(interrupt=interrupt):
+                expected = self.run_chain(False, interrupt, sinks="both")
+                self.assertEqual(expected, self.run_chain(False, interrupt, sinks="both", waves=True))
+
+    def test_mixed_wave_across_capacity_changes(self):
+        for trace in (True, False):
+            options = dict(trace=trace, mixed=True, sinks="both", interrupt=Time.from_ns(7000).ticks)
+            self.assertEqual(self.run_chain(False, **options),
+                             self.run_chain(False, waves=True, **options))
+
+    def test_coarse_collective_stops_before_external_release(self):
+        options = dict(mixed=True, sinks="both")
+        self.assertEqual(self.run_chain(False, **options),
+                         self.run_chain(False, waves=True, **options))
+        rows = self.run_chain(False, mixed=True)[0]
+        # Late enough to have a calibrated suffix on the current frame.
+        arrivals = [int(r["time_ticks"]) for r in rows if r["kind"] == "p2p_complete"]
+        for tick in sorted(set(arrivals[-42:]))[::5]:
+            for offset in (-1, 0, 1):
+                with self.subTest(tick=tick, offset=offset):
+                    options["interrupt"] = tick + offset
+                    self.assertEqual(self.run_chain(False, **options),
+                                     self.run_chain(False, waves=True, **options))

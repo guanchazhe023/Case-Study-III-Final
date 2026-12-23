@@ -54,6 +54,14 @@ class SimulationConfig(ComputeModeConfig):
     # Explicit trace replay semantics. A declared parent is a candidate for
     # a local prefix, not a hard dependency on another turn's completion.
     fast_cell_local_history: bool = False
+    # Optional mathematical decode approximation in native Fast workers.
+    # Expert-parallel routing and network service are never approximated.
+    fast_approximate_decode: bool = False
+    # Fast inference has one bandwidth ledger per Cell. The global option
+    # is retained for paired experiments with the original shared network.
+    fast_isl_scope: Literal["cell", "global"] = "cell"
+    # Independent opt-in for shape projections of new, unchunked prompts.
+    fast_approximate_prefill: bool = False
     # Cell workers predict compute. Routing and event publication stay in Engine.
     compute_placement: Literal["auto", "cell", "engine"] = "auto"
     # Detail retains streaming delivery even on a request timeline.
@@ -125,6 +133,12 @@ class SimulationConfig(ComputeModeConfig):
 
     @model_validator(mode="after")
     def validate_ids(self):
+        if self.fast_approximate_prefill and (self.compute_mode != "fast_mode"
+                or self.timeline_granularity == "batch" or self.compute_placement == "engine"):
+            raise ValueError("approximate prefill requires Fast request workers")
+        if self.fast_approximate_decode and (self.compute_mode != "fast_mode"
+                or self.timeline_granularity == "batch" or self.compute_placement == "engine"):
+            raise ValueError("approximate decode requires Fast request workers")
         if self.fast_formation_distances_km and (
                 not self.fast_orbital_route_frames or self.fast_device_route_frames is not None
                 or not set(self.fast_formation_distances_km) <= set(self.physical_link_bindings.values())):
@@ -172,8 +186,8 @@ class SimulationConfig(ComputeModeConfig):
         if not self.cells:
             raise ValueError("at least one serving Cell required")
         if self.compute_mode == "fast_mode":
-            if self.migrations:
-                raise ValueError("fast_mode does not support KV migrations")
+            if self.migrations and self.fast_isl_scope != "cell":
+                raise ValueError("Fast KV migration requires separate inference bandwidth domains")
             portable_scene = any(cell.hardware_id in PORTABLE_BATCH_HARDWARE for cell in self.cells)
             for cell in self.cells:
                 if cell.detail_prediction_method is not None:

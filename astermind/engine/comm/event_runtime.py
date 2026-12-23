@@ -117,7 +117,9 @@ class RuntimeCommunication(CommunicationRouting):
         for identity,f in tuple(self.active.items()):
             rate=self.rates.get(identity,0.)
             sent=min(f['remaining'],rate*dt);f['remaining']-=sent;f['sent']+=sent
-            if sent and self.policy.trace_service:
+            if sent and self.policy.trace_service and self._discard_trace():
+                self.trace.count += 1
+            elif sent and self.policy.trace_service:
                 self.trace.append(dict(kind='service',id=identity,task=f['task'],attempt_id=f['attempt'],
                     start_ns=self.last_ns,end_ns=self.now_ns,start_ticks=str(self.last_time.ticks),
                     end_ticks=str(self.loop.now_s.ticks),application_bytes=sent,rate_gbps=rate*8,
@@ -128,6 +130,9 @@ class RuntimeCommunication(CommunicationRouting):
         for f in finished:
             self.active.pop(f['id'],None);f['state']='tail';attempt=f['attempt']
             self._later(f['budget']['tail'],lambda f=f,a=attempt:self._arrive(f,a),'comm:arrival')
+
+    def _discard_trace(self):
+        return self.fast_frame is not None and getattr(self.trace, "discard_rows", False) is True
 
     def _schedule_admission_rebalance(self):
         if self._admission_rebalance_pending:
@@ -153,8 +158,19 @@ class RuntimeCommunication(CommunicationRouting):
             if type(self.allocator) is not FlowAllocator:
                 demands = {i: dict(row) for i, row in demands.items()}
                 capacities = dict(capacities)
-            started=perf_counter();self.rates=self.allocator.rates(demands,capacities)
-            self.isl.publish(demands, self.rates)
+            started=perf_counter()
+            packed = None
+            if (self.fast_frame is not None and len(demands) >= 64
+                    and type(self.allocator) is FlowAllocator and "rates" not in vars(self.allocator)
+                    and type(self.isl) is ISLService and "publish" not in vars(self.isl)):
+                packed = self.fast_frame.allocate(self.allocator, demands, capacities)
+            if packed is None:
+                self.rates=self.allocator.rates(demands,capacities)
+                self.isl.publish(demands, self.rates)
+            else:
+                self.rates, usage = packed
+                self.isl.publish_usage(usage)
+                self.stats["sparse_allocations"] = self.stats.get("sparse_allocations", 0) + 1
             self.stats['allocation_wall_s']+=perf_counter()-started;self.stats['rate_allocations']+=1
         else:
             # Use the resource limit of each path in isolation. The original
@@ -162,7 +178,9 @@ class RuntimeCommunication(CommunicationRouting):
             self.rates = {identity: min(capacities[key] / coefficient
                                        for key, coefficient in demand.items())
                           for identity, demand in demands.items()}
-        if self.shared_bandwidth and self.policy.trace_service:
+        if self.shared_bandwidth and self.policy.trace_service and self._discard_trace():
+            self.trace.count += 1
+        elif self.shared_bandwidth and self.policy.trace_service:
             # Physical refresh replaces the capacity mapping. Between those
             # boundaries only flow rates change; share the immutable evidence
             # table instead of rebuilding every pool's label per allocation.
@@ -185,16 +203,28 @@ class RuntimeCommunication(CommunicationRouting):
         if not self._valid(f,attempt):return
         self.flows.pop(f['id']);f['state']='completed'
         self.delivery_paths[f['task']]=tuple(f['path'])
-        self.trace.append(dict(kind='p2p_complete',id=f['id'],task=f['task'],attempt_id=attempt,time_ns=self.now_ns))
+        if self._discard_trace():
+            self.trace.count += 1
+        else:
+            self.trace.append(dict(kind='p2p_complete',id=f['id'],task=f['task'],attempt_id=attempt,time_ns=self.now_ns))
         f['done']()
 
     def _attempt(self,f,initial_route=None):
         if f['task'] not in self.tasks:return
-        routes=self._refresh();started=perf_counter()
+        routes=self._refresh()
         first_hop=self.tasks[f['task']].get('first_hop')
+        frame = self.fast_frame
+        key = cached = None
+        if (frame is not None and initial_route is None and first_hop is None
+                and not self.tasks[f['task']].get('local_runtime') and f.get('wave_limit') is None):
+            key = frame.transfer_key(routes, self.policy, f)
+            if key is not None:
+                cached = frame.transfers.get(key)
+        started=perf_counter()
         try:
-            route = initial_route if initial_route is not None else routes.route(
-                f['source'], f['target'], f['size'], first_hop=first_hop)
+            route = cached[0] if cached else initial_route
+            if route is None:
+                route = routes.route(f['source'], f['target'], f['size'], first_hop=first_hop)
         except NoRouteError as error:
             if not getattr(routes.frame, 'can_wait_for_route', True):
                 self._later(0, lambda reason=str(error): self._fail(f['task'], reason),
@@ -208,16 +238,21 @@ class RuntimeCommunication(CommunicationRouting):
         f['path']=tuple(route['path'])
         self.stats['max_path_links']=max(self.stats['max_path_links'],len(route['resources']))
         same=routes.topology.devices[f['source']].satellite==routes.topology.devices[f['target']].satellite
-        if same and all(e['source_owner']==e['target_owner'] for e in routes.route_resources(route)):
+        if (cached and cached[1] is not None) or (not cached and same and all(
+                e['source_owner']==e['target_owner'] for e in routes.route_resources(route))):
             f['state']='local'
             details={}
             shared=False
-            if all(routes.topology.devices[n].kind=='gpu' for n in (f['source'],f['target'])):
+            if cached:
+                duration = cached[1]
+            elif all(routes.topology.devices[n].kind=='gpu' for n in (f['source'],f['target'])):
                 from astermind.engine.comm.intra_hierarchy import classify_participants
                 scope, hierarchy, _, _ = classify_participants(routes.frame, (f['source'], f['target']))
                 task_state = self.tasks[f['task']]
                 if not task_state.get('local_runtime'):
                     duration = legacy_p2p_ns(routes, route, f['size'], hierarchy)
+                    if key is not None:
+                        frame.remember(key, route, duration)
                 else:
                     effective = task_state.get('policy', self.policy)
                     cards = task_state.get('hardware_by_gpu', {})
@@ -230,11 +265,15 @@ class RuntimeCommunication(CommunicationRouting):
                                                      wave_rate_limit=plan_limit[1] if shared else None)
                     details['intra_profile']=effective.resolved_intra_profile.summary(custom=effective.intra_profile is not None)
             else:duration=8*f['size']/route['bandwidth_gbps']+route['latency_ns']
-            if self.policy.trace_service:
+            if self.policy.trace_service and self._discard_trace():
+                self.trace.count += 1
+            elif self.policy.trace_service:
                 self.trace.append(dict(kind='intra_service',id=f['id'],task=f['task'],path=route['path'],
                     bandwidth_gbps=route['bandwidth_gbps'],latency_ns=route['latency_ns'],duration_ns=duration,
                     intra_competition=shared,**details))
             self._later(duration,lambda:self._arrive(f,attempt),'comm:intra_complete');return
+        if key is not None and cached is None:
+            frame.remember(key, route)
         f['budget']=(self.isl.budget(routes,route,f['size'],self.policy,self.capacities)
                      if self.isl else path_budget(routes,route,f['size'],self.policy))
         if self.policy.trace_service:
@@ -248,9 +287,12 @@ class RuntimeCommunication(CommunicationRouting):
             if any(k not in self.capacities for k in f['budget']['demand']):
                 self._fail(f['task'],'missing shared capacity pool');return
             f['state']='sending';self.active[f['id']]=f
-            self.trace.append(dict(kind='admit',id=f['id'],task=f['task'],attempt_id=attempt,time_ns=self.now_ns,
-                path=f['budget']['path'],budgets=f['budget']['budgets'],startup_ns=f['budget']['startup'],
-                tail_ns=f['budget']['tail'],sampled_errors=False,ack_flows=False))
+            if self._discard_trace():
+                self.trace.count += 1
+            else:
+                self.trace.append(dict(kind='admit',id=f['id'],task=f['task'],attempt_id=attempt,time_ns=self.now_ns,
+                    path=f['budget']['path'],budgets=f['budget']['budgets'],startup_ns=f['budget']['startup'],
+                    tail_ns=f['budget']['tail'],sampled_errors=False,ack_flows=False))
             self._schedule_admission_rebalance()
         self._later(f['budget']['startup'],admit,'comm:admit')
 
@@ -268,6 +310,8 @@ class RuntimeCommunication(CommunicationRouting):
         if observed is not None and observed==self._observed_network_state:
             self.stats['coalesced_network_notifications']+=1
             return
+        if self.fast_frame is not None and self.fast_frame.wave_windows is not None:
+            self.fast_frame.wave_windows.restore(self)
         host = getattr(self.network, 'host', None)
         cache = getattr(host.net, '_path_route_cache', None) if host is not None else None
         if not self.shared_bandwidth and observed is not None and not (self.tasks or self.flows):
@@ -322,6 +366,10 @@ class RuntimeCommunication(CommunicationRouting):
         self.used_ids.add(identity)
         if deadline_s is not None:
             token=self.tasks[identity]
+            if horizon_cleanup and self.fast_frame is not None:
+                windows = self.fast_frame.wave_windows
+                if windows is not None and windows.cleanup.reserve(self, horizon, token):
+                    return
             def expire():
                 if self.tasks.get(identity) is token:self._fail(identity,'communication deadline exceeded')
             # The inclusive host horizon drains same-tick completions before cleanup.
@@ -363,7 +411,8 @@ class RuntimeCommunication(CommunicationRouting):
                                    plan.selection['hardware_by_gpu'], self.capacities)
         return current, local_routes, limits
 
-    def submit(self,operator,on_complete,on_failure=None,*,task_id=None,deadline_s=None,prepared=None):
+    def submit(self,operator,on_complete,on_failure=None,*,task_id=None,deadline_s=None,prepared=None,
+               _relay_release=None, _resume_wave=None):
         self.serial+=1;identity=task_id or f'communication-{self.serial}'
         self._register(identity,on_failure,deadline_s)
         try:
@@ -371,6 +420,8 @@ class RuntimeCommunication(CommunicationRouting):
             expand = self.fast_frame.plan if self.fast_frame is not None else plan_communication
             plan = prepared or expand(self.network, self.policy, operator, self.loop.now_s, routes=routes)
             task = self.tasks[identity]
+            if _relay_release is not None:
+                task["relay_slot"] = _relay_release
             task['policy'] = plan.policy
             if plan.local_runtime:
                 task.update(local_runtime=True, hardware_by_gpu=plan.selection['hardware_by_gpu'],
@@ -395,6 +446,13 @@ class RuntimeCommunication(CommunicationRouting):
                         pending-=1
                         if not pending:self._later(0,lambda:wave(index+1))
                     if not plan.local_runtime:
+                        windows = self.fast_frame.wave_windows if self.fast_frame is not None else None
+                        # A normal caller can submit another transfer at this
+                        # same tick. Only a standalone relay release may give
+                        # its first send the continuation's lookahead.
+                        if (windows is not None and (index or _relay_release)
+                                and windows.replay(self, plan.waves, index, identity, wave)):
+                            return
                         for route, size in plan.waves[index]:
                             self._p2p(identity, route['path'][0], route['path'][-1], size, arrived)
                         return
@@ -413,7 +471,11 @@ class RuntimeCommunication(CommunicationRouting):
                             if identity not in self.tasks:
                                 raise
                             self._fail(identity,error)
-                if plan.startup_ns:
+                if _resume_wave is not None:
+                    # A verified calendar cut leaves the operator in flight.
+                    # Its outstanding arrivals resume this same native closure.
+                    _resume_wave.append(wave)
+                elif plan.startup_ns:
                     self.trace.append(dict(kind='collective_startup', id=identity,
                                            duration_ns=plan.startup_ns,
                                            by_scope_us=plan.selection['startup_us_by_scope']))
@@ -448,6 +510,8 @@ class RuntimeCommunication(CommunicationRouting):
         return identity
 
     def close(self):
+        if self.fast_frame is not None and self.fast_frame.wave_windows is not None:
+            self.fast_frame.wave_windows.pending.clear()
         if self.isl:
             self.isl.publish({}, {})
         self.closed=True;self.active.clear();self.flows.clear();self.tasks.clear();self.generation+=1

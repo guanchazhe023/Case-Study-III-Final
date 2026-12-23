@@ -28,6 +28,27 @@ from src.serving.deployment.deployment_config import (
 from .workload_graph import WorkloadEdge, WorkloadGraph, WorkloadKind, WorkloadNode, _workload_node_field_updates, _workload_node_field_updates_read, _node_update_source_unchanged
 
 
+# Only a private Fast worker building dynamic inputs for a previously
+# validated full graph may request a subset. Other traces keep every layer.
+_input_layers = ContextVar("trace_input_layers", default=None)
+
+
+def decoder_layers(first, end):
+    selected = _input_layers.get()
+    if selected is None:
+        return range(first, end)
+    return (i for i in range(first, end) if i in selected)
+
+
+@contextmanager
+def trace_layer_inputs(selected):
+    token = _input_layers.set(selected)
+    try:
+        yield
+    finally:
+        _input_layers.reset(token)
+
+
 def _frame_rebinding(value, prefix, view_counter, bound_names, collective_prefixes=()):
     """Compile binding leaves without a recursive closure retaining its frame."""
     if isinstance(value, str):

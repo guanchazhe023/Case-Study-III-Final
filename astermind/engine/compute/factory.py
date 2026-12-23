@@ -464,8 +464,12 @@ def _fast_vllm030_with_byte_budget(config, pool_name, model, hardware, requested
         from src.serving.backend.vllm_scheduler_process import VLLM030SchedulerProcess
 
         # Verify the native allocator before the session worker enables its block hash cache.
+        # The hybrid source consumes the Scheduler's actual token IDs, MLA
+        # page offsets and per-layer recurrent slots on every step. Request
+        # them from the allocator that owns those pages, including under PP.
         control = VLLM030SchedulerProcess(
-            replace(settings, enable_prefix_caching=False), session_storage=True, **options,
+            replace(settings, enable_prefix_caching=False), session_storage=True,
+            export_k3_session_state=k3, **options,
         )
         try:
             return VLLMBackend(control.backend_config, control)

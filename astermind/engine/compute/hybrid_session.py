@@ -104,6 +104,28 @@ def start_hybrid_k3_session(native, model, requested, pool, role, budgets, layou
 
 
 class NativeGroupedSessionControl(StorageControlPlane):
+    def fast_decode_pages(self, step):
+        """Expose only length-only, non-recurrent native attention groups.
+
+        Unlike a single full-attention cache, these lists need not be
+        append-only. They are valid for a single scheduler decision only.
+        """
+        if (type(self) is not NativeGroupedSessionControl
+                or not getattr(self, "_omit_record_history", False)
+                or step.model_source_inputs is not None
+                or step.embedding_token_ids is not None
+                or step.embedding_token_source is not None):
+            return ()
+        from vllm.v1.core.single_type_kv_cache_manager import (
+            FullAttentionManager, SlidingWindowManager,
+        )
+        groups = self.scheduler.kv_cache_manager.coordinator.single_type_managers
+        if any(type(m) not in (FullAttentionManager, SlidingWindowManager)
+               or m.block_size <= 0 or m.dcp_world_size != 1 or m.pcp_world_size != 1
+               for m in groups):
+            return ()
+        return groups
+
     def _prefix_hash_block_size(self):
         return self.scheduler.hash_block_size
 

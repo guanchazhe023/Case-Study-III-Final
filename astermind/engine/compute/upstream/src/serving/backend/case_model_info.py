@@ -112,9 +112,16 @@ def start(root, cells, identities, share_imports=False):
     hashes = {identities[c.id]["files"]["model"]["sha256"] for c in cells}
     if len(hashes) != 1:
         return None
-    arch = json.loads((root / cells[0].model).read_bytes()).get("architectures")
-    if arch not in (["Qwen3ForCausalLM"], ["Qwen3MoeForCausalLM"], ["LlamaForCausalLM"],
-                    ["DeepseekV3ForCausalLM"], ["KimiK3ForConditionalGeneration"]):
+    # Use the same schema and provenance checks as the serving runtime.
+    # Inspect the container's registered class, not a nested text decoder.
+    from src.serving.workload.model_config import load_model_config
+    model_path = root / cells[0].model
+    try:
+        load_model_config(model_path)
+    except (TypeError, KeyError, ValueError):
+        return None
+    arch = json.loads(model_path.read_bytes()).get("architectures")
+    if not isinstance(arch, list) or len(arch) != 1 or not isinstance(arch[0], str):
         return None
     automatic = share_imports is None
     if automatic:

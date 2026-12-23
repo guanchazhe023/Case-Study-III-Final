@@ -555,7 +555,8 @@ class Simulation:
             elif self.config.compute_placement == "cell":
                 raise ValueError("Cell compute requires a colocated native scheduler")
 
-    def run(self):
+    def run(self, *, drain=False):
+        """Drain a finite Fast workload, keeping the topology end as a hard safety limit."""
         from astermind.engine.cell_events import ARRIVAL
 
         started = time.perf_counter()
@@ -563,6 +564,19 @@ class Simulation:
         # any arrival can mutate a scheduler or post a paired continuation.
         from .request_driver import REPLAY, RequestDriver, select_request_paths
         paths = select_request_paths(self)
+        if not paths and self.host.cell_isl:
+            # Batch listeners, explicit KV migration and non-worker backends
+            # keep their existing timeline. Give each executor a dedicated
+            # allocator there too. CellTransferExecutor retains the global one.
+            from .comm.event_runtime import RuntimeCommunication
+            main = self.network.communication_policy
+            if type(main) is RuntimeCommunication:
+                for key, executor in self.executors.items():
+                    if len({p.satellite_id for p in executor.placements.values()}) > 1:
+                        runtime = RuntimeCommunication(main.network, self.loop, main.policy)
+                        self.host.inference_networks[key] = executor.comm = runtime
+        if drain and self.config.compute_mode != "fast_mode":
+            raise ValueError("drain requires a Fast workload")
         if paths and self.share_cpu_imports and self.cell_init_workers > 1:
             from .startup import bind_request_workers
             bind_request_workers(self.cells, paths, self.cell_init_workers)
@@ -596,8 +610,8 @@ class Simulation:
                     f"orbit:{at}",
                     lambda positions=positions: self.positions.update(positions),
                 )
-        if horizon_ns is None and not self.config.migrations:
-            self.host.run(stop_when=lambda: self._remaining_requests == 0)
+        if drain or (horizon_ns is None and not self.config.migrations):
+            self.host.run(stop_when=lambda: self._remaining_requests == 0 and not self.migrations._cleanup)
         else:
             self.host.run()
         self.migrations.close()
@@ -646,6 +660,7 @@ class Simulation:
             "final_positions_itrs_km": self.positions,
             "measurement": {
                 "timeline_granularity": "request" if self.request_driver else "batch",
+                "isl_scope": "cell" if self.host.cell_isl else "global",
                 "compute_mode": "fast_mode" if self.config.compute_mode == "fast_mode" else "detail_mode",
                 "output_delivery": "on_completion" if self.request_driver and self.request_driver.deliver_on_completion else self.config.output_delivery,
                 "request_execution": dict(self.request_driver.counts) if self.request_driver else None,
@@ -689,6 +704,8 @@ class Simulation:
                 cleanup.callback(self.physical.close)
             if self.host is not None:
                 cleanup.callback(self.host.close)
+                for runtime in self.host.inference_networks.values():
+                    cleanup.callback(runtime.close)
             if self.request_driver:
                 cleanup.callback(self.request_driver.close)
             for cell in self.cells.values():

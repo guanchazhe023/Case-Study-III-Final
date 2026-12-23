@@ -15,6 +15,30 @@ from src.serving.backend import case_model_info as info
 
 
 class FastStartupTests(TestCase):
+    def test_fast_session_requests_hybrid_coordinates_only_for_hybrid_budget(self):
+        from dataclasses import replace
+        from astermind.engine.compute import factory
+        from tests.unit.runtime.test_fast_programs import configuration
+        from src.serving.backend import vllm_scheduler_process
+
+        for hybrid in (False, True):
+            cfg = replace(configuration("kimi-k3" if hybrid else "qwen3-8b", tp=1, pp=2),
+                          compute_mode="fast_mode", enable_prefix_caching=True,
+                          kv_block_size_tokens=40960 if hybrid else 16)
+            requested = None if hybrid else factory.VLLMSchedulerConfig(
+                model="dense", pipeline_parallel_size=2, scheduler_version="0.30.0")
+            with self.subTest(hybrid=hybrid), patch.dict(os.environ, {
+                    "ORBITServe_VLLM030_PYTHON": sys.executable, "ORBITServe_VLLM030_SOURCE": str(ROOT)
+            }), patch.object(factory, "vllm030_byte_budget",
+                             return_value=((1024, 1024), 90, (1, 1), ("BLHNC",), hybrid)), \
+                    patch.object(vllm_scheduler_process, "VLLM030SchedulerProcess") as worker, \
+                    patch.object(factory, "VLLMBackend") as backend:
+                factory._fast_vllm030_with_byte_budget(cfg, "main", None, None, requested)
+                self.assertIs(worker.call_args.kwargs["session_storage"], True)
+                self.assertIs(worker.call_args.kwargs["export_k3_session_state"], hybrid)
+                self.assertFalse(worker.call_args.args[0].enable_prefix_caching)
+                self.assertIs(backend.call_args.args[1], worker.return_value)
+
     def test_template_key_ignores_only_ephemeral_directory(self):
         from src.serving.backend.case_fork import template_inputs
         from src.serving.backend.vllm import VLLMSchedulerConfig
@@ -78,6 +102,18 @@ class FastStartupTests(TestCase):
                              (expected, str((ROOT / self.cells[1].hardware).resolve())))
             info.start(ROOT, self.cells, self.ids, False)
             self.assertEqual(factory.call_args.kwargs["hardware_files"], ())
+
+    def test_preload_uses_the_validated_config_container(self):
+        import json
+        with patch.object(info, "CaseModelInfo") as factory:
+            for model in ("glm-5.3", "deepseek-v4-pro", "deepseek-v4-flash",
+                          "kimi-k2.6", "deepseek-v3", "qwen3-32b"):
+                with self.subTest(model=model):
+                    for cell in self.cells:
+                        cell.model = f"configs/model/{model}.json"
+                    expected = json.loads((ROOT / cell.model).read_bytes())["architectures"][0]
+                    self.assertIs(info.start(ROOT, self.cells, self.ids, True), factory.return_value)
+                    self.assertEqual(factory.call_args.args[3], expected)
 
     def test_parallel_cases_and_failed_creation_restore_context(self):
         a, b = self.start_case(), self.start_case()

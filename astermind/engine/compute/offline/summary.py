@@ -28,6 +28,18 @@ class _CountOnly(list):
         if self.observe is not None:
             self.observe(row)
 
+    @property
+    def discard_rows(self):
+        return type(self) is _CountOnly and self.observe is None and "append" not in vars(self)
+
+    def insert_run(self, event, count):
+        # No record is retained or fabricated. Observers need every append.
+        if self.observe is not None:
+            raise RuntimeError("cannot skip observed rows")
+        self.count += count
+
+    repeat_callback = insert_run
+
 
 def count_step(step, tokens, hits, content, counts):
     for request in step.schedule.requests:
@@ -51,36 +63,45 @@ class FastSummary:
 
     @classmethod
     def for_offline(cls, simulation, *, keep_hops=False, cache_estimates=False,
-                    compress_trace=False):
+                    compress_trace=False, count_communication_events=False):
         """Opt into request-level output. Never infer geometry or session semantics.
 
         Choose safe transport optimizations per Cell. Keep the original
         network path in deployments without an orbital reader. Set keep_hops
         for individual hop observations (still no operator/batch history).
+        count_communication_events keeps the logical row count in omitted_rows
+        instead of retaining the per-flow trace. Request results remain intact.
         """
         if cache_estimates:
             raise ValueError("Batch estimate caching was removed with the old Fast predictor")
+        if compress_trace and count_communication_events:
+            raise ValueError("Choose either trace compression or communication event counting")
         if simulation.host.controller is not None:
             raise ValueError("offline summaries require no live controller")
         policy = simulation.network.communication_policy
-        if compress_trace:
+        if compress_trace or count_communication_events:
             from astermind.engine.comm.event_runtime import TickTrace
             if type(policy.trace) is not TickTrace or policy.trace:
-                raise ValueError("Trace compression requires an empty native TickTrace")
+                raise ValueError("Offline trace options require an empty native TickTrace")
         orbital = (getattr(policy, "static_timing", False)
                    and getattr(policy, "request_routes", None) is not None)
+        # Native export/import listeners need every real batch boundary.
+        migration = bool(simulation.config.migrations)
         summary = cls(simulation, compact_network=bool(orbital and not keep_hops),
-                      compact_history=True, pair_steps=True, overlap_cells=True)
+                      compact_history=not migration, pair_steps=not migration, overlap_cells=not migration)
         if compress_trace:
             policy.trace = _PackedTickTrace(policy.trace.loop)
+        if count_communication_events:
+            policy.trace = summary.sinks["communication_events"] = _CountOnly()
         return summary
 
     def __init__(self, simulation, *, on_step=None, compact_network=False, pair_steps=False, overlap_cells=False,
                  compact_history=False):
-        if (simulation.config.compute_mode != "fast_mode" or simulation.config.migrations
+        if (simulation.config.compute_mode != "fast_mode"
+                or (simulation.config.migrations and (pair_steps or overlap_cells or compact_history))
                 or simulation.loop.now_s or any(cell.deployment != "colocated"
                                                for cell in simulation.config.cells)):
-            raise ValueError("summary requires a fresh colocated Fast simulation without migrations")
+            raise ValueError("summary requires fresh colocated Fast Cells and unpaired migration boundaries")
         if isinstance(simulation.outputs, _CountOnly) or simulation.outputs:
             raise ValueError("summary may only be attached once before execution")
         # Validate optional features before altering the simulation.
@@ -172,6 +193,24 @@ class FastSummary:
             simulation.loop.events.count_only = True
             simulation._stream_arrivals = True
         for key, cell in simulation.cells.items():
+            # Auto placement can keep the native rank schedulers and execute
+            # their shared plan in the Engine. Only opt into per-step pricing
+            # when both workload phases explicitly permit approximation.
+            plans = getattr(getattr(cell, "execution", None), "fast_plans", None)
+            if (plans is not None and simulation.config.fast_approximate_prefill
+                    and simulation.config.fast_approximate_decode):
+                plans.sample_full_plan = True
+                executor = simulation.executors[key]
+                if (simulation.config.compute_placement == "auto"
+                        and simulation.config.timeline_granularity == "auto"
+                        and on_step is None and not simulation.config.migrations
+                        and not simulation.executor.boundary_listeners
+                        and not executor._on_batch_complete and not hasattr(executor, "prepare_batch")):
+                    from ..fast_mode.coordinated import CoordinatedPlans
+                    owners = {(p.pool_name, p.rank): p.satellite_id for p in executor.placements.values()}
+                    plans.coordinated = CoordinatedPlans(cell.execution, owners)
+                    executor.prepare_batch = plans.coordinated.prepare
+                    executor.fast_summary = True
             bind(cell, "steps", key + ".steps", step)
             bind(cell, "load_history", key + ".load_history", load)
             bind(simulation.executors[key], "records", key + ".batches", batch)

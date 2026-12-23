@@ -59,10 +59,36 @@ def prepare_scheduled_step(execution, step, source_prompt_lengths):
         execution.runtime_inputs = replace(
             runtime, symbolic_source_prompt_lengths_by_request=prompt_lengths,
         )
+        # A fresh dense DSA prompt is only valid up to the indexer's top-k.
+        # Cached or longer prompts require the native sparse caller.
+        if (getattr(execution, "fast_plans", None) is not None
+                and execution.model.attention_layout == "dsa_mla"
+                and runtime.glm_prefill_attention_source is None
+                and any(r.phase == "prefill" and (r.computed_tokens or
+                        r.scheduled_tokens > execution.model.index_topk) for r in step.schedule.requests)):
+            execution.runtime_inputs = replace(execution.runtime_inputs,
+                                               glm_prefill_attention_source="force_sparse_mqa")
     try:
         fast = getattr(execution, "fast_plans", None)
+        if fast is not None and execution.model.num_experts and step.schedule.token_count >= 16:
+            from .fast_mode.step_routing import group_trace_inputs
+            execution.runtime_inputs = group_trace_inputs(execution.runtime_inputs, execution, step.schedule)
         if fast is not None and execution._lowering_memo is not None:
             with execution._lowering_memo.step():
+                if (execution.model.model_type == "deepseek_v3" and fast.programs.approximate_prefill
+                        and step.model_source_inputs is None):
+                    contexts = [row.computed_tokens for row in step.schedule.requests
+                                if row.scheduled_tokens > 1]
+                    if 0 in contexts and any(contexts):
+                        from src.serving.workload.traced_deepseek_v3 import allow_empty_prefill_context
+                        token = allow_empty_prefill_context.set(True)
+                        try:
+                            plan = execution.prepare_step(
+                                step.schedule, kv_cache_events=step.kv_cache_events, **source_inputs)
+                            fast.stats["mixed_context_prefill_steps"] += 1
+                            return plan
+                        finally:
+                            allow_empty_prefill_context.reset(token)
                 return execution.prepare_step(step.schedule, kv_cache_events=step.kv_cache_events, **source_inputs)
         return execution.prepare_step(step.schedule, kv_cache_events=step.kv_cache_events, **source_inputs)
     finally:
@@ -200,12 +226,11 @@ def _runtime_inputs(config, model, *, portable_fp8=False):
     if (config.compute_mode == "fast_mode" and config.scheduler_adapter == "vllm_0_30"
             and config.hardware_id == "nvidia_h200" and model.model_type == "glm_moe_dsa" and model.weight_dtype == "fp8"
             and config.data_parallel_size == 1):
-        from src.serving.workload.model_config import GLM_MOE_DSA_5_3_CONFIG_SHA256
-        if model.config_sha256 == GLM_MOE_DSA_5_3_CONFIG_SHA256:
-            ranks = config.tensor_parallel_size * config.pipeline_parallel_size
-            return replace(runtime, symbolic_forward_source="vllm_0_30_v32_fp8_sync_explicit_allreduce",
-                           glm_indexer_selection_source="declared_causal_topk",
-                           symbolic_workspace_initial_capacity_bytes=(0,) * ranks)
+        # Let the validated deployment select its native FP8 source. Every
+        # physical rank starts with a cold workspace, regardless of checkpoint.
+        ranks = config.tensor_parallel_size * config.pipeline_parallel_size
+        return replace(runtime, glm_indexer_selection_source="declared_causal_topk",
+                       symbolic_workspace_initial_capacity_bytes=(0,) * ranks)
     if (model.model_type == "glm_moe_dsa" and config.hardware_id == "nvidia_a800"
             and config.pipeline_parallel_size == 4):
         # Declare a cold source workspace for every rank in this new Cell.
@@ -270,14 +295,27 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
         if documents is not None:
             # HWSpec deep-copies dictionary inputs and validates every instance.
             hardware_path = documents.load(hardware_path)
-    hardware = HWSpec(hardware_path)
+    if fast_mode and config.hardware_id == "nvidia_h200" and model.attention_layout != "standard_gqa":
+        from .fast_mode.causal_mla import FastMLAHardware
+        hardware = FastMLAHardware(hardware_path)
+    else:
+        hardware = HWSpec(hardware_path)
     if hardware.hardware_id != config.hardware_id:
         raise ValueError("Cell hardware_id does not match the selected hardware profile")
     parallel = ParallelConfig(data_parallel_size=config.data_parallel_size,
                               sequence_parallel_size=config.sequence_parallel_size, tensor_parallel_size=config.tensor_parallel_size,
                               pipeline_parallel_size=config.pipeline_parallel_size,
                               enable_expert_parallel=config.enable_expert_parallel)
-    _validate_batch_hardware(config, model, parallel)
+    # The Fast executor prices a native Mid-Layer graph. For unquantized
+    # BF16 sources use the same emitter, device contract and parallelism
+    # validation as Detail. A portable timing proxy is opt-in, never a
+    # fallback for a missing native kernel. Keep scheduler selection and
+    # all Cell storage controls on the original Fast configuration.
+    native_bf16 = (fast_mode and config.hardware_id in PORTABLE_BATCH_HARDWARE
+                    and model.compute_dtype == model.weight_dtype == "bf16"
+                    and config.fast_glm_dsa_score is None)
+    source_config = replace(config, compute_mode="midlayer") if native_bf16 else config
+    _validate_batch_hardware(source_config, model, parallel)
     vendor_kimi = (config.hardware_id in KIMI_VENDOR_PROJECTION_HARDWARE
                    and supports_portable_batch_kimi(config, model, parallel))
     portable_k3 = supports_portable_batch_k3(config, model, parallel)
@@ -341,7 +379,7 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
         model, deployment, {config.hardware_id: hardware}, "analytical_launch",
         # Fast compiles native Midlayer plans without replacing the predictors.
         "midlayer" if fast_mode else config.compute_mode,
-        _runtime_inputs(config, model, portable_fp8=portable_fp8), host_launch_profiles=host_profiles,
+        _runtime_inputs(source_config, model, portable_fp8=portable_fp8), host_launch_profiles=host_profiles,
         execution_mode=config.execution_mode,
         # Older explicit snapshots provide eager Host intervals with the device timeline.
         materialize_timeline_details=host_profiles is not None,
@@ -356,7 +394,7 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
             execution._lowering_memo = SlotLoweringMemo(execution.fast_plans.stats)
     if (not vendor_kimi and not portable_k3 and not portable_fp8 and config.fast_glm_dsa_score is None
             and not _uses_glm_batch_expert_program(config, model)
-            and not _uses_portable_qwen_program(config, model)):
+            and not _uses_portable_qwen_program(source_config, model)):
         validate_workload_emission_parallelism(deployment, model, allow_single_pool_tp2=True,
             allow_single_pool_ep2=True, allow_single_pool_tp1_pp=True, allow_single_pool_tp2_pp2=True,
             runtime_inputs=execution.runtime_inputs)

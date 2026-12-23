@@ -333,6 +333,26 @@ class FastDynamicTests(TestCase):
         with self.assertRaisesRegex(ValueError, "removed"):
             FastSummary.for_offline(NS(), cache_estimates=True)
 
+    def test_count_only_communication_is_explicit_and_exclusive(self):
+        from unittest.mock import patch
+        from astermind.engine.compute.offline.summary import FastSummary
+        from astermind.engine.comm.event_runtime import TickTrace
+        with self.assertRaisesRegex(ValueError, "either"):
+            FastSummary.for_offline(NS(), compress_trace=True, count_communication_events=True)
+        policy = NS(trace=TickTrace(None))
+        sim = NS(host=NS(controller=None), network=NS(communication_policy=policy),
+                 config=NS(migrations=()))
+        with patch.object(FastSummary, "__init__", lambda self, *a, **kw: setattr(self, "sinks", {})):
+            FastSummary.for_offline(sim)
+            self.assertIs(type(policy.trace), TickTrace)
+            result = FastSummary.for_offline(sim, count_communication_events=True)
+            policy.trace.append({"kind": "comm_plan"})
+            self.assertTrue(policy.trace.discard_rows)
+            self.assertEqual(result.sinks["communication_events"].count, 1)
+            self.assertEqual(list(policy.trace), [])
+            with self.assertRaisesRegex(ValueError, "empty native"):
+                FastSummary.for_offline(sim, count_communication_events=True)
+
     def test_compact_queue_does_not_infer_membership_from_count(self):
         from astermind.engine.compute.serving import ServingScheduler
         cell = object.__new__(ServingScheduler)

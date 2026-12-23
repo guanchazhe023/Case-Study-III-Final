@@ -109,15 +109,21 @@ class DetailCompute:
         from src.serving.kernel_lowering.execution_timeline import (
             _logical_schedule, _plan_schedule_inputs, call_reserved_resource_ids,
         )
-        if self.network and self.network.request_mode:
-            fast = getattr(self.execution, "fast_plans", None)
-            if fast is not None:
-                compiled = fast.programs.lookup(step)
-                if compiled is not None:
-                    return compiled
+        local = self.network and self.network.request_mode
+        fast = getattr(self.execution, "fast_plans", None) if local else None
+        if fast is not None:
+            if step.embedding_token_ids is None:
+                step = fast.programs.prediction_inputs(step)
+            compiled = fast.programs.lookup(step, self.requests)
+            if compiled is not None:
+                return compiled
         lengths = tuple(self.requests[r.request_id].input_tokens for r in step.schedule.requests)
+        if fast is not None:
+            bound = fast.programs.phase_plans.lookup(fast.programs, step, lengths, self.owners)
+            if bound is not None:
+                return bound
         plan = prepare_scheduled_step(self.execution, step, lengths)
-        if self.network and self.network.request_mode:
+        if local:
             # Same process: hand the original plan directly to RuntimeBatchExecutor.
             return plan
 

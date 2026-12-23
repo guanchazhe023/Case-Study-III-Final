@@ -17,10 +17,11 @@ and does not claim native0.27 equivalence.
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from src.kernel.hardware_spec import HWSpec
-from .traced_forward import ForwardCollectiveGroup, ForwardPipelineGroup, ForwardTrace
+from .traced_forward import ForwardCollectiveGroup, ForwardPipelineGroup, ForwardTrace, decoder_layers
 from .model_config import is_deepseek_v3_parallel_model_scope
 from .traced_models import (
     DeepseekV2MLAInput, DeepseekV2MLADecodeAttention, DeepseekV2MLP,
@@ -261,6 +262,11 @@ class DeepseekV3PrefillAttention(DeepseekV2MLAFreshPrefillAttention):
         self.o_proj = projection if group is None or not reduce_results else SymbolicRowParallelLinear(projection, group, collective)
 
 
+# Fast can use the shared MLA backend's empty-row mathematical program for
+# fresh requests packed alongside resumed chunks. Keep native tracing strict.
+allow_empty_prefill_context = ContextVar("v3_allow_empty_prefill_context", default=False)
+
+
 class DeepseekV3MixedAttention(DeepseekV2MLAMixedAttention):
     """Ordinary MLA decode prefix and prefill suffix share QKV/RoPE."""
 
@@ -279,7 +285,9 @@ class DeepseekV3MixedAttention(DeepseekV2MLAMixedAttention):
         for q, context in zip(q_lens[num_decodes:], context_lengths):
             offsets.append(slots[cursor] - context)
             cursor += q
-        if any(context_lengths) and any(length <= 0 for length in context_lengths):
+        if (any(context_lengths) and any(length <= 0 for length in context_lengths)
+                and not (source_version == "vllm_0_27_1" and allow_empty_prefill_context.get()
+                         and min(context_lengths) == 0)):
             raise NotImplementedError("V3 batched context source requires every prefill request to have a context")
         self.prefill = DeepseekV3PrefillAttention(trace, model, pool, prefix + ":prefill",
             layer_index=layer_index, group=group, collective=collective,
@@ -288,6 +296,8 @@ class DeepseekV3MixedAttention(DeepseekV2MLAMixedAttention):
             context_lengths=context_lengths if any(context_lengths) else (),
             context_offsets=tuple(offsets) if any(context_lengths) else (), context_chunk_rows=context_chunk_rows,
             source_version=source_version, reduce_results=reduce_results, fa3_hardware=fa3_hardware, fa3_length_inputs=fa3_length_inputs)
+        if any(context_lengths) and allow_empty_prefill_context.get():
+            self.prefill.prefill_backend.name_context_chunks = True
         self.decode = None
         if num_decodes:
             self.decode = DeepseekV3DecodeAttention(trace, model, pool, prefix + ":decode",
@@ -526,7 +536,7 @@ class DeepseekV3Model(Qwen3Model):
         self.layers = []
         if fa3_length_inputs is None and fa3_hardware is not None:
             fa3_length_inputs = {}
-        for layer in range(first, end):
+        for layer in decoder_layers(first, end):
             prefix = f"layer-{layer}"
             partial_attention = self.sequence_context is not None and model.layer_uses_moe(layer)
             cache = None if dummy_run else trace.tensor(prefix + ":kv-cache", (cache_capacity_tokens,

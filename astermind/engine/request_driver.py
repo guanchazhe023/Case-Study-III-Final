@@ -47,11 +47,14 @@ class RequestDriver:
         self.heap = []
         self.ready = {}
         self.idle_windows = None
+        self.cell_frames = None
         self.transfers = {}
         self.transfer_plans = {}
         self.arrivals, self.replies = defaultdict(list), defaultdict(list)
         self.counts = Counter()
         self.pool = None
+        self.group_outputs = False
+        self.idle_horizon = None
         self.summary = getattr(sim, "_fast_summary", None)
         public = GlobalTimeline(host=self)
         public.events = sim.loop.events
@@ -66,12 +69,31 @@ class RequestDriver:
         self.host.request_driver = self
         if sim.config.compute_mode == "fast_mode":
             from .comm.event_runtime import RuntimeCommunication
+            from .compute.offline.summary import _CountOnly
+            from .simulation import Simulation
+            self.group_outputs = (type(sim) is Simulation and sim.config.output_delivery == "first_then_rest"
+                                  and type(sim.outputs) is _CountOnly and sim.outputs.discard_rows
+                                  and getattr(sim.outputs, "count_only", False) and type(self.host.log) is _CountOnly
+                                  and self.host.log.discard_rows and "_output" not in vars(sim))
             policy = sim.network.communication_policy
             if type(policy) is RuntimeCommunication:
                 policy.prepare_fast_frames()
-                if policy.shared_bandwidth and self.host._integer_keys:
+                if policy.shared_bandwidth and getattr(sim.config, "fast_isl_scope", "cell") == "cell":
+                    from .compute.fast_mode.cell_isl import CellFrames
+                    self.cell_frames = CellFrames(policy, sim.cells)
+                    # These selectors read the host request count and the
+                    # physical graph. Neither inspects live KV allocations.
+                    # A real input always wakes its Cell at the arrival tick.
+                    if (self.group_outputs and self.summary and sim.config.fast_cell_local_history
+                            and sim.config.cell_selection in ("least_loaded_per_turn", "nearest_per_turn")
+                            and not sim.config.migrations and self.host.end is not None):
+                        self.idle_horizon = self.host.end
+                elif policy.shared_bandwidth and self.host._integer_keys:
                     from .compute.fast_mode.idle_windows import IdleWindows
+                    from .compute.fast_mode.wave_windows import WaveWindows
                     self.idle_windows = IdleWindows(policy)
+                    policy.fast_frame.wave_windows = WaveWindows(self)
+                    policy.fast_frame.plan_capacity = max(256, min(2048, 8*len(sim.cells)))
 
     @property
     def now(self):
@@ -142,6 +164,23 @@ class RequestDriver:
         if not cell._blocked and len(cell._requests) > len(cell._completed) + len(cell._failed):
             self.ready[cell.cell_id] = self.now
 
+    def _publish_output(self, output):
+        ids = getattr(output, "count_request_ids", None)
+        if ids is None:
+            self.host.push(output.produced_time_s, 31, "external_callback",
+                           payload=lambda: self.sim._output(output))
+            return
+
+        repetitions = getattr(output, "repetitions", 1)
+        def counted():
+            self.host.log.count += repetitions * len(ids)-1
+            self.sim.outputs.count += repetitions * sum(self.sim._attempt_current(rid, 0) for rid in ids)
+
+        # These consecutive same-priority callbacks have no side effects
+        # other than counters. Retain their reserved range of FIFO numbers.
+        self.host.push(output.produced_time_s, 31, "external_callback", payload=counted)
+        self.host.sequence += repetitions * len(ids)-1
+
     def _receive(self, key, packet):
         cell = self.sim.cells[key]
         self.counts["worker_calls"] += 1
@@ -159,14 +198,11 @@ class RequestDriver:
         if receipts:
             for receipt in receipts:
                 while index < len(outputs) and outputs[index].produced_time_s.ticks <= receipt[3]:
-                    output = outputs[index]
-                    self.host.push(output.produced_time_s, 31, "external_callback",
-                                   payload=lambda row=output: self.sim._output(row))
+                    self._publish_output(outputs[index])
                     index += 1
                 self.idle_windows.grants.schedule(self, key, receipt)
         for output in outputs[index:]:
-            self.host.push(output.produced_time_s, 31, "external_callback",
-                           payload=lambda row=output: self.sim._output(row))
+            self._publish_output(output)
         for result in packet["completed"]:
             self.emit(result.completion_time_s, DECODE, result.request_id,
                       lambda r=result: self._complete(cell, r), 2)
@@ -174,11 +210,13 @@ class RequestDriver:
             self.host.push(at, 31, "external_callback",
                            payload=lambda i=identity, op=operator: self._network(key, i, op))
         if packet.get("relay") is not None:
-            from .compute.fast_mode.relay import ActiveTransfers
+            from .compute.fast_mode.relay import ActiveTransfers, TransferUpdate
             tag, program, handle, step, tick, entry = packet["relay"]
             if key in self.transfers:
                 raise RuntimeError("Cell already has an active ISL graph")
             if program is not None:
+                if type(program) is TransferUpdate:
+                    program = program.expand(self.transfer_plans[key, program.reference])
                 if self.idle_windows is not None:
                     self.idle_windows.grants.replace(key, tag)
                 self.transfer_plans[key, tag] = program
@@ -237,7 +275,19 @@ class RequestDriver:
                 capacity = cfg.num_kv_blocks * cfg.kv_block_size_tokens * cfg.kv_bytes_per_token
             options = dict(capacity=capacity, storage=cell.storage_enabled,
                            max_model_len=cell.max_model_len, stream_outputs=not self.deliver_on_completion)
-            commands[key] = (at, boundary, self.arrivals.pop(key, ()), self.replies.pop(key, ()), options)
+            if getattr(self, "group_outputs", False):
+                options["group_outputs"] = True
+                if getattr(self, "idle_horizon", None) is not None:
+                    options["idle_horizon"] = self.idle_horizon
+            if getattr(getattr(self.sim, "config", None), "fast_approximate_decode", False):
+                options["approximate_decode"] = True
+            if getattr(getattr(self.sim, "config", None), "fast_approximate_prefill", False):
+                options["approximate_prefill"] = True
+            inputs = self.arrivals.pop(key, ())
+            replies = self.replies.pop(key, ())
+            if getattr(self, "cell_frames", None) is not None:
+                replies = self.cell_frames.attach(key, options, replies)
+            commands[key] = (at, boundary, inputs, replies, options)
         if self.idle_windows is not None and len(order) == 1 and commands:
             key = order[0]
             at, limit, inputs, replies, options = commands[key]

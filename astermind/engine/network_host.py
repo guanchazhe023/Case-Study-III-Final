@@ -31,9 +31,11 @@ class DeviceRuntimeHost(_EventEngine):
             network.bind_formation_distances(config, topology)
         self.orbital_frames = getattr(config, "fast_orbital_route_frames", None)
         self.fast_mode = getattr(config, "compute_mode", None) == "fast_mode"
-        # One allocator for ingress, egress and every Cell's PP traffic.
-        # Offline frame tables explicitly model independent transfers.
-        self.shared_links = self.orbital_frames is None
+        # Prepared route tables describe supply. In split mode all Gateway
+        # and migration transfers still share a live bandwidth allocator.
+        self.cell_isl = self.fast_mode and getattr(config, "fast_isl_scope", "cell") == "cell"
+        self.shared_links = self.cell_isl or self.orbital_frames is None
+        self.inference_networks = {}
         if (device_frames := getattr(config, "fast_device_route_frames", None)) is not None:
             from astermind.engine.state.prepared_route_frames import PreparedRouteFrames
 
@@ -77,6 +79,9 @@ class DeviceRuntimeHost(_EventEngine):
         policy = getattr(self, "communication_policy", None)
         if policy is not None:
             policy.network_changed()
+        for runtime in self.inference_networks.values():
+            if runtime.tasks:
+                runtime.network_changed()
 
 
 class DeviceCommunicationRuntime(RuntimeCellNetwork):
@@ -86,7 +91,7 @@ class DeviceCommunicationRuntime(RuntimeCellNetwork):
         from astermind.engine.comm.target_network import TargetNetworkFrames
         from astermind.engine.comm.event_runtime import RuntimeCommunication
         frames = TargetNetworkFrames(self)
-        if host.orbital_frames is not None:
+        if host.orbital_frames is not None and not getattr(host, "cell_isl", False):
             from astermind.engine.comm.legacy_orbital_routes import OrbitalRequestRouting
             from astermind.engine.comm.static_runtime import StaticCommunication
 
@@ -129,7 +134,7 @@ class DeviceCommunicationRuntime(RuntimeCellNetwork):
         def begin():
             if request.id not in self.pending:
                 return
-            if self.host.orbital_frames is not None:
+            if getattr(self.communication_policy, "static_timing", False):
                 self.communication_policy.submit_transfer(request.id, request.source, request.target,
                     request.size_bytes, finish, finish,
                     stage=request.operation if request.operation in

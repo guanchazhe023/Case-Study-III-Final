@@ -1,7 +1,7 @@
 """Bounded, case-local preparation for the Fast request timeline.
 
-A plan describes waves and endpoints. The runtime still selects the actual
-route, admits each flow, and allocates capacity against all active traffic.
+A plan describes waves and endpoints. Only deterministic routes within the
+same fixed frame may be reused. Live flows always acquire capacity together.
 """
 from astermind.engine.clock import Time
 from .operator import CommunicationOperator
@@ -14,14 +14,57 @@ class FastFrame:
     def __init__(self):
         self.routes = self.policy = None
         self.plans = {}
+        self.plan_capacity = 256
         self.budgets = {}
+        self.transfers = {}
         self.delays = {}
+        self.wave_windows = None
+        self.path_allocation = None
+
+    def allocate(self, allocator, demands, capacities):
+        if self.path_allocation is None:
+            from .fast_allocation import PathAllocation
+            self.path_allocation = PathAllocation(allocator)
+        return self.path_allocation.solve(demands, capacities)
 
     def _bind(self, routes, policy):
         if routes is not self.routes or policy is not self.policy:
             self.routes, self.policy = routes, policy
             self.plans.clear()
             self.budgets.clear()
+            self.transfers.clear()
+
+    def transfer_key(self, routes, policy, flow):
+        """Immutable path data for a GPU pair, direction and payload.
+
+        Only paths proven to remain on one satellite can retain a duration.
+        Other paths re-enter ISLService and the live allocator on every use.
+        """
+        self._bind(routes, policy)
+        if (type(routes) is not TargetRoutes or routes.frame.expand is not None
+                or routes.routing_policy not in ("min_hops", "min_propagation")):
+            return None
+        a, b = flow['source'], flow['target']
+        devices = routes.topology.devices
+        if a in devices and b in devices and devices[a].kind == devices[b].kind == 'gpu':
+            return a, b, flow['size'], routes.routing_policy
+        return None
+
+    def remember(self, key, route, local_ns=None):
+        if len(self.transfers) >= 8192:
+            self.transfers.clear()
+        self.transfers[key] = route, local_ns
+
+    def known_collective(self, fields):
+        """Same semantic key as plan(), with no planner side effects."""
+        op, algorithm, ranks, size, semantics, order, reduction, partition, matrix, cell = fields
+        if matrix or type(size) is not int:
+            return None
+        try:
+            return self.plans.get((cell, op, algorithm, ranks, size, semantics, order, reduction, partition))
+        except TypeError:
+            # Mutable adapter fields use the normal planner, as in plan().
+            return None
 
     def plan(self, network, policy, op, now, routes):
         self._bind(routes, policy)
@@ -44,7 +87,7 @@ class FastFrame:
             if (not plan.local_runtime and plan.waves and plan.selection["scope"] == "inter_satellite"
                     and not plan.startup_ns and len(plan.waves) <= 256
                     and len(op.participants) <= 32):
-                if len(self.plans) >= 256:
+                if len(self.plans) >= self.plan_capacity:
                     self.plans.clear()
                 self.plans[key] = plan
             return plan

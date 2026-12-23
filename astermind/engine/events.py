@@ -71,9 +71,12 @@ class _EventEngine:
                 policy = getattr(self, 'communication_policy', None)
                 if policy is not None:
                     policy.network_changed()
+                for runtime in getattr(self, "inference_networks", {}).values():
+                    if runtime.tasks:
+                        runtime.network_changed()
                 continue
             getattr(self, 'on_' + kind)(None, payload)
-        if self.end is not None:
+        if self.end is not None and (stop_when is None or not stop_when()):
             self.now = self.end
         if self.controller:
             self.controller.finished(self)

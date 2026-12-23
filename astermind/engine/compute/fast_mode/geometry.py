@@ -7,6 +7,13 @@ from src.kernel.kernel_spec import KernelKind
 from .native import pack
 
 
+def row_region(n):
+    """Large kernels may change launch geometry at an aligned row boundary."""
+    if n < 128:
+        return None
+    return (n - 1) // 128, min(128, n & -n) if n % 16 == 0 else 0
+
+
 def decode_key(key):
     """Dense single-token rows. Keep short contexts and split boundaries distinct."""
     pool, rows, routing, ids = key
@@ -78,7 +85,7 @@ def projection_key(step):
     # Aligned matrix rows may take an entirely different physical path.
     # Guard the *combined* M dimension too, including decode rows.
     def alignment(n):
-        return n % 16 == 0, n % 128 == 0
+        return n % 16 == 0, row_region(n)
     return step.schedule.pool_name, alignment(step.schedule.token_count), tuple(
         (r.phase, r.data_parallel_rank, _query_tile(r.scheduled_tokens),
          alignment(r.scheduled_tokens), r.computed_tokens)

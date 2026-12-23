@@ -11,10 +11,21 @@ from itertools import count
 from astermind.engine.clock import Time
 from astermind.engine.comm.flow_allocator import FlowAllocator
 from astermind.engine.comm.target_network import TargetRoutes
+from astermind.engine.compute.offline.summary import _CountOnly
 from .event_records import InterleavedRecords, Occurrence
 from .ordered_waves import OrderedWaves
 from .grants import EngineGrants
 from .relay import transfer_fields
+
+
+def _position(log):
+    return log.count if type(log) is _CountOnly else len(log)
+
+
+def _runs(log, trace):
+    if type(log) is _CountOnly or isinstance(log, InterleavedRecords):
+        return log
+    return InterleavedRecords(log, trace)
 
 
 @dataclass(slots=True)
@@ -26,8 +37,8 @@ class IsolatedOperator:
     flows: int
     allocations: int
     path: tuple
-    host_ticks: tuple
-    rows: tuple
+    host_ticks: tuple | range
+    rows: tuple | range
 
 
 class IdleWindows:
@@ -40,16 +51,32 @@ class IdleWindows:
 
     def available(self):
         c = self.comm
-        return (not c.tasks and not c.active and not c.flows and not c.closed
+        return (not c.active and not c.closed
                 and not c._admission_rebalance_pending and type(c.allocator) is FlowAllocator
                 and "rates" not in vars(c.allocator) and not c.isl.usage
                 and type(c.routes) is TargetRoutes and c.routes.frame.expand is None
                 and c.routes.routing_policy in ("min_hops", "min_propagation")
-                and c._frame_version == c._network_version())
+                and c._frame_version == c._network_version()
+                and self._idle_or_waiting(c))
+
+    @staticmethod
+    def _idle_or_waiting(c):
+        if not c.flows:
+            return not c.tasks
+        # A disconnected route is retried by network_changed, not by the
+        # allocator. Preserve all live tasks and stop before any callback.
+        waiting = set()
+        for flow in c.flows.values():
+            if flow["state"] != "waiting":
+                return False
+            waiting.add(flow["task"])
+        return waiting == c.tasks.keys()
 
     def observe(self, driver, fields, identity, callback):
         c, host = self.comm, driver.host
         if not self.available() or driver.ready:
+            return callback
+        if any(isinstance(log, _CountOnly) and not log.discard_rows for log in (host.log, c.trace)):
             return callback
         if self.routes is not c.routes:
             self.samples.clear()
@@ -67,28 +94,33 @@ class IdleWindows:
         bound = min(bounds, default=None)
         if bound is not None and bound <= start:
             return callback
-        seq, log, trace = host.sequence, len(host.log) - 1, len(c.trace)
+        seq, log, trace = host.sequence, _position(host.log) - 1, _position(c.trace)
         serial, generation = c.serial, c.generation
 
         def done(result):
             end = host.now.ticks
-            n = len(host.log) - log
+            n = _position(host.log) - log
+            rows = _position(c.trace) - trace
             # Besides the release itself, every callback must be accounted
             # for. A task may also have its normal horizon cleanup pending.
             if ((bound is None or end < bound) and end > start and self.routes is c.routes
-                    and self.available() and n <= 2048 and len(c.trace) - trace <= 2048
+                    and self.available() and 0 < n <= 2048 and 0 < rows <= 2048
                     and host.sequence - seq == n - 1 + int(c.network.horizon is not None)
                     and identity in c.delivery_paths and c.generation > generation):
-                records = tuple(c.trace[trace:])
-                events = tuple(host.log[log:])
+                # The offline sink counts every callback, but its list is
+                # intentionally empty. Retain only multiplicity for that sink.
+                records = () if type(c.trace) is _CountOnly else tuple(c.trace[trace:])
+                events = () if type(host.log) is _CountOnly else tuple(host.log[log:])
                 if (all(e["kind"] == "external_callback" and e["request_id"] is None for e in events)
-                        and records and records[0]["kind"] == "comm_plan"
+                        and (not records or records[0]["kind"] == "comm_plan")
                         and all(r["kind"] in ("admit", "allocation", "service", "p2p_complete",
                                               "intra_service") for r in records[1:])):
                     self.samples[fields] = IsolatedOperator(
                         start, serial, end - start, c.last_time.ticks - start,
                         c.serial - serial, c.generation - generation, c.delivery_paths[identity],
-                        tuple(int(e["time_ticks"]) for e in events), records)
+                        tuple(int(e["time_ticks"]) for e in events) or range(n), records or range(rows))
+                    c.trace = _runs(c.trace, True)
+                    host.log = _runs(host.log, False)
             callback(result)
         return done
 
@@ -126,7 +158,7 @@ class IdleWindows:
         at, _, first_slot = relay.events[0]
         if (first_slot <= 1 and len(relay.events) == 1 and at >= host.now.ticks
                 and relay.remaining == len(relay.plan.descriptors) - first_slot
-                and isinstance(c.trace, InterleavedRecords)):
+                and isinstance(c.trace, (InterleavedRecords, _CountOnly))):
             entry = None if first_slot else transfer_fields(relay.entry)
             token = id(relay.plan), entry
             layout = self.layouts.get(token)
@@ -176,9 +208,6 @@ class IdleWindows:
                 identity = task = op.task_id
             if identity in c.used_ids:
                 break
-            if not isinstance(c.trace, InterleavedRecords):
-                c.trace = InterleavedRecords(c.trace, True)
-                host.log = InterleavedRecords(host.log, False)
             heappop(relay.events)
             c.used_ids.add(identity)
             first = released and not consumed
@@ -213,7 +242,8 @@ class IdleWindows:
         # Their consecutive cleanup callbacks are guaranteed no-ops. Keep
         # one heap entry and the full event multiplicity in the host log.
         horizon = c.network.horizon
-        if horizon is not None:
+        windows = c.fast_frame.wave_windows if c.fast_frame is not None else None
+        if horizon is not None and (windows is None or not windows.cleanup.reserve(c, horizon, n=consumed)):
             def expire():
                 c.loop._pending -= consumed
                 if consumed > 1:

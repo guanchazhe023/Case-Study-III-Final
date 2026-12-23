@@ -45,6 +45,13 @@ class LiveSchedule:
         clock = executor.loop
         graph = self.program
         transport = getattr(executor, "comm", None)
+        private = getattr(transport, "private", None)
+        if private is not None:
+            duration = private.duration(self, executor, step_id, pool_name, execution, calls)
+            if duration is not None:
+                clock.schedule(Time.from_ticks(clock.now_s.ticks + duration), 1, "batch:complete",
+                               publish, owner_id=executor.cell_id)
+                return
         transfers = getattr(transport, "transfers", None)
         if transfers is not None:
             binding = state.get("relay_binding")
@@ -66,6 +73,11 @@ class LiveSchedule:
                     return
                 transport.tasks[handle] = complete, lambda e: executor._abort_batch(state, e)
                 state["tasks"].add(handle)
+                # Send only the current dependency delays for repeated wire
+                # identities. The Engine rebinds the exact previous slot.
+                from .relay import CellTransfers
+                if type(transfers) is CellTransfers and plan is not None:
+                    message = (tag, transfers.encode(tag, plan), *message[2:])
                 transport.relay = message
                 return
         pending = list(graph.counts)
