@@ -26,9 +26,6 @@ class LengthOnlyInputs(TestCase):
             for i, rows in enumerate(([(89, 0)], [(0, 768)], [(0, 256), (92, 0)])):
                 with self.subTest(model=model, rows=rows):
                     step = grouped(i+1, rows)
-                    progs.approximate_decode = progs.approximate_prefill = False
-                    self.assertIs(progs.prediction_inputs(step), step)
-                    progs.approximate_decode = progs.approximate_prefill = True
                     view = progs.prediction_inputs(step)
                     self.assertIsNone(step.embedding_token_ids)
                     self.assertIsNone(step.embedding_token_source)
@@ -48,11 +45,9 @@ class LengthOnlyInputs(TestCase):
         explicit = replace(step, embedding_token_source="vllm_explicit_request_token_ids",
                            embedding_token_ids=(71,))
         gqa = runtime(configuration("qwen3-4b"), True).fast_plans.programs
-        gqa.approximate_decode = True
         self.assertIs(gqa.prediction_inputs(step), step)
         cfg = replace(configuration("deepseek-v3-l32", tp=2, pp=2), expert_routing_seed=42)
         progs = runtime(cfg, True).fast_plans.programs
-        progs.approximate_decode = True
         self.assertIs(progs.prediction_inputs(explicit), explicit)
         unspecified = replace(step, schedule=replace(step.schedule, attention_kv_layout=None))
         self.assertIs(progs.prediction_inputs(unspecified), unspecified)

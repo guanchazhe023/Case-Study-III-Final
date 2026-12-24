@@ -15,8 +15,6 @@ from src.serving.kernel_lowering.attention_memory_bindings import (
     _FA3SourceCallContext, fa3_plan_call_groups, predict_fa3_plan_call,
 )
 from src.serving.kernel_lowering.kernel_plan import hardware_for_call
-from .causal_mla import FastMLAHardware, causal_splits, split_evaluator
-from .gqa import panel_service
 
 
 def _bound_price(call, device, method, prices, stats):
@@ -130,8 +128,6 @@ class FastPlans:
         # Private calibration already stores scalar per-operator services.
         # Retain only a small working set of the unbound native contracts.
         self.calibration = kernel.KernelPredictionMemo(max_entries=256)
-        self.gqa_services = {}
-        self.routed_services = None
         # The offline Engine can own an entire plan when the scheduler
         # needs several ranks. Opt in independently of cross-step templates.
         self.sample_full_plan = False
@@ -178,17 +174,7 @@ class FastPlans:
         # sharing the numerical prediction across ranks.
         samples = {}
         unbound = {}
-        panels = {}
         projected = {}
-
-        def price_panels(spec, device, method, *, memory_bindings):
-            # predict_fa3_plan_call has validated each rank's current public
-            # operands. The aggregate service depends only on the launch.
-            key = (id(device), memo.contract_key(spec))
-            if key not in panels:
-                panels[key] = service.predict(spec, device)
-                self.stats["gqa_panel_predictions"] += 1
-            return panels[key]
 
         def price_unbound(spec, device, method, *, memory_bindings):
             if memory_bindings is not None:
@@ -221,18 +207,12 @@ class FastPlans:
                 device = hardware_for_call(c, hardware)
                 stages = fa3[name]
                 evaluator = predict_bound
-                service = None
-                if (sample and method == "midlayer" and self.programs.approximate_prefill
-                        and (self.programs.approximate_decode or 1 not in c.kernel_spec.attributes.get("q_lens", ()))):
-                    service = panel_service(self.gqa_services, self.stats, c.kernel_spec, device, c.memory_source)
-                if service is not None:
-                    evaluator = price_panels
-                elif signature is not None and all(s.memory_bindings is None for s in stages):
+                if signature is not None and all(s.memory_bindings is None for s in stages):
                     group_specs = tuple(kernel._contract_cache_key(s.kernel_spec) for s in stages)
                     evaluator = price_unbound
                 predictions[name] = predict_fa3_plan_call(
                     c, stages, device, method,
-                    split_evaluator(stages, device, evaluator, self.stats), source_calls=context)
+                    evaluator, source_calls=context)
             elif c.memory_bindings is not None:
                 spec = c.kernel_spec
                 device = hardware_for_call(c, hardware)
@@ -265,22 +245,9 @@ class FastPlans:
                     continue
                 current = memo.contract_key(spec)
                 device = hardware_for_call(c, hardware)
-                routed = None
-                if (sample and method == "midlayer" and spec.kind is KernelKind.FUSED_MOE
-                        and spec.launch is not None and c.source_launches is None
-                        and self.programs.approximate_prefill and self.programs.approximate_decode):
-                    if self.routed_services is None:
-                        from .routed_service import RoutedServices
-                        self.routed_services = RoutedServices(self.stats)
-                    routed = self.routed_services
-                result = routed.price(spec, device) if routed is not None else None
-                if result is None:
-                    result = memo.predict(spec, device, method, contract_key=current)
-                    if routed is not None:
-                        routed.price(spec, device, witness=result)
-                predictions[c.call_id] = result
+                predictions[c.call_id] = memo.predict(spec, device, method, contract_key=current)
                 if leader is None:
-                    leader, contract, value = spec, current, result
+                    leader, contract, value = spec, current, predictions[c.call_id]
         if len(predictions) != len(calls):
             raise RuntimeError("Fast plan did not price every call")
         predictions = execution._add_side_stream_fork_node_boundary(
@@ -288,38 +255,6 @@ class FastPlans:
         execution._phase_wall_time_s["kernel_prediction"] += perf_counter() - started
         execution._executed_workloads += 1
         return predictions
-
-    def _split_fallback(self, plan, execution, owners):
-        """Noncompiled plans still need both internal causal split launches."""
-        hardware = execution.hardware_by_id
-        if not any(isinstance(hw, FastMLAHardware) for hw in hardware.values()):
-            return None
-        targets = set()
-        for call in plan.calls:
-            spec = call.kernel_spec
-            if spec.variant == "mla_prefill" and causal_splits(
-                    spec.shape, spec.dtype, spec.variant, spec.attributes,
-                    hardware_for_call(call, hardware)) > 1:
-                targets.add(call.call_id)
-        if not targets:
-            return None
-        external = ({c.call_id for c in plan.calls if _spans_satellites(c, owners)}
-                    if len(set(owners.values())) > 1 else set())
-        # Use the standard predictor for host profiles, FP8 sources and
-        # uncompiled calls, retaining native operand and dependency checks.
-        options = dict(communication=lambda name, spec: spec.transfer, external_ids=external) if external else {}
-        prices = execution.predict_plan(plan, **options)
-        calls = plan.topological_order()
-        context = _FA3SourceCallContext(calls)
-        groups = fa3_plan_call_groups(calls, source_context=context)
-        for name in targets:
-            stages = groups[name]
-            main = stages[-1]
-            device = hardware_for_call(main, hardware)
-            evaluate = split_evaluator(stages, device, kernel._predict_with_memory, self.stats)
-            prices[name] = predict_fa3_plan_call(main, stages, device, execution.prediction_method,
-                                                 evaluate, source_calls=context)
-        return prices, external, {} if external else None
 
     @_metadata_collection_scope()
     def evaluate(self, plan, execution, owners, *, summary, batch_state=None):
@@ -329,15 +264,13 @@ class FastPlans:
                        or kernel._bound_fp8_source_call(c, execution.prediction_method)
                        for c in plan.calls)):
             self.stats["fallbacks"] += 1
-            return self._split_fallback(plan, execution, owners)
+            return None
         calls, layout = self.bind(plan, execution, owners)
         external = {calls[i].call_id for i in layout.remote}
         # A missing reusable program precludes cross-batch extrapolation,
         # but an equivalent launch on the same rank in this step is still
         # a candidate. Never coalesce network calls or occurrences in the DAG.
-        sampling = self.sample_full_plan or (summary and (
-            self.programs.pending is not None
-            or (self.programs.approximate_prefill and self.programs.approximate_decode)))
+        sampling = self.sample_full_plan or (summary and self.programs.pending is not None)
         predictions = self.price(execution, calls, layout, plan, external, sample=sampling)
         if external:
             if self.coordinated is not None:

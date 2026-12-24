@@ -28,10 +28,11 @@ class RuntimeBatchExecutor(NetworkBatchExecutor):
                     pool_name="main",on_next_batch=None,replica_tokens=None,on_failure=None):
         if cell_id!=self.cell_id or pool_name in self._active:
             raise ValueError("invalid Cell or batch already in flight")
-        if (self.local_programs and isinstance(components, TimedPlan) and components.native
+        if (isinstance(components, TimedPlan) and components.native
+                and (self.local_programs or (self.fast_summary and components.native.get("whole_cell")))
                 and token_count > 0 and replica_tokens == (token_count,)):
-            # No input fan-out or network operation can occur here. Retain
-            # the same completion priority, timing and scheduler callbacks.
+            # A private whole-Cell duration already includes input fan-out.
+            # Retain the same completion priority, timing and scheduler callbacks.
             self._active.add(pool_name)
             def complete():
                 self._active.remove(pool_name)

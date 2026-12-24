@@ -1,6 +1,6 @@
 """Workload requests and explicit KV migration declarations."""
-from typing import Annotated, Literal
-from pydantic import Field, model_validator
+from typing import Literal
+from pydantic import model_validator
 from astermind.common.contracts import Contract, Identifier, Nanoseconds
 from .deployment import Positive
 

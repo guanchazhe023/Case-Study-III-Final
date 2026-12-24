@@ -5,7 +5,6 @@ from dataclasses import replace
 from astermind.engine.clock import Time
 from astermind.engine.comm.target_network import TargetRoutes
 from astermind.engine.state.route_cache import PathRouteCache
-from astermind.engine.comm.frame_surrogate import NoRouteError
 from astermind.engine.comm.intra_hierarchy import classify_participants
 from astermind.engine.comm.intra_topology import p2p_ns
 from astermind.engine.comm.path_budget import _capacity_contract, path_budget, resource_capacities

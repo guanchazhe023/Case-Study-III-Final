@@ -194,8 +194,8 @@ class FastSummary:
             simulation._stream_arrivals = True
         for key, cell in simulation.cells.items():
             # Auto placement can keep the native rank schedulers and execute
-            # their shared plan in the Engine. Only opt into per-step pricing
-            # when both workload phases explicitly permit approximation.
+            # their shared plan in the Engine. Preserve the old opt-in for
+            # structural reuse, with fresh routing and native prices each step.
             plans = getattr(getattr(cell, "execution", None), "fast_plans", None)
             if (plans is not None and simulation.config.fast_approximate_prefill
                     and simulation.config.fast_approximate_decode):

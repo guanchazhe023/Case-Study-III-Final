@@ -67,9 +67,9 @@ class OrbitalRouteCache(PathRouteCache):
         self._install(marker, time_s, deadline, period, adjacency, edges, {}, {}, started)
 
 
-def physical_route_rows(net, at, *, candidates=None):
+def physical_route_rows(net, at):
     """The legacy offline export rule, evaluated on physical link records."""
-    for edge in (net.edges if candidates is None else candidates):
+    for edge in net.edges:
         link = edge["link_id"]
         state = net.link_at(link, at)
         if state["state"] != "UP" or state.get("ready_s", net.start_s) > at:
@@ -82,95 +82,6 @@ def physical_route_rows(net, at, *, candidates=None):
                 bits |= 1 << direction
         if bits:
             yield link, (a, b, net.distance(edge, at), bits)
-
-
-def _export_candidates(net, times):
-    """Advance the recorded UP set, never infer availability from geometry.
-
-    The indexed physical reader exposes immutable per-link transitions.
-    link_at can suppress an UP record via faults, but cannot lift a DOWN
-    record. Keep the ordinary ready-time, direction and fault checks on
-    every candidate. Preserve original edge order for deterministic files.
-    """
-    from heapq import heapify, heappop, heappush
-    from astermind.engine.state.network import NetworkState
-
-    attrs = getattr(net, "physical_attributes", None)
-    store = getattr(attrs, "link_store", None)
-    if (not times or not isinstance(net, NetworkState) or type(net).link_at is not NetworkState.link_at or store is None
-            or net.link_frames is not store.frames or net.link_times is not store.times):
-        for at in times:
-            yield at, None
-        return
-    active, changes = {}, []
-    edges = tuple(net.edges)
-    for index, edge in enumerate(edges):
-        start, stop = store.bounds(edge["link_id"])
-        first = store.record(start)[0]
-        if first > times[0]:
-            # Let link_at report an uncovered history exactly as usual.
-            for at in times:
-                yield at, None
-            return
-        changes.append((first, index, start, stop))
-    heapify(changes)
-    for at in times:
-        store.at_time(at)
-        while changes and changes[0][0] <= at:
-            _, index, pos, stop = heappop(changes)
-            record = store.row(pos)
-            if record["state"] == "UP":
-                active[index] = edges[index], record
-            else:
-                active.pop(index, None)
-            if pos + 1 < stop:
-                heappush(changes, (store.record(pos + 1)[0], index, pos + 1, stop))
-        yield at, (active[i] for i in sorted(active))
-
-
-def _export_rows(net, at, candidates):
-    from astermind.builder.physical.snapshot_store import SnapshotSource
-
-    if candidates is None:
-        yield from physical_route_rows(net, at)
-        return
-    if (type(net) is not SnapshotSource or net.observed_faults or net.spec.faults
-            or net.added_edge_ids or net.manual_disabled_links):
-        yield from physical_route_rows(net, at, candidates=(e for e, _ in candidates))
-        return
-    # A static dataset still contains moving satellites. Locate the actual
-    # sample for every active edge; only the record layout is specialized.
-    for edge, state in candidates:
-        if state.get("ready_s", net.start_s) > at:
-            continue
-        link = edge["link_id"]
-        a, b = edge["endpoint_a"], edge["endpoint_b"]
-        block, index = net.physical_attributes._locate(link, net._attribute_time(edge, at))
-        distance, bits = block.routing_sample(index, a, b)
-        if bits:
-            yield link, (a, b, distance, bits)
-
-
-def export_orbital_frames(net, folder, horizon):
-    cache = OrbitalRouteCache(net, None)
-    times = [float(at) for at in cache.frames if at < horizon]
-    attrs = getattr(net, "physical_attributes", None)
-    own_session = (attrs is not None and getattr(attrs, "link_store", None) is not None
-                   and attrs._read_connection is None)
-    if own_session:
-        attrs.open_read_session()
-    try:
-        for at, candidates in _export_candidates(net, times):
-            hour = folder / f"h{int(at // 3600):02d}"
-            hour.mkdir(parents=True, exist_ok=True)
-            rows = dict(_export_rows(net, at, candidates))
-            with gzip.open(hour / f"{at}.gz", "wt", encoding="utf-8", compresslevel=1) as stream:
-                json.dump(rows, stream, separators=(",", ":"), allow_nan=False)
-        (folder / "index-24h.json").write_text(json.dumps({"times": times, "end": float(horizon)}),
-                                              encoding="utf-8")
-    finally:
-        if own_session:
-            attrs.close_read_session()
 
 
 class OrbitalHopTimes:

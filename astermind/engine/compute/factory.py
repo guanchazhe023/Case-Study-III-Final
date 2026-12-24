@@ -93,29 +93,23 @@ def create_scheduler(config, backend_config, model, hardware, *, export_embeddin
         raise
 
 
-def _vllm030_with_byte_budget(config, backend_config, requested, model, hardware):
-    from src.serving.kv_cache.model_residency import model_rank_residencies
+def _parallel_config(config):
     from src.serving.parallelism.parallel_config import ParallelConfig
-    from src.serving.parallelism.pp import pipeline_layer_ranges_for_model
-    from src.serving.workload.model_config import (
-        is_glm_mtp_tensor_model_scope, is_glm_mtp_data_parallel_model_scope,
-        is_dense_parallel_model_scope, is_qwen3_moe_source_model_scope,
-        is_kimi_k2_parallel_model_scope, is_kimi_k2_data_parallel_model_scope,
-        is_deepseek_v3_parallel_model_scope, is_deepseek_v3_data_parallel_model_scope,
-        is_kimi_k3_parallel_model_scope, is_kimi_k3_data_parallel_model_scope,
-        is_glm_fp8_tensor_model_scope, is_glm_fp8_data_parallel_model_scope,
+
+    return ParallelConfig(
+        tensor_parallel_size=config.tensor_parallel_size,
+        data_parallel_size=config.data_parallel_size,
+        sequence_parallel_size=config.sequence_parallel_size,
+        pipeline_parallel_size=config.pipeline_parallel_size,
+        enable_expert_parallel=config.enable_expert_parallel,
     )
 
-    parallelism = ParallelConfig(tensor_parallel_size=config.tensor_parallel_size,
-                                 data_parallel_size=config.data_parallel_size,
-                                 sequence_parallel_size=config.sequence_parallel_size,
-                                 pipeline_parallel_size=config.pipeline_parallel_size,
-                                 enable_expert_parallel=config.enable_expert_parallel)
-    # KV layout depends on the model, TP sharding and PP layer placement;
-    # its byte budget uses the configured device's HBM. The residency
-    # calculator below validates the complete model/parallel structure.
-    qwen = (model.model_type in ("qwen3", "qwen3_moe")
-            and config.data_parallel_size == config.sequence_parallel_size == 1)
+
+def _attention_scopes(config, model, parallelism):
+    from src.serving.workload.model_config import (
+        is_dense_parallel_model_scope, is_glm_mtp_tensor_model_scope, is_glm_mtp_data_parallel_model_scope,
+    )
+
     # The native FullAttentionSpec path already supports BF16 Llama and
     # unquantized BF16/FP16 Qwen. Retain each model's configured precision.
     dense = (config.data_parallel_size == config.sequence_parallel_size == 1
@@ -127,21 +121,77 @@ def _vllm030_with_byte_budget(config, backend_config, requested, model, hardware
                 if config.data_parallel_size > 1 else
                 is_glm_mtp_tensor_model_scope(model, config.tensor_parallel_size,
                     expert_parallel=config.enable_expert_parallel)))
+    return dense, glm
+
+
+def _uses_v4_layout(config, model, parallelism, portable):
     from src.serving.workload.model_config import (
         is_deepseek_v4_data_parallel_model_scope, is_deepseek_v4_parallel_model_scope,
     )
+
+    if not ((config.hardware_id == "nvidia_h200" or portable)
+            and model.model_type == "deepseek_v4" and model.weight_dtype == "fp8"
+            and model.compute_dtype == "bf16" and config.sequence_parallel_size == 1):
+        return False
+    if config.data_parallel_size > 1:
+        return is_deepseek_v4_data_parallel_model_scope(model, parallelism)
+    return is_deepseek_v4_parallel_model_scope(
+        model, config.tensor_parallel_size, config.pipeline_parallel_size,
+        expert_parallel=config.enable_expert_parallel,
+    )
+
+
+def _v4_memory_policy(config, policy_file):
+    if not policy_file:
+        raise ValueError("explicit H200 V4 experimental memory projection is required")
+    policy = json.loads(Path(policy_file).read_text(encoding="utf-8"))
+    if (policy.get("schema") != "h200-v4-native-projection-v1"
+            or policy.get("hardware") != config.hardware_id
+            or policy.get("model_file") != str(config.model_file)
+            or policy.get("weight_storage_profile") != "sm90_deepgemm_marlin"):
+        raise ValueError("H200 V4 experimental memory projection identity mismatch")
+    percentage = policy.get("hbm_utilization_percent")
+    extra_reserve = policy.get("additional_non_kv_reserve_bytes_per_rank")
+    if (type(percentage) is not int or not 0 < percentage <= 100
+            or type(extra_reserve) is not int or extra_reserve < 0):
+        raise ValueError("invalid experimental memory projection parameters")
+    return percentage, extra_reserve
+
+
+def _reserve_v4_buffers(budgets, config, model, parallelism, layers):
     from src.serving.kv_cache.model_residency import dsv4_parallel_model_buffer_bytes
+
+    return tuple(
+        budget - sum(dsv4_parallel_model_buffer_bytes(
+            model, parallelism, rank, max_batched_tokens=config.max_batched_tokens,
+            pipeline_layer_partition=layers).values())
+        for rank, budget in enumerate(budgets)
+    )
+
+
+def _vllm030_with_byte_budget(config, backend_config, requested, model, hardware):
+    from src.serving.kv_cache.model_residency import model_rank_residencies
+    from src.serving.parallelism.pp import pipeline_layer_ranges_for_model
+    from src.serving.workload.model_config import (
+        is_qwen3_moe_source_model_scope,
+        is_kimi_k2_parallel_model_scope, is_kimi_k2_data_parallel_model_scope,
+        is_deepseek_v3_parallel_model_scope, is_deepseek_v3_data_parallel_model_scope,
+        is_kimi_k3_parallel_model_scope, is_kimi_k3_data_parallel_model_scope,
+        is_glm_fp8_tensor_model_scope, is_glm_fp8_data_parallel_model_scope,
+    )
+
+    parallelism = _parallel_config(config)
+    # KV layout depends on the model, TP sharding and PP layer placement;
+    # its byte budget uses the configured device's HBM. The residency
+    # calculator below validates the complete model/parallel structure.
+    qwen = (model.model_type in ("qwen3", "qwen3_moe")
+            and config.data_parallel_size == config.sequence_parallel_size == 1)
+    dense, glm = _attention_scopes(config, model, parallelism)
     from src.kernel.hardware_spec import HWSpec
     portable_v4 = (config.compute_mode == "roofline"
         and HWSpec.source_contract_supported("deepseek_v4_portable_roofline", config.hardware_id)
         and (config.data_parallel_size == 1 or config.enable_expert_parallel))
-    v4 = ((config.hardware_id == "nvidia_h200" or portable_v4) and model.model_type == "deepseek_v4"
-          and model.weight_dtype == "fp8" and model.compute_dtype == "bf16"
-          and config.sequence_parallel_size == 1
-          and (is_deepseek_v4_data_parallel_model_scope(model, parallelism)
-               if config.data_parallel_size > 1 else
-               is_deepseek_v4_parallel_model_scope(model, config.tensor_parallel_size,
-                   config.pipeline_parallel_size, expert_parallel=config.enable_expert_parallel)))
+    v4 = _uses_v4_layout(config, model, parallelism, portable_v4)
     if v4 and config.kv_block_size_tokens != 256:
         raise ValueError("DeepSeek-V4 indexer requires a 256-token kernel KV block")
     h200_text_source = config.hardware_id == "nvidia_h200" and config.sequence_parallel_size == 1
@@ -215,27 +265,13 @@ def _vllm030_with_byte_budget(config, backend_config, requested, model, hardware
     percentage, extra_reserve = 90, 2 * 1024**3
     if v4 and not portable_v4:
         policy_file = os.environ.get("ORBITServe_V4_EXPERIMENTAL_MEMORY_PROJECTION")
-        if not policy_file:
-            raise ValueError("explicit H200 V4 experimental memory projection is required")
-        policy = json.loads(Path(policy_file).read_text(encoding="utf-8"))
-        if (policy.get("schema") != "h200-v4-native-projection-v1"
-                or policy.get("hardware") != config.hardware_id
-                or policy.get("model_file") != str(config.model_file)
-                or policy.get("weight_storage_profile") != "sm90_deepgemm_marlin"):
-            raise ValueError("H200 V4 experimental memory projection identity mismatch")
-        percentage = policy.get("hbm_utilization_percent")
-        extra_reserve = policy.get("additional_non_kv_reserve_bytes_per_rank")
-        if (type(percentage) is not int or not 0 < percentage <= 100
-                or type(extra_reserve) is not int or extra_reserve < 0):
-            raise ValueError("invalid experimental memory projection parameters")
+        percentage, extra_reserve = _v4_memory_policy(config, policy_file)
     hbm_budget = hardware.resource_by_role("dram").size_bytes * percentage // 100 - extra_reserve
     budgets = (_project_glm53_kv_budgets(config, model, hardware, parallelism, layers,
                                       reserve=extra_reserve if portable_glm_fp8 else None) if glm_fp8
                else tuple(hbm_budget - rank.weight_resident_bytes for rank in residencies))
     if v4:
-        budgets = tuple(budget - sum(dsv4_parallel_model_buffer_bytes(
-            model, parallelism, rank, max_batched_tokens=config.max_batched_tokens,
-            pipeline_layer_partition=layers).values()) for rank, budget in enumerate(budgets))
+        budgets = _reserve_v4_buffers(budgets, config, model, parallelism, layers)
     if k3:
         from src.serving.kv_cache.model_residency import kimi_k3_source_workspace_bytes
         workspace = kimi_k3_source_workspace_bytes(model, parallelism,
@@ -289,12 +325,10 @@ def _project_glm53_kv_budgets(config, model, hardware, parallelism, layers, *, r
 
 def vllm030_byte_budget(config, model, hardware):
     """Resolve Fast Mode admission and per-rank KV bytes without starting vLLM."""
-    from src.serving.parallelism.parallel_config import ParallelConfig
     from src.serving.parallelism.pp import pipeline_layer_ranges_for_model
     from src.serving.parallelism.tp import validate_gqa_parallelism
     from src.serving.workload.model_config import (
-        is_glm_mtp_tensor_model_scope, is_glm_mtp_data_parallel_model_scope,
-        GLM_MOE_DSA_5_3_CONFIG_SHA256, is_dense_parallel_model_scope, is_glm_fp8_data_parallel_model_scope,
+        GLM_MOE_DSA_5_3_CONFIG_SHA256, is_glm_fp8_data_parallel_model_scope,
         is_kimi_k3_data_parallel_model_scope, is_kimi_k3_parallel_model_scope, is_glm_fp8_tensor_model_scope,
         is_kimi_k2_parallel_model_scope, is_kimi_k2_data_parallel_model_scope,
         is_deepseek_v3_parallel_model_scope, is_deepseek_v3_data_parallel_model_scope,
@@ -302,11 +336,7 @@ def vllm030_byte_budget(config, model, hardware):
     )
 
     config = resolve_batch_token_budget(config)
-    parallelism = ParallelConfig(tensor_parallel_size=config.tensor_parallel_size,
-                                 data_parallel_size=config.data_parallel_size,
-                                 sequence_parallel_size=config.sequence_parallel_size,
-                                 pipeline_parallel_size=config.pipeline_parallel_size,
-                                 enable_expert_parallel=config.enable_expert_parallel)
+    parallelism = _parallel_config(config)
     # KV layout depends on the model, TP sharding and PP layer placement;
     # its byte budget uses the configured device's HBM. The residency
     # calculator below validates the complete model/parallel structure.
@@ -322,29 +352,9 @@ def vllm030_byte_budget(config, model, hardware):
             model, config.tensor_parallel_size, config.pipeline_parallel_size)))
     if qwen_wide_ep:
         validate_gqa_parallelism(model, parallelism)
-    # The native FullAttentionSpec path already supports BF16 Llama and
-    # unquantized BF16/FP16 Qwen. Retain each model's configured precision.
-    dense = (config.data_parallel_size == config.sequence_parallel_size == 1
-             and not config.enable_expert_parallel
-             and is_dense_parallel_model_scope(model, config.tensor_parallel_size,
-                                               config.pipeline_parallel_size))
-    glm = (model.model_type == "glm_moe_dsa" and config.sequence_parallel_size == 1
-           and (is_glm_mtp_data_parallel_model_scope(model, parallelism)
-                if config.data_parallel_size > 1 else
-                is_glm_mtp_tensor_model_scope(model, config.tensor_parallel_size,
-                    expert_parallel=config.enable_expert_parallel)))
-    from src.serving.workload.model_config import (
-        is_deepseek_v4_data_parallel_model_scope, is_deepseek_v4_parallel_model_scope,
-    )
-    from src.serving.kv_cache.model_residency import dsv4_parallel_model_buffer_bytes
+    dense, glm = _attention_scopes(config, model, parallelism)
     portable_fp8 = supports_portable_fp8_reference(config, model, parallelism)
-    v4 = ((config.hardware_id == "nvidia_h200" or portable_fp8) and model.model_type == "deepseek_v4"
-          and model.weight_dtype == "fp8" and model.compute_dtype == "bf16"
-          and config.sequence_parallel_size == 1
-          and (is_deepseek_v4_data_parallel_model_scope(model, parallelism)
-               if config.data_parallel_size > 1 else
-               is_deepseek_v4_parallel_model_scope(model, config.tensor_parallel_size,
-                   config.pipeline_parallel_size, expert_parallel=config.enable_expert_parallel)))
+    v4 = _uses_v4_layout(config, model, parallelism, portable_fp8)
     if v4 and config.kv_block_size_tokens != 256:
         reference = "" if portable_fp8 else "H200 "
         raise ValueError(f"{reference}DeepSeek-V4 indexer requires a 256-token kernel KV block")
@@ -383,21 +393,9 @@ def vllm030_byte_budget(config, model, hardware):
         policy_file = (config.root / config.memory_policy_file
                        if fast_mode and config.memory_policy_file else
                        os.environ.get("ORBITServe_V4_EXPERIMENTAL_MEMORY_PROJECTION"))
-        if not policy_file:
-            raise ValueError("explicit H200 V4 experimental memory projection is required")
-        policy = json.loads(Path(policy_file).read_text(encoding="utf-8"))
-        if (policy.get("schema") != "h200-v4-native-projection-v1"
-                or policy.get("hardware") != config.hardware_id
-                or policy.get("model_file") != str(config.model_file)
-                or policy.get("weight_storage_profile") != "sm90_deepgemm_marlin"):
-            raise ValueError("H200 V4 experimental memory projection identity mismatch")
-        projection_percentage = policy.get("hbm_utilization_percent")
-        projection_reserve = policy.get("additional_non_kv_reserve_bytes_per_rank")
-        if (type(projection_percentage) is not int or not 0 < projection_percentage <= 100
-                or type(projection_reserve) is not int or projection_reserve < 0):
-            raise ValueError("invalid experimental memory projection parameters")
+        projection = _v4_memory_policy(config, policy_file)
         if not fast_mode:
-            percentage, extra_reserve = projection_percentage, projection_reserve
+            percentage, extra_reserve = projection
     if portable_fp8:
         from .offline.source_memory import FP8_REFERENCE_MEMORY_PROFILE, projected_budgets
         budgets, percentage = projected_budgets(
@@ -415,9 +413,7 @@ def vllm030_byte_budget(config, model, hardware):
             physical_hbm_bytes=fast_hbm_capacity_bytes(config.hardware_id) if fast_mode else None,
         )
     if v4 and not portable_fp8:
-        budgets = tuple(budget - sum(dsv4_parallel_model_buffer_bytes(
-            model, parallelism, rank, max_batched_tokens=config.max_batched_tokens,
-            pipeline_layer_partition=layers).values()) for rank, budget in enumerate(budgets))
+        budgets = _reserve_v4_buffers(budgets, config, model, parallelism, layers)
     if min(budgets) <= 0:
         raise ValueError("weights and non-KV reserve exceed the configured HBM budget")
     layouts = ("LBHNC",) if glm or glm_fp8 else ("BLHNC",) if k3 else ("BLHNC", "BLNHC")

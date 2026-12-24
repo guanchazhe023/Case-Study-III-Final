@@ -94,14 +94,21 @@ class LocalBackend:
         self.control, self.compute = control, compute
         self.plan = getattr(control, "plan_local_step", control.plan_step)
         self.read_kv_bytes = getattr(control, "local_kv_bytes", None)
+        self.batch_reuse = None
 
     def plan_cell_batch(self, now):
         step = self.plan(now)
+        if self.batch_reuse is not None:
+            cached = self.batch_reuse.lookup(step, now)
+            if cached is not None:
+                return step, cached
         return (step, self.compute.predict(step)) if step is not None else (None, None)
 
     def complete_step(self, step, end):
         self.control.complete_step(step, end, execute_model=False,
                                    execute_transfers=False, sample_tokens=False)
+        if self.batch_reuse is not None:
+            self.batch_reuse.completed(step, end)
 
     def has_work(self):
         return self.control.has_work()
@@ -124,12 +131,6 @@ class RequestWorker(ServingScheduler):
                                         on_batch_complete=self._batch)
         self.fast_plans = getattr(compute.execution, "fast_plans", None)
         self.group_outputs = self.fast_plans is not None and options.get("group_outputs", False)
-        if self.fast_plans is not None and options.get("approximate_decode"):
-            self.fast_plans.programs.approximate_decode = True
-        if self.fast_plans is not None and options.get("approximate_prefill"):
-            self.fast_plans.programs.approximate_prefill = True
-            prompts = self.fast_plans.programs.prompts
-            prompts.policy, prompts.cell_id = net.policy, net.cell_id
         executor.fast_summary = self.fast_plans is not None
         self.reported_stats = Counter()
         self.defer_performance_stats = executor.fast_summary
@@ -148,6 +149,15 @@ class RequestWorker(ServingScheduler):
         executor.records = deque(maxlen=0)
         executor.input_distributions = deque(maxlen=0)
         backend = LocalBackend(control, compute)
+        window = options.get("decode_reuse_window", 0)
+        prefill = options.get("prefill_reuse", False)
+        private = getattr(self.transport, "private", None)
+        if ((window > 1 or prefill) and self.fast_plans is not None
+                and (executor.local_programs or private is not None)
+                and compute.config.data_parallel_size == 1 and not compute.config.enable_expert_parallel
+                and self.fast_plans.programs.enabled):
+            from .fast_mode.batch_reuse import BatchReuse
+            backend.batch_reuse = BatchReuse(window, private, self.fast_plans.stats, prefill=prefill)
         super().__init__(net.cell_id, loop, backend, compute.execution,
                          self._finish_request, max_model_len=options["max_model_len"],
                          on_output=self._token_output if options.get("stream_outputs", False) else None,
@@ -158,15 +168,8 @@ class RequestWorker(ServingScheduler):
         self.detail_config = compute.config
         self._native_fast_plan = True
         self.steps = SimpleNamespace(count=0, native_step=self._step)
-        self._repeat_step = None
-        self._fold_local = ((executor.local_programs or hasattr(self.transport, "private"))
-                            and (self.group_outputs or self._on_output is None)
-                            and bool(options.get("approximate_decode")))
-        self._idle_horizon = (options.get("idle_horizon")
-                              if self.group_outputs and self._fold_local else None)
-        self._deferred = None
         self.on_first_execution = self._started
-        if self.group_outputs and self.fast_plans.programs.approximate_prefill:
+        if self.group_outputs:
             enter = getattr(control, "begin_fast_prediction", None)
             if enter is not None:
                 enter()
@@ -198,9 +201,6 @@ class RequestWorker(ServingScheduler):
         if hasattr(self.transport, "private"):
             self.transport.private.clear_finished()
         count_step(step, self.tokens, self.hits, self.content, self.counts)
-        if self.group_outputs or self._fold_local:
-            self._repeat_step = step
-            self._repeat_start = self._inflight[1]
 
     def _started(self, rid, start):
         self.starts.append((rid, start))
@@ -231,11 +231,6 @@ class RequestWorker(ServingScheduler):
     def _continue_batch(self):
         # Leave the next plan open to admissions at the same completion tick.
         if not self.completed and not self.failures:
-            if self._repeat_step is not None:
-                from .fast_mode.continuation import continue_decode
-                step, self._repeat_step = self._repeat_step, None
-                if continue_decode(self, step):
-                    return
             super()._continue_batch()
 
     def _pause(self):
@@ -258,7 +253,6 @@ class RequestWorker(ServingScheduler):
 
     def advance(self, now, limit, arrivals, replies):
         loop = self.loop
-        self._repeat_until = limit
         next_at = loop.next_at
         if now < loop.now_s or (next_at is not None and next_at < now):
             raise RuntimeError("Cell advanced past an external dependency")
@@ -268,9 +262,6 @@ class RequestWorker(ServingScheduler):
         self.transport.relay = None
         self.counts, self.tokens, self.hits, self.content = (Counter() for _ in range(4))
         self.peak = self._kv_bytes
-        if self._deferred is not None:
-            from .fast_mode.continuation import settle_deferred
-            settle_deferred(self, now)
         loop.now_s = now
         private = getattr(self.transport, "private", None)
         if private is not None:
@@ -279,7 +270,7 @@ class RequestWorker(ServingScheduler):
                 replies = replies.replies
                 self.counts["cell_isl_frames"] += 1
             if private.until is not None and (limit is None or private.until < limit):
-                limit = self._repeat_until = private.until
+                limit = private.until
             before = private.operators, private.reuses, private.runtime.stats["rate_allocations"]
         for request, history in arrivals:
             try:
@@ -295,7 +286,7 @@ class RequestWorker(ServingScheduler):
         if self._inflight is None and not self._closed and self.backend.has_work():
             self._request_dispatch()
         loop.run_before(limit, self._pause)
-        wake = self._deferred.wake if self._deferred is not None else loop.next_at
+        wake = loop.next_at
         if private is not None:
             if private.runtime.tasks:
                 for deadline in (private.until, private.end):
@@ -317,6 +308,9 @@ class RequestWorker(ServingScheduler):
                 delta = value - self.reported_stats[key]
                 if delta:
                     self.counts["fast_" + key] = delta
+                    if key in ("decode_reuse_isl_operators", "prefill_reuse_isl_operators",
+                               "mixed_reuse_isl_operators"):
+                        self.counts["cell_isl_logical_operators"] += delta
                     self.reported_stats[key] = value
             # The execution profile is cumulative. Intermediate ISL
             # handshakes need current load and deltas, not a profile copy.

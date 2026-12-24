@@ -1,9 +1,3 @@
-In request mode, `fast_mode` calibrates operator services with Detail's Midlayer predictor, approximates nearby shapes and solves the dependency graph on every step. Live ISL operations wait for actual network completion. The Fast results below are historical. Use commit `05550d1` to reproduce the retired grouped predictor. See the [execution and optimization plan](doc/detail-acceleration.md) in Chinese.
-
-**[V1 Fast W41](FAST-W41.md)**
-
-**[V1 Fast w26 · GLM-5.2 benchmark and run instructions](benchmark-w26/README.md)** · 1,078,610 requests in 3 h 22 min 52 s. The exact replay requires external workload and offline topology files.
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/astermind-readme-lockup-dark.png">
@@ -24,6 +18,8 @@ In request mode, `fast_mode` calibrates operator services with Detail's Midlayer
 AsterMind is an extensible system-level simulator for space computing. It evaluates in-orbit large language model (LLM) serving across single satellites, compute formations, and full constellations. It models orbital motion, communication, and compute together, following requests from ground ingress through satellite forwarding, queuing, and inference to response delivery on the ground.
 
 Developers can configure workloads and constellation scenarios to compare link establishment, routing, scheduling, and model deployment strategies under orbital operating constraints. This supports end-to-end performance evaluation and helps identify what limits serving performance.
+
+In request mode, `fast_mode` reuses compatible operator graphs and identical kernel predictions. Changed input shapes use native Midlayer timing. See the [execution guide in Chinese](doc/detail-acceleration.md) and the [offline runner](scripts/run_fast_offline.py).
 
 <p align="center">
   <picture>

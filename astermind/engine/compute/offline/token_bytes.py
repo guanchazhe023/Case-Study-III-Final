@@ -1,7 +1,6 @@
 """Encode the exact symbolic length-prefixed UTF-8 stream in bounded chunks."""
 from bisect import bisect_right
 from functools import lru_cache
-from .symbolic import TokenRuns
 
 @lru_cache(maxsize=1024)
 def _template(start, width):

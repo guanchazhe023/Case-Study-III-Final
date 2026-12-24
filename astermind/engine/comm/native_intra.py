@@ -24,13 +24,6 @@ def bind_native_context(network, task, kernel_spec, hardware):
     network._comm_native_contexts[task.cell_id, task.task_id] = (kernel_spec, hardware)
 
 
-def bind_native_broadcast_context(network, task, hardware):
-    """Comm-created input broadcast has no source kernel; retain real HWSpec."""
-    if task.operation != 'broadcast':
-        raise ValueError(ERROR_PREFIX + 'synthetic context is only for input broadcast')
-    bind_native_context(network, task, None, hardware)
-
-
 def clear_native_contexts(network, cell_id, task_prefix):
     registry = getattr(network, '_comm_native_contexts', {})
     for key in tuple(registry):

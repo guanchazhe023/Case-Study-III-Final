@@ -1,7 +1,7 @@
 """Logical model placement and native Scheduler configuration."""
 from typing import Annotated, Literal
 from pydantic import AliasChoices, Field, StrictBool, model_validator
-from astermind.common.contracts import Contract, ComputeModeConfig, Identifier, Nanoseconds
+from astermind.common.contracts import Contract, ComputeModeConfig, Identifier
 
 Positive = Annotated[int, Field(strict=True, gt=0)]
 

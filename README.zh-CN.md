@@ -1,9 +1,3 @@
-请求模式下 `fast_mode` 通过 Detail 的 Midlayer 校准算子耗时，对邻近形状作近似预测，每批重新求解依赖图。跨星操作等待实际网络回调。旧的聚合估时已移除。下列 Fast 实验数据对应历史版本，复现原预测器请使用提交 `05550d1`。参见[当前执行流程与加速计划](doc/detail-acceleration.md)。
-
-**[V1 Fast W41](FAST-W41.md)**
-
-**[V1 Fast w26 · GLM-5.2 百万请求实验与运行说明](benchmark-w26/README.md)** · 107.86 万条请求，主机总耗时 3 小时 22 分 52 秒。复现原实验需另备请求轨迹和离线拓扑。
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/astermind-readme-lockup-dark.png">
@@ -24,6 +18,8 @@
 AsterMind 是一个可扩展的星座级太空智算系统仿真平台，为在轨大语言模型服务提供从单星、算力编队到完整星座的系统级评估工具。平台联合建模轨道运动、通信和计算，模拟地面请求接入、卫星转发、排队执行和结果回传的全过程。
 
 开发者可以配置业务负载和星座场景，在星载环境约束下比较不同的建链、路由、任务调度和模型部署策略，评估端到端性能并定位影响服务表现的关键因素。
+
+请求模式下，`fast_mode` 复用兼容的算子图和等价算子的预测结果。输入形状变化时，用原生 Midlayer 重新估时。参见[执行流程与加速说明](doc/detail-acceleration.md)和[离线运行脚本](scripts/run_fast_offline.py)。
 
 <p align="center">
   <picture>

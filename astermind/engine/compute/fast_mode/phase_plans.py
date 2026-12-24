@@ -30,47 +30,31 @@ def _contract(call):
             "local_tokens_per_expert" in spec.attributes)
 
 
-def _prefill_variant(programs, step, lengths):
-    """Classify prefix-aware templates. Partial queries must not train the
-    fresh-prompt service interpolator. A cached prefix can add attention
-    kernels, so learn that topology separately for each phase.
-    """
-    if (not programs.approximate_prefill or
-            getattr(step, "embedding_token_source", None) != "vllm_length_only_simulation"):
+def _phase(programs, step, lengths):
+    """Choose only a structural template. Every changed row is repriced."""
+    if (programs.pending is None
+            or getattr(step, "embedding_token_source", None) != "vllm_length_only_simulation"):
         return None
     emitted = getattr(step, "generated_tokens", None)
     rows = step.schedule.requests
     if emitted is None or len(rows) != len(lengths):
         return None
-    mixed = context = partial = False
+    prefill = decode = context = False
     for row, prompt in zip(rows, lengths, strict=True):
         if row.phase == "decode" and row.scheduled_tokens == 1:
-            mixed = True
+            decode = True
             continue
-        # A one-token query can take the decode kernel path. Preserve
-        # normal lowering for ambiguous or nonstandard schedules.
         if row.phase != "prefill" or row.scheduled_tokens <= 1:
             return None
         end = row.computed_tokens + row.scheduled_tokens
         if end > prompt or emitted.get(row.request_id) != int(end == prompt):
             return None
+        prefill = True
         context |= row.computed_tokens > 0
-        partial |= end < prompt
-    if not (context or partial):
-        return None
-    phase = "mixed" if mixed else "prefill"
+    if not prefill:
+        return "single_decode" if len(rows) == 1 else "decode"
+    phase = "mixed" if decode else "prefill"
     return phase + "_context" if context else phase
-
-
-def _phase(programs, step, lengths):
-    if programs.pending is None:
-        return None
-    if programs.reuse.current is None:
-        return _prefill_variant(programs, step, lengths)
-    family, _, lengths = programs.reuse.current
-    # A single row may use a different logits graph. Give it a separate
-    # template so context changes need not rebuild every decoder layer.
-    return "single_decode" if family[1] == "decode" and len(lengths) == 1 else family[1]
 
 
 @dataclass(slots=True)
@@ -357,7 +341,6 @@ class PhasePlan:
     call_ids: tuple
     order: tuple
     structure: tuple | None = None
-    service_signature: bytes | None = None
 
     @classmethod
     def compile(cls, execution, schedule, graph, calls, layout, predictions, *,
@@ -477,16 +460,11 @@ class PhasePlans:
         self.context_variants = {}
         self.capture_structure = None
         self.capture = None
-        self.prefix = None
 
-    def observe(self, execution, schedule, graph, calls, layout, predictions, prices):
+    def observe(self, execution, schedule, graph, calls, layout, predictions):
         kind, self.capture = self.capture, None
         if kind is None:
             return
-        programs = execution.fast_plans.programs
-        if self.prefix is not None:
-            programs.prompts.learn_prefix(self.prefix, schedule, graph, calls, predictions,
-                                         prices, programs.current_counts)
         plan = PhasePlan.compile(execution, schedule, graph, calls, layout, predictions,
                                  decode=kind in ("single_decode", "decode"),
                                  retain_stage_ends=bool(self.stage_ends))
@@ -507,7 +485,6 @@ class PhasePlans:
     def lookup(self, programs, step, lengths, owners):
         self.capture = None
         self.capture_structure = None
-        self.prefix = None
         if step.model_source_inputs is not None:
             return None
         kind = _phase(programs, step, lengths)
@@ -515,21 +492,6 @@ class PhasePlans:
             if programs.pending is not None:
                 programs.stats["phase_plan_bypasses"] += 1
             return None
-        if programs.reuse.current is None:
-            self.prefix = programs.prompts.prefix_key(step)
-            entry = programs.prompts.bind_prefix(self.prefix, step.schedule, programs.current_counts)
-            if entry is not None:
-                programs.pending = None
-                programs.stats["program_misses"] -= 1
-                programs.stats["prefix_input_hits"] += 1
-                return programs._bind(step, entry)
-        # Existing exact/formula paths have priority. Use this fallback only
-        # after the scheduler prompt, chunk and emission checks in _phase.
-        entry = programs.attention.lookup(programs, step, programs.pending[1])
-        if entry is not None:
-            programs.pending = None
-            programs.stats["program_misses"] -= 1
-            return programs._bind(step, entry)
         if kind in self.full_trace:
             # No compact source was accepted for this phase. Keep the
             # ordinary full lowering and all its source validations.
@@ -543,7 +505,7 @@ class PhasePlans:
         decode = kind in ("single_decode", "decode")
         pattern = self.decode_pattern if decode else self.pattern
         trial = (decode and pattern is None and kind not in self.plans
-                 and self.pattern is not None and programs.approximate_decode)
+                 and self.pattern is not None)
         if trial:
             pattern = self.pattern
         if kind not in self.plans and pattern is None:
@@ -630,28 +592,13 @@ class PhasePlans:
                         prepared.topological_order(), prepared.block_repeats, step.schedule.step_id)
             # A complete native trace is still valid on an unexpected shape.
             return prepared if layers is None else None
-        graph, prices, calls, predictions = result
+        graph, prices, _, _ = result
         sample, programs.pending = programs.pending, None
         stats = programs.stats
         stats["phase_representative_hits" if plan.layers is not None else "phase_native_hits"] += 1
         stats["phase_" + kind.removesuffix("_context") + "_hits"] += 1
-        if programs.reuse.current is None:
-            stats["phase_context_hits" if kind.endswith("_context") else "phase_partial_hits"] += 1
         stats["program_misses"] -= 1
         stats["program_hits"] += 1
         stats["isl_plans" if graph.remote else "compact_plans"] += 1
-        if kind in ("decode", "single_decode"):
-            # Let the existing length/width and consecutive-token paths
-            # learn new Decode shapes from the freshly priced operators.
-            programs.remember(sample, calls, graph, prices, predictions, plan.call_ids)
-        else:
-            programs.attention.observe(programs, sample, calls, graph, prices, predictions)
-            if self.prefix is not None:
-                programs.prompts.learn_prefix(self.prefix, step.schedule, graph, calls, predictions,
-                                             prices, programs.current_counts)
-            if kind == "mixed" and sample[3] is not None:
-                programs.prompts.learn_mixed(sample[3], step.schedule, graph, calls, predictions,
-                                            prices, programs.current_counts)
-            programs.reuse.observe(programs, sample, calls, graph, prices, plan.call_ids)
-            stats["operator_calls"] += len(graph.edges)
+        programs.remember(sample, graph, prices)
         return graph.bind(step.schedule.step_id, prices)

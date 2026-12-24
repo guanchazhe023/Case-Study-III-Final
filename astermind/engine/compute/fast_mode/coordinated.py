@@ -12,8 +12,6 @@ from src.serving.workload.traced_forward import trace_layer_inputs
 
 from .phase_plans import PhasePlan
 from .programs import OperatorGraph
-from .rank_decode import RankDecode
-from .live import clock_services
 
 
 @contextmanager
@@ -61,7 +59,6 @@ class CoordinatedPlans:
         self.plans = OrderedDict()
         self.capture = None
         self.stats = execution.fast_plans.stats
-        self.decode = RankDecode(execution)
 
     def _key(self, step, lengths):
         schedule = step.schedule
@@ -90,12 +87,7 @@ class CoordinatedPlans:
 
         self.capture = None
         key = self._key(step, lengths)
-        if key is None:
-            self.decode.reset()
         if key is not None:
-            fast = self.decode.try_step(step)
-            if fast is not None:
-                return fast
             if key not in self.plans:
                 self.capture = key, step.schedule
             else:
@@ -127,7 +119,6 @@ class CoordinatedPlans:
                 return None
             graph, services, calls, _ = current
             timed = graph.bind(step.schedule.step_id, services)
-            self.decode.observe(graph, calls, services)
             commit()
         self.stats["coordinated_hits"] += 1
         self.stats["coordinated_source_calls"] += len(plan.calls)
@@ -136,10 +127,10 @@ class CoordinatedPlans:
         return timed
 
     def observe(self, calls, layout, prices):
-        if self.capture is None and self.decode.pending is None:
+        if self.capture is None:
             return
         capture = self.capture
-        schedule = capture[1] if capture else self.decode.pending
+        schedule = capture[1]
         self.capture = None
         if not all(c.call_id.startswith(schedule.step_id + ":") for c in calls):
             return
@@ -147,12 +138,6 @@ class CoordinatedPlans:
         # Independent remote branches can contend. Keep the original
         # event order in that case, and always resubmit real transfers.
         if graph.remote and not graph.ordered_transfers():
-            return
-        if self.decode.pending is not None:
-            services = tuple(None if j in graph.remote else prices[c.call_id].t_total_s
-                             for j, c in enumerate(calls))
-            self.decode.observe(graph, calls, clock_services(services) if graph.remote else services)
-        if capture is None:
             return
         key = capture[0]
         template = PhasePlan.compile(

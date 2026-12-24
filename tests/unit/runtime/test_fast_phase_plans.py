@@ -32,8 +32,6 @@ class PhaseTests(TestCase):
                 cell.network = SimpleNamespace(request_mode=True)
                 cell.owners = {("main", i): 0 for i in range(pp)}
                 programs = fast.fast_plans.programs
-                programs.approximate_decode = programs.approximate_prefill = True
-                self.use_phase_fallback(fast)
                 widths = [[(39, 0)], [(0, 40)], [(0, 91), (10, 0)],
                           [(0, 435), (177, 0)], [(0, 2700), (0, 14), (310, 0)]]
                 widths += [[(0, 32 + 300*i + k) for i in range(k)] for k in (2, 3, 4, 5)]
@@ -61,61 +59,8 @@ class PhaseTests(TestCase):
                 self.assertLessEqual(max(errors), .05)
                 self.assertLessEqual(sum(errors)/len(errors), .02)
 
-    def use_phase_fallback(self, execution):
-        # Isolate the representative-layer and direct mixed paths. A
-        # query-service hit would skip the plan under test altogether.
-        bypass = patch.object(execution.fast_plans.programs.attention.queries,
-                              "lookup", return_value=None)
-        bypass.start()
-        self.addCleanup(bypass.stop)
-
-    def test_direct_mixed_rebinds_current_wire_and_kv(self):
-        cfg = replace(configuration("deepseek-v3", tp=2, pp=4),
-                      expert_routing_seed=42, max_requests=32)
-        fast, detail = runtime(cfg, True), runtime(cfg, False)
-        owners = {("main", rank): rank // 2 for rank in range(8)}
-        p = fast.fast_plans.programs
-        self.bind(fast, owners, 1, [(0, 100)]*3 + [(31, 0)], seed=True)
-        self.use_phase_fallback(fast)
-        self.bind(fast, owners, 2, [(0, 200)]*3 + [(87, 0)])
-        self.assertEqual(len(p.prompts.mixed), 1)
-        step, lengths = synthetic(3, [(0, 120+i*260) for i in range(4)] + [(92, 0)])
-        result = p.lookup(step)
-        self.assertEqual(p.stats["mixed_input_hits"], 1)
-        full = prepare_scheduled_step(detail, step, lengths)
-        prices, remote, _ = predict_device_plan(full, detail, owners)
-        self.assertTrue(remote)
-        self.assertEqual({c.call_id: c.kernel_spec.transfer for c in full.calls if c.call_id in remote},
-                         {name: c.transfer for name, c in result.calls.items()})
-        calls = tuple(full.topological_order())
-        self.assertEqual(len(calls), len(result.logical.services))
-        for i, c in enumerate(calls):
-            if c.kernel_spec.variant == "mla_decode":
-                self.assertEqual(result.logical.services[i], ticks(prices[c.call_id].t_total_s))
-        self.assertEqual(len(p.prompts.mixed), 1)
-        self.assertIsNone(p.lookup(synthetic(4, [(0, 200)]*3 + [(92, 128)])[0]))
-        self.assertIsNone(p.lookup(synthetic(5, [(0, 200)]*3 + [(800, 0)])[0]))
-        p.approximate_prefill = False
-        self.assertIsNone(p.lookup(synthetic(6, [(0, 200)]*3 + [(94, 0)])[0]))
-
-    def test_direct_mixed_dense_local(self):
-        cfg = configuration("qwen3-4b", "nvidia_a800", tp=4)
-        fast, detail = runtime(cfg, True), runtime(cfg, False)
-        owners = {("main", rank): 0 for rank in range(4)}
-        p = fast.fast_plans.programs
-        self.bind(fast, owners, 1, [(0, 41)]*3 + [(31, 0)], seed=True)
-        self.use_phase_fallback(fast)
-        self.bind(fast, owners, 2, [(0, 42)]*3 + [(87, 0)])
-        step, lengths = synthetic(3, [(0, 43)]*3 + [(92, 0)])
-        result = p.lookup(step)
-        self.assertEqual(p.stats["mixed_input_hits"], 1)
-        full = prepare_scheduled_step(detail, step, lengths)
-        _, _, native = predict_device_plan(full, detail, owners)
-        self.assertLess(abs(result.native["duration"]/native["duration"] - 1), .05)
-
     def bind(self, fast, owners, number, rows, *, seed=False):
         programs = fast.fast_plans.programs
-        programs.approximate_prefill = programs.approximate_decode = True
         step, lengths = synthetic(number, rows)
         self.assertIsNone(programs.lookup(step))
         result = programs.phase_plans.lookup(programs, step, lengths, owners)
@@ -153,7 +98,6 @@ class PhaseTests(TestCase):
         fast, detail = runtime(cfg, True), runtime(cfg, False)
         owners = {("main", i): i//2 for i in range(8)}
         self.bind(fast, owners, 1, [(0, 80), (64, 0)], seed=True)
-        self.use_phase_fallback(fast)
         template = fast.fast_plans.programs.phase_plans.plans["mixed"]
         self.assertLess(len(template.contracts), len(template.slots))
         for i, rows in enumerate(([(0, 901), (153, 0)],
@@ -171,7 +115,7 @@ class PhaseTests(TestCase):
                                      call.call_id)
         self.assertEqual(fast.fast_plans.stats["phase_mixed_hits"], 2)
 
-    def test_decode_rebuilds_multirow_graph_and_preserves_width_calibration(self):
+    def test_decode_rebuilds_multirow_graph_and_rejects_width_change(self):
         cfg = replace(configuration("deepseek-v3", tp=2, pp=4),
                       expert_routing_seed=42, max_requests=32)
         fast, detail = runtime(cfg, True), runtime(cfg, False)
@@ -192,8 +136,8 @@ class PhaseTests(TestCase):
                 self.assertEqual(result.logical.services[j], ticks(prices[call.call_id].t_total_s),
                                  call.call_id)
         next_step, _ = synthetic(4, [(0, 140)]*4)
-        self.assertIsNotNone(programs.lookup(next_step))
-        self.assertEqual(fast.fast_plans.stats["decode_width_projections"], 1)
+        self.assertIsNone(programs.lookup(next_step))
+        self.assertEqual(fast.fast_plans.stats["decode_width_projections"], 0)
 
     def test_decode_switches_between_verified_launches_without_retracing(self):
         from astermind.engine.compute.fast_mode.programs import OperatorGraph
@@ -297,21 +241,11 @@ class PhaseTests(TestCase):
         fast, detail = runtime(cfg, True), runtime(cfg, False)
         owners = {("main", i): 0 for i in range(4)}
         self.bind(fast, owners, 1, [(0, 51)], seed=True)
-        # The earlier logical-KV program can now cover this width. Compare
-        # it with the full plan, then exercise the original phase fallback
-        # independently so that a hit cannot hide a broken repeat binding.
-        step, lengths = synthetic(2, [(0, 1079)])
-        direct = fast.fast_plans.programs.lookup(step)
-        self.assertIsNotNone(direct)
+        step, lengths, result = self.bind(fast, owners, 2, [(0, 1079)])
         full = prepare_scheduled_step(detail, step, lengths)
         self.assertTrue(full.block_repeats)
         _, external, native = predict_device_plan(full, detail, owners)
         self.assertFalse(external)
-        self.assertAlmostEqual(native["duration"], direct.native["duration"], places=12)
-        fast = runtime(cfg, True)
-        self.bind(fast, owners, 1, [(0, 51)], seed=True)
-        with patch.object(fast.fast_plans.programs.contexts, "lookup", return_value=None):
-            step, lengths, result = self.bind(fast, owners, 2, [(0, 1079)])
         self.assertAlmostEqual(native["duration"], result.native["duration"], places=12)
         self.assertEqual(fast.fast_plans.stats["phase_single_decode_hits"], 1)
 
@@ -339,9 +273,6 @@ class PhaseTests(TestCase):
                 fast, detail = runtime(cfg, True), runtime(cfg, False)
                 owners = {("main", i): 0 for i in range(4)}
                 p = fast.fast_plans.programs
-                p.approximate_prefill = True
-                self.assertNotEqual(p.key(synthetic(1, [(80, 0)])[0]),
-                                    p.key(synthetic(1, [(80, 16)])[0]))
                 for i, (q, k) in enumerate(((80, prefix), (84, prefix and 288)), 1):
                     step, _ = synthetic(i, [(q, k)])
                     step.generated_tokens["req0"] = int(not chunked)
@@ -353,12 +284,10 @@ class PhaseTests(TestCase):
                         plan = prepare_scheduled_step(fast, step, lengths)
                         predict_device_plan(plan, fast, owners, summary=True)
                         continue
-                    self.assertEqual(p.stats["prefix_input_hits"], 1)
+                    self.assertIsNotNone(result)
                     full = prepare_scheduled_step(detail, step, lengths)
                     _, _, native = predict_device_plan(full, detail, owners)
                     self.assertLess(abs(result.native["duration"]/native["duration"] - 1), .05)
-                far, _ = synthetic(3, [(84, 4096)])
-                self.assertIsNone(p.prompts.bind_prefix(p.prompts.prefix_key(far), far.schedule, ()))
 
     def test_mixed_prefix_updates_wire_and_decode(self):
         cfg = replace(configuration("deepseek-v3", tp=2, pp=4),
@@ -366,7 +295,6 @@ class PhaseTests(TestCase):
         fast, detail = runtime(cfg, True), runtime(cfg, False)
         owners = {("main", i): i//2 for i in range(8)}
         p = fast.fast_plans.programs
-        p.approximate_prefill = p.approximate_decode = True
         for i, (q, k) in enumerate(((192, 576), (210, 640)), 1):
             step, _ = synthetic(i, [(0, 80*i), (0, 145*i), (q, k)])
             lengths = (40, 40, q+k)
@@ -377,7 +305,7 @@ class PhaseTests(TestCase):
                 plan = prepare_scheduled_step(fast, step, lengths)
                 predict_device_plan(plan, fast, owners, summary=True)
                 continue
-            self.assertEqual(p.stats["prefix_input_hits"], 1)
+            self.assertIsNotNone(result)
             full = prepare_scheduled_step(detail, step, lengths)
             prices, remote, _ = predict_device_plan(full, detail, owners)
             self.assertTrue(remote)
@@ -387,18 +315,15 @@ class PhaseTests(TestCase):
                 if c.kernel_spec.variant == "mla_decode":
                     self.assertEqual(result.logical.services[j], ticks(prices[c.call_id].t_total_s))
 
-    @patch("astermind.engine.compute.fast_mode.prefill.PromptPrograms.bind_prefix", return_value=None)
     @patch("astermind.engine.compute.fast_mode.phase_plans.LayerPattern.expand", return_value=None)
-    @patch("astermind.engine.compute.fast_mode.attention.AttentionPrograms.lookup", return_value=None)
-    def test_chunk_and_prefix_only_share_structure(self, _attention, _expand, _bind_prefix):
-        # Exercise native fallback if neither the boundary nor the input projection matches.
+    def test_chunk_and_prefix_only_share_structure(self, _expand):
+        # Exercise native fallback when layer boundaries differ.
         cfg = replace(configuration("deepseek-v3", tp=2, pp=4),
                       expert_routing_seed=42, max_requests=32)
         fast, detail = runtime(cfg, True), runtime(cfg, False)
         owners = {("main", i): i//2 for i in range(8)}
         programs = fast.fast_plans.programs
         self.bind(fast, owners, 1, [(0, 80), (64, 0)], seed=True)
-        anchors = {k: len(v) for k, v in programs.reuse.samples.items()}
         # The shorter query with a cached prefix changes the kernel count.
         # Its first miss must learn a second structure without losing the first.
         rows = ((256, 0, 768), (320, 256, 768), (192, 576, 768),
@@ -408,7 +333,6 @@ class PhaseTests(TestCase):
             step.generated_tokens["req1"] = int(q + kv == total)
             lengths = (40, total)
             self.assertIsNone(programs.lookup(step))
-            self.assertIsNone(programs.reuse.current)
             result = programs.phase_plans.lookup(programs, step, lengths, owners)
             if i in (3, 5):
                 self.assertIsNone(result)
@@ -425,10 +349,8 @@ class PhaseTests(TestCase):
             for j, c in enumerate(full.topological_order()):
                 if c.call_id not in remote:
                     self.assertEqual(result.logical.services[j], ticks(prices[c.call_id].t_total_s), c.call_id)
-        self.assertEqual(fast.fast_plans.stats["phase_partial_hits"], 1)
-        self.assertEqual(fast.fast_plans.stats["phase_context_hits"], 3)
+        self.assertEqual(fast.fast_plans.stats["phase_mixed_hits"], 4)
         self.assertEqual(len(programs.phase_plans.context_variants["mixed_context"]), 1)
-        self.assertEqual(anchors, {k: len(v) for k, v in programs.reuse.samples.items()})
 
     def test_new_layer_bodies_preserve_full_dependencies_and_services(self):
         from astermind.engine.compute.fast_mode.programs import OperatorGraph
@@ -449,8 +371,6 @@ class PhaseTests(TestCase):
             # The native Detail tracer cannot mix zero and nonzero Prefill
             # prefixes. In that case compare with the full Fast trace.
             reference = runtime(cfg, True) if len(prefills) > 1 else detail
-            if reference is not detail:
-                reference.fast_plans.programs.approximate_prefill = True
             full = prepare_scheduled_step(reference, step, lengths)
             prices, remote, _ = predict_device_plan(full, reference, owners)
             calls, layout = fast.fast_plans.bind(full, fast, owners)
@@ -471,10 +391,8 @@ class PhaseTests(TestCase):
         cfg = replace(configuration("deepseek-v3", tp=2, pp=4),
                       expert_routing_seed=42, max_requests=32)
         fast, reference = runtime(cfg, True), runtime(cfg, True)
-        reference.fast_plans.programs.approximate_prefill = True
         owners = {("main", i): i//2 for i in range(8)}
         p = fast.fast_plans.programs
-        p.approximate_prefill = p.approximate_decode = True
         for i, rows in enumerate(([(0, 100)]*3 + [(128, 1000), (300, 0)],
                                   [(0, 200)]*5 + [(100, 0), (210, 800), (144, 0)]), 1):
             step, _ = synthetic(i, rows)
@@ -486,7 +404,7 @@ class PhaseTests(TestCase):
                 plan = prepare_scheduled_step(fast, step, lengths)
                 predict_device_plan(plan, fast, owners, summary=True)
                 continue
-            self.assertEqual(p.stats["prefix_input_hits"], 1)
+            self.assertIsNotNone(result)
             full = prepare_scheduled_step(reference, step, lengths)
             prices, remote, _ = predict_device_plan(full, reference, owners)
             self.assertEqual({c.call_id: c.kernel_spec.transfer for c in full.calls if c.call_id in remote},
@@ -494,17 +412,12 @@ class PhaseTests(TestCase):
             for j, c in enumerate(full.topological_order()):
                 if c.kernel_spec.variant == "mla_decode":
                     self.assertEqual(result.logical.services[j], ticks(prices[c.call_id].t_total_s))
-            self.assertEqual(len(p.prompts.prefixes), 1)
-            far, _ = synthetic(3, [(0, 200)]*5 + [(350, 0), (12, 800), (92, 0)])
-            self.assertIsNone(p.prompts.bind_prefix(p.prompts.prefix_key(far), far.schedule,
-                                                    p.current_counts))
 
     def test_chunk_on_native_repeat_plan(self):
         cfg = configuration("qwen3-4b", "nvidia_a800", tp=4)
         fast, detail = runtime(cfg, True), runtime(cfg, False)
         owners = {("main", i): 0 for i in range(4)}
         programs = fast.fast_plans.programs
-        programs.approximate_prefill = True
         for i, (q, kv) in enumerate(((128, 128), (203, 256)), 1):
             step, _ = synthetic(i, [(q, kv)])
             step.generated_tokens["req0"] = int(i == 2)
@@ -519,11 +432,10 @@ class PhaseTests(TestCase):
             full = prepare_scheduled_step(detail, step, lengths)
             _, _, native = predict_device_plan(full, detail, owners)
             self.assertAlmostEqual(native["duration"], result.native["duration"], places=12)
-        self.assertEqual(fast.fast_plans.stats["phase_context_hits"], 1)
+        self.assertEqual(fast.fast_plans.stats["phase_prefill_hits"], 1)
 
     def test_skip_missing_emission_and_explicit_rows(self):
         programs = runtime(configuration(), True).fast_plans.programs
-        programs.approximate_prefill = True
         for i, partial in enumerate((False, True)):
             step, lengths = synthetic(i, [(512, 0)])
             if partial:
@@ -536,11 +448,8 @@ class PhaseTests(TestCase):
 
     def test_chunk_guards(self):
         programs = runtime(configuration(), True).fast_plans.programs
-        for enabled, q, kv, prompt, emitted in (
-                (False, 64, 64, 128, 1), (True, 64, 64, 127, 1),
-                (True, 64, 64, 129, 1), (True, 1, 64, 65, 1)):
-            with self.subTest(enabled=enabled, q=q, prompt=prompt):
-                programs.approximate_prefill = enabled
+        for q, kv, prompt, emitted in ((64, 64, 127, 1), (64, 64, 129, 1), (1, 64, 65, 1)):
+            with self.subTest(q=q, prompt=prompt):
                 step, _ = synthetic(1, [(q, kv)])
                 step.generated_tokens["req0"] = emitted
                 self.assertIsNone(programs.lookup(step))

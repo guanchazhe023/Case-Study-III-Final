@@ -142,10 +142,6 @@ def _encode_block(block):
     return zlib.compress(raw, level=1)
 
 
-def _encode_chunk(rows):
-    return [(link, time, _encode_block(block)) for link, time, block in rows]
-
-
 def _encode_prepared(rows):
     return [(link, time, _encode_block(block)) for link, time, block, _ in rows]
 

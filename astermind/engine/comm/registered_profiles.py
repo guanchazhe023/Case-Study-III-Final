@@ -1,9 +1,7 @@
 """Use Uni3Sim's pinned profile catalog with Comm's physical routes."""
-from dataclasses import replace
 from functools import lru_cache
 from itertools import permutations
 from math import ceil, isfinite
-from types import SimpleNamespace
 
 from .collective_plan import collective_waves
 from .estimator import Estimate
@@ -183,39 +181,6 @@ def _whole_large_message(task, phase_policy):
     cutoff = phase_policy.large_message_min_bytes
     return (cutoff is not None and task.operation == 'all_reduce'
             and len(task.participants) == 2 and task.bytes >= cutoff)
-
-
-def bind_registered_ring(task, policy, card, bandwidth_gbps, latency_ns, port):
-    """Price the registered ring after Fast has certified its routes and policy."""
-    profile = registered(card, task.operation, 'ring', LINKS[card])
-    prototype = replace(task, algorithm='ring')
-    width = len(task.participants)
-    capacity = min(bandwidth_gbps * 125, port)
-    preset = profile.surrogate_topology
-    topology = None if preset is None else upstream_theory().Topology(preset.bisection_bw_bytes_per_us,
-                                                                     preset.hop_count)
-    entries = {}
-
-    def evaluate(size, _):
-        if task.operation == 'all_reduce' and size % width:
-            return None
-        actual = replace(prototype, bytes=size)
-        try:
-            protocol = _adapter()._selected_vendor_protocol(actual, profile)
-        except (ValueError, NotImplementedError):
-            return None
-        key = protocol, _whole_large_message(actual, profile.protocol_policy)
-        if key not in entries:
-            parameters, startup, _ = _whole_parameters(
-                actual, profile, protocol, 'ring', capacity, latency_ns, policy)
-            entries[key] = upstream_theory().TheoryDerivedSurrogate(**parameters), startup
-        model, startup = entries[key]
-        data_bytes = size * width if task.operation == 'all_gather' else size
-        value = model.predict(data_bytes, width, 'ring', profile.credits, startup_us=startup,
-                              topology=topology, collective=task.operation.replace('_', ''))
-        return elapsed_ns(value) * 10**9
-
-    return evaluate
 
 
 def whole_registered(task, routes, policy, selection):

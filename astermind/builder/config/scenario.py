@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Literal
 from pydantic import Field, PrivateAttr, model_validator
-from astermind.common.contracts import Contract, ComputeModeConfig, Identifier, Nanoseconds
+from astermind.common.contracts import Contract, ComputeModeConfig, Identifier
 from .deployment import Positive, ServingCell
 from .requests import Request, Migration
 from .communication import CommPolicy
@@ -54,13 +54,15 @@ class SimulationConfig(ComputeModeConfig):
     # Explicit trace replay semantics. A declared parent is a candidate for
     # a local prefix, not a hard dependency on another turn's completion.
     fast_cell_local_history: bool = False
-    # Optional mathematical decode approximation in native Fast workers.
-    # Expert-parallel routing and network service are never approximated.
+    # Legacy flags retain offline graph and network scheduling options only.
+    # Neither flag enables approximate operator timing or decode folding.
     fast_approximate_decode: bool = False
+    # Opt-in, per-Cell approximate timing. A window includes its measured step.
+    fast_decode_reuse_window: int = Field(default=0, strict=True, ge=0, le=128)
+    fast_prefill_reuse: bool = False
     # Fast inference has one bandwidth ledger per Cell. The global option
     # is retained for paired experiments with the original shared network.
     fast_isl_scope: Literal["cell", "global"] = "cell"
-    # Independent opt-in for shape projections of new, unchunked prompts.
     fast_approximate_prefill: bool = False
     # Cell workers predict compute. Routing and event publication stay in Engine.
     compute_placement: Literal["auto", "cell", "engine"] = "auto"
@@ -133,6 +135,10 @@ class SimulationConfig(ComputeModeConfig):
 
     @model_validator(mode="after")
     def validate_ids(self):
+        if (self.fast_decode_reuse_window or self.fast_prefill_reuse) and (
+                self.compute_mode != "fast_mode" or self.timeline_granularity == "batch"
+                or self.compute_placement == "engine" or self.fast_isl_scope != "cell"):
+            raise ValueError("batch timing reuse requires Fast request workers with Cell-local ISL")
         if self.fast_approximate_prefill and (self.compute_mode != "fast_mode"
                 or self.timeline_granularity == "batch" or self.compute_placement == "engine"):
             raise ValueError("approximate prefill requires Fast request workers")

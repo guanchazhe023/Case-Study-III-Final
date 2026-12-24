@@ -1,6 +1,6 @@
 """Shared placement and task adaptation for the runtime batch executor."""
 from astermind.engine.comm.operator import CommunicationOperator
-from astermind.engine.comm.native_intra import native_enabled, bind_native_context, bind_native_broadcast_context, ERROR_PREFIX
+from astermind.engine.comm.native_intra import native_enabled, bind_native_context, ERROR_PREFIX
 
 
 class NetworkBatchExecutor:
@@ -69,10 +69,3 @@ class NetworkBatchExecutor:
             bind_native_context(self.comm.network, task, call.kernel_spec,
                                 execution.hardware_by_id[call.kernel_spec.hardware_id])
         return task
-
-    def _bind_input_distribution(self, task, execution, pool):
-        if native_enabled(getattr(self.comm, 'policy', None), self.cell_id):
-            try:
-                bind_native_broadcast_context(self.comm.network, task, execution.hardware_by_id[pool.hardware_id])
-            except Exception as error:
-                raise ValueError(ERROR_PREFIX + str(error)) from error

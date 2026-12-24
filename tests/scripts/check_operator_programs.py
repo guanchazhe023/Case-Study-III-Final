@@ -55,6 +55,10 @@ def measure(cfg, *, project=False):
         start = perf_counter()
         actual, hit = evaluate(worker, b, owners, fast=True)
         elapsed = perf_counter() - start
+        if worker.model.num_experts and hit:
+            raise AssertionError("routed steps must run native expert routing")
+        if not worker.model.num_experts and calibration == target and not hit:
+            raise AssertionError("identical dense input did not reuse its program")
         if expected <= 0 or actual <= 0:
             raise ValueError("non-positive service time")
         row = dict(model=cfg.model_file, hardware=cfg.hardware_id,
@@ -77,8 +81,9 @@ def main():
     parser.add_argument("--project", action="store_true", help="vary query length and decode context")
     args = parser.parse_args()
     results = measure(configuration(args.model, args.hardware, args.tp, args.pp, args.ep), project=args.project)
-    if not all(r["error"] <= .1 for r in results) or not any(r["hit"] for r in results):
-        raise SystemExit("accuracy or replay coverage failed")
+    # Changed shapes must be repriced. Routed workloads cannot bypass routing.
+    if not all(r["error"] <= .05 for r in results) or sum(r["error"] for r in results) / len(results) > .02:
+        raise SystemExit("kernel accuracy check failed")
 
 
 if __name__ == "__main__":

@@ -374,13 +374,6 @@ class ServingScheduler:
                 and all(self._progress[r.request_id]["generated_tokens"] > 0
                         and r.phase == "decode" for r in step.schedule.requests))
 
-    def _seal_resume(self, end):
-        step = self._inflight[0]
-        if self._can_pair(step):
-            plane, _, counts = self._fast_pair
-            plane.submit_fenced_resume(step, end)
-            counts["overlapped_steps"] += 1
-
     def _complete_step(self, end):
         if self._pool_failure is not None:return
         if self._inflight is None:

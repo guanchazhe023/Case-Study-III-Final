@@ -5,7 +5,7 @@ ordered participants and data layout remain immutable when selecting an algorith
 """
 from dataclasses import replace
 from astermind.builder.config.communication import (
-    Scope, ALGORITHMS, DEFAULT_ALGORITHMS, CellCommPolicy, LAYERED_COLLECTIVES,
+    ALGORITHMS, DEFAULT_ALGORITHMS, LAYERED_COLLECTIVES,
 )
 
 

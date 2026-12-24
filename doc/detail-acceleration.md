@@ -4,24 +4,47 @@
 
 提交 `05550d1` 保存了旧 Fast 与原 Detail。本版用 `compute_mode="fast_mode"` 启用由 Detail Midlayer 派生的编译执行路径，配置中省略 `detail_prediction_method`。对照组使用 `compute_mode="detail_mode"` 和 `detail_prediction_method="midlayer"`。Detail 原有的逐算子 Roofline 选项仍可使用。旧 Fast 层级公式、独立执行器、固定通信表达式、Batch 结果缓存已移除。
 
-比较入口时应保持同一模型、设备、并行、vLLM 版本、KV、路由和回传设置。旧场景的 vLLM 0.30 原生会话、离线拓扑与统计功能保留。原 Fast 专用的 `fast_roofline` 效率参数不再用于估时。普通网络与 Detail 使用同一个共享链路分配器，显式的离线轨道帧仍按原帧语义传输。逐批返回选 `by_batch`，整请求返回选 `on_completion`。后者无法从一次收包得到流式 TPOT。
+比较入口时应保持同一模型、设备、并行、vLLM 版本、KV、路由和回传设置。旧场景的 vLLM 0.30 原生会话、离线拓扑与统计功能保留。原 Fast 专用的 `fast_roofline` 效率参数不再用于估时。显式的离线轨道帧仍按原帧语义传输。逐批返回选 `by_batch`，整请求返回选 `on_completion`。后者无法从一次收包得到流式 TPOT。
 
 结果中的 `provenance.requested_compute_mode` 记录用户入口，`provenance.compute_mode` 记录实际执行模式，`provenance.compute_modes` 列出各 Cell 的预测方法。旧的整机性能数字只适用于历史版本。
 
 ## Fast 请求级算子执行
 
-Fast 在 Cell 内用 Midlayer 校准各算子的服务时间，后续在近似形状上复用或修正这些服务时间。**这条路径有近似误差。** 每批按依赖图重新求完成时间，不保存整批延迟。Detail 仍按原有方法运行。两者都保留 vLLM 的调度和 KV 管理。
+每个 Cell 逐批运行原生调度和 KV 管理。每个 Decode 步都要组批和回写。跨进程合并输出通知不会跳过中间批次。默认逐批估时，规则如下。
 
-1. [OperatorPrograms](../astermind/engine/compute/fast_mode/programs.py) 只在私有请求级 Cell 中启用。按池、阶段、DP rank、查询长度、KV 长度区间及显式输入区分样本。首次遇到新形状时，从实际执行图和硬件预测取得各算子的服务时间。同 rank、同资源、同算子描述及 FA3 伴随算子描述的重复层允许共享校准值，忽略部分来源标识差异。
-2. [RowProfiles](../astermind/engine/compute/fast_mode/geometry.py) 对纯长度输入、同星稠密模型的相邻预填充长度做局部估算。按每行和整批的 16、128 对齐状态隔离样本。保留启动开销，普通半精度 GEMM 按硬件 Roofline 比例修正，Attention 按因果查询键对数修正，其他随行数变化的服务按行数修正。针对单星稠密模型纯 Decode，若所有行的 KV 长度均超过 512 且有标准 FlashAttention Decode 算子，按当前 KV 总量调整每个主 Attention 算子的可变耗时。组合与启动开销保持不变。其他路径的 KV 长度在同一区间内仍可能产生误差。
-3. 对支持的 MoE，每步按当前路由种子和步号计算专家负载。只在相同分片的局部负载分布匹配时复用对应的专家服务。遇到新负载时，可用原生 Fused MoE 预测器单独重算受影响的算子。动态流量矩阵、特殊 FP8、抢占、KV 换入换出、显式模型输入、主机时序等不满足模板条件时，重新生成计划或转回原生执行。
-4. 安装时可执行 `python -m astermind.common.build_native`。同星图由 C 或 Python 按拓扑顺序逐算子求解。跨星图只保存消息描述和依赖，在前驱实际结束时提交给共享通信模块。网络完成回调解锁后继。全局请求、KV 和集合通信使用同一个链路分配器。跨星服务时间不进入设备算子样本。
+1. [算子耗时复用](../astermind/engine/compute/fast_mode/programs.py)仅在同一 Cell 内生效。稠密模型要求工作池、阶段、各请求新增长度和已计算长度、显式输入等一致。KV 长度增加一个 Token 也会使原来的耗时向量失效。MoE 每步按原生规则计算路由，不复用上一步的专家负载。
+2. [代表层与执行图](../astermind/engine/compute/fast_mode/phase_plans.py)可跨输入形状复用结构。当前批次重新生成代表层的算子输入，验证设备依赖和传输边界，调用原生预测器。结构不匹配时重新展开。每个逻辑层仍参与执行时间计算。
+3. [Kernel 预测](../astermind/engine/compute/fast_mode/plans.py)使用当前硬件的 Midlayer 预测器。保留等价算子的结果复用，不对相邻长度插值。跨星节点只保存传输描述，使用当前链路状态计算时延。
 
-通过 `measurement.request_execution` 查看 `fast_program_hits`、`fast_program_misses`、`fast_program_bypass`、`fast_row_projections`、`fast_decode_projections`、`fast_expert_rebinds`、`fast_native_graphs`、`fast_operator_calls` 和 `fast_isl_plans`。统计未发生的项目可以省略。设备样本只在本次仿真的 Cell 内有效。大量新形状、动态专家或跨星回调可能显著增加耗时。
+旧配置仍可包含 `fast_approximate_decode` 和 `fast_approximate_prefill`。离线模式仍按原配置选择多副本结构复用、独立链路调度和统计选项。这两个字段无法开启算子近似或连续 Decode 折叠。
+
+`measurement.request_execution` 中的 `fast_program_hits` 包含模板重新估时和等价耗时复用。`fast_phase_representative_hits` 单独统计代表层命中。
+
+### 可选的 Decode 整批时延复用
+
+在 Fast 请求级仿真场景的顶层设置 `"fast_decode_reuse_window": 128` 可以启用[时延复用](../astermind/engine/compute/fast_mode/batch_reuse.py)。默认值 0 关闭纯 Decode 复用。窗口包含重新估时的首批。每个 Cell 仅保存最近一次正常完成的 Decode 估时，命中后不会重置窗口。每批仍调用 vLLM，独立处理 KV、Token、完成事件和请求回传。
+
+- 仅用于 DP1、未启用 EP 的原生 Cell 请求工作进程。只接受纯 Decode，要求请求顺序、工作池和输入来源一致，每行 KV 恰好递增 1。发生抢占、重算、加载或迁出 KV 时重新估时。普通页分配和释放仍由 vLLM 执行。
+- 跨星批次必须在同一 Cell 私有网络帧内通过空闲链路求解，命中时网络仍须空闲，预计完成时间必须早于帧结束与仿真截止时间。复用范围包含输入分发和批内通信。共享全网竞争模式不允许开启。
+- 初始窗口取 32 与配置上限中的较小值。窗口到期后完整运行一次 Fast 估时。相邻实估时延相对新值变化不超过 0.5% 时窗口翻倍，最多 128。变化在 0.5% 至 2% 之间时减半，超过 2% 时下一批也重新估时。窗口内的跳变无法提前检测，特别是专家路由和内核算法切换。该方法为近似估计，需分别用各配置的 Detail 结果检验精度。
+- `fast_decode_reuse_hits` 统计直接沿用时延的批次，`fast_decode_reuse_predictions` 统计候选中重新估时的批次，`fast_decode_reuse_checks` 统计到期复测，`fast_decode_reuse_resets` 统计超过 2% 的复测。逻辑 ISL 算子数包括复用批次，实际求解数不包括它们。
+
+### 可选的 Prefill 和 Mixed 整批时延复用
+
+顶层设置 `"fast_prefill_reuse": true` 可单独启用，默认关闭。与纯 Decode 共用 DP1、无 EP、Cell 私有网络和完成时间边界检查。每个 Cell 最多保留 64 种输入组合，只保存成功完成的时延和通信计数。每种组合最多连续命中 31 次，随后重新估时。
+
+- 仅处理长度仿真。每一行的顺序、阶段和 Prefill 输入量、已有 KV、前缀命中量、是否产生 Token 都须匹配。不同请求可以复用相同形状的时延。连续两个 4096 Token 分块的已有 KV 不同，不能互相复用。单 Token Prefill 回退到原流程。
+- Mixed 中各 Decode 行相对实估批次的 KV 差值均须不超过 32 Token。命中不会累积放宽边界。出现显式输入、重算、抢占、投机解码、KV 迁移或驱逐时，重新预测。HBM 本地命中和缺失仍由 vLLM 逐批记账。
+- 在 `fast_prefill_reuse_hits` 和 `fast_mixed_reuse_hits` 分别查看命中数。命中时不重算专家路由或批内通信，只沿用历史时延。未启用 EP 的 MoE 仍可能有路由差异，使用前应按当前部署与 Detail 逐批对照。
 
 ### Fast 跨星执行与带宽竞争
 
-[Cell](../astermind/engine/compute/fast_mode/relay.py) 将本地前驱、设备串行约束和尾部计算转为跨星算子之间的时间依赖。Engine 按就绪顺序释放这些算子。同一时刻可能竞争的分支保留独立释放和完成事件。请求上传、结果回传、KV 和集合通信共用当前网络帧和带宽分配器。
+[Cell](../astermind/engine/compute/fast_mode/relay.py) 将本地前驱、设备串行约束和尾部计算转为跨星算子之间的时间依赖。同一时刻可能竞争的分支保留独立释放和完成事件。
+
+请求模式启用共享带宽时，`fast_isl_scope` 决定星间链路竞争的范围。
+
+- `"cell"` 是默认值。主进程统一处理请求上传、结果回传和 KV 迁移的带宽竞争。各 Cell 在本地处理推理中的跨星 P2P 和集合通信，分别维护带宽占用。
+- `"global"` 让推理通信和请求转发共用全局链路分配器。配置 KV 迁移时须使用 `"cell"`。
 
 - [空闲窗口](../astermind/engine/compute/fast_mode/idle_windows.py) 只记录由共享分配器实际处理、期间没有外部事件介入的通信算子。记录包含算子内部各条流的分配过程，限定在当前路由和网络帧。其他流在用、帧变化、后续事件可能干扰时，交回实时分配器。
 - [顺序执行](../astermind/engine/compute/fast_mode/ordered_waves.py) 要求相邻跨星算子之间存在依赖。每次重新计算各算子的开始和结束时刻，检查其他前驱与本地尾部。事件记录按需展开，保留原来的任务标识和时序。
@@ -53,7 +76,7 @@ Fast 请求级路径的校准只保留有限数量的未绑定算子描述和按
 
 ### Fast 精度与速度复查
 
-- `python -m tests.scripts.check_operator_programs` 对比独立 Midlayer 与 Fast，增加 `--project` 可检查未见过的预填充长度和对齐边界。用 `--model`、`--hardware`、`--tp`、`--pp`、`--ep` 切换配置。报告分开列出校准时间、目标时间及是否复用。样本误差按单批服务时间计算，10% 为测试目标，不保证任意负载的分位数误差。
+- `python -m tests.scripts.check_operator_programs` 对比独立 Midlayer 与 Fast，增加 `--project` 可检查未见过的预填充长度和对齐边界。用 `--model`、`--hardware`、`--tp`、`--pp`、`--ep` 切换配置。报告分开列出校准时间、目标时间及是否复用。样本误差按单批服务时间计算，检查平均绝对相对误差不超过 2%、最大单批误差不超过 5%。历史计时不适用于本次回退后的版本。
 - 速度按回放墙钟时间除以实际执行批次数计算。另报含初始化的总墙钟时间。多 Cell 同时运行时，全局墙钟均值反映吞吐量，不能当作单个 Cell 的单批执行耗时。复测时保留原始请求时间、通信配置和回传方式。
 
 ## Detail 中一个 Batch 如何得到时间
@@ -80,7 +103,7 @@ Detail 的 Midlayer 基准是本机独立 Uni³Sim `ec4c797f3009f918b21df6655511
 
 两个进程各自构图后，7,816 个 Kernel 的预测总时间（包含 508 个通信节点）和 8 个 DAG 时长逐项相等。迁移前的差异集中在 FlashAttention、FA3 元数据准备和 Fused MoE。H200 FA3 GQA 路径保留提交、初始 Q/K 就绪、初始 Metadata、参数读取和 KV 满空通知的原生处理。各项可能重叠，不能手工相加。其他硬件和算子按各自的原生预测器处理。
 
-用 `python -m pytest tests/unit/runtime/test_detail_uni3sim.py` 检查同星时长、FA3 分项和 TP 同星、PP 跨星的分界。运行 `python fig9/run_wsl.py --detail` 可复查 Engine 和 Cell 执行路径。`tests/scripts/run_supported_compute.py` 检查支持矩阵和通信绑定。矩阵可运行性不代表所有组合均与独立版逐项对照过。
+用 `python -m unittest tests.unit.runtime.test_detail_uni3sim` 检查同星时长、FA3 分项和 TP 同星、PP 跨星的分界。`tests/scripts/run_supported_compute.py` 检查支持矩阵和通信绑定。矩阵可运行性不代表所有组合均与独立版逐项对照过。
 
 ## 优化顺序（统一分发前的历史基线）
 
@@ -103,6 +126,6 @@ Detail 的 Midlayer 基准是本机独立 Uni³Sim `ec4c797f3009f918b21df6655511
 
 ## 精确执行阶段的历史验收条件
 
-- `python fig9/run_wsl.py --detail` 对照 Engine、Cell 批次模式、Cell 请求模式以及 Fast 编译执行路径。`python fig9/run_wsl.py --test-fast` 覆盖离线调度、KV、通信、并行节点合流、同资源串行与启动检查。
+- 在仓库根目录运行 `python -m unittest discover -s tests/unit/runtime -p "test_fast*.py"` 检查 Fast 的调度、KV、通信和执行图。运行 `python -m unittest tests.unit.runtime.test_cell_startup` 检查 Cell 启动。
 - 保留同一时间粒度下的批次构成、逐算子预测值、执行顺序、起止整数 tick 和通信事件。请求级测试核对选址、首 token、计算完成、输出到达、TTFT、TPOT、E2E。允许改变墙钟耗时，仿真时刻必须精确相同。
 - 当前核验包含 Qwen3-4B、Qwen3-8B，单星 TP2 和双星 PP2。之后每项优化需扩展到多模型、异构硬件、EP、混合批次、不同长度及链路竞争。未验证的动态结构保留完整 Detail 路径。

@@ -2,7 +2,8 @@
 
 import hashlib
 from bisect import bisect_right
-from .token_bytes import TokenRuns, update
+from .symbolic import TokenRuns
+from .token_bytes import update
 
 
 def incremental_hasher(history, spec, block_size, *, bulk=False):

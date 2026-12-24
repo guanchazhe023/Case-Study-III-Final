@@ -54,7 +54,6 @@ class RequestDriver:
         self.counts = Counter()
         self.pool = None
         self.group_outputs = False
-        self.idle_horizon = None
         self.summary = getattr(sim, "_fast_summary", None)
         public = GlobalTimeline(host=self)
         public.events = sim.loop.events
@@ -81,13 +80,6 @@ class RequestDriver:
                 if policy.shared_bandwidth and getattr(sim.config, "fast_isl_scope", "cell") == "cell":
                     from .compute.fast_mode.cell_isl import CellFrames
                     self.cell_frames = CellFrames(policy, sim.cells)
-                    # These selectors read the host request count and the
-                    # physical graph. Neither inspects live KV allocations.
-                    # A real input always wakes its Cell at the arrival tick.
-                    if (self.group_outputs and self.summary and sim.config.fast_cell_local_history
-                            and sim.config.cell_selection in ("least_loaded_per_turn", "nearest_per_turn")
-                            and not sim.config.migrations and self.host.end is not None):
-                        self.idle_horizon = self.host.end
                 elif policy.shared_bandwidth and self.host._integer_keys:
                     from .compute.fast_mode.idle_windows import IdleWindows
                     from .compute.fast_mode.wave_windows import WaveWindows
@@ -277,12 +269,11 @@ class RequestDriver:
                            max_model_len=cell.max_model_len, stream_outputs=not self.deliver_on_completion)
             if getattr(self, "group_outputs", False):
                 options["group_outputs"] = True
-                if getattr(self, "idle_horizon", None) is not None:
-                    options["idle_horizon"] = self.idle_horizon
-            if getattr(getattr(self.sim, "config", None), "fast_approximate_decode", False):
-                options["approximate_decode"] = True
-            if getattr(getattr(self.sim, "config", None), "fast_approximate_prefill", False):
-                options["approximate_prefill"] = True
+            window = getattr(self.sim.config, "fast_decode_reuse_window", 0)
+            if window > 1:
+                options["decode_reuse_window"] = window
+            if getattr(self.sim.config, "fast_prefill_reuse", False):
+                options["prefill_reuse"] = True
             inputs = self.arrivals.pop(key, ())
             replies = self.replies.pop(key, ())
             if getattr(self, "cell_frames", None) is not None:

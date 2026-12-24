@@ -70,12 +70,10 @@ def prepare_scheduled_step(execution, step, source_prompt_lengths):
                                                glm_prefill_attention_source="force_sparse_mqa")
     try:
         fast = getattr(execution, "fast_plans", None)
-        if fast is not None and execution.model.num_experts and step.schedule.token_count >= 16:
-            from .fast_mode.step_routing import group_trace_inputs
-            execution.runtime_inputs = group_trace_inputs(execution.runtime_inputs, execution, step.schedule)
         if fast is not None and execution._lowering_memo is not None:
             with execution._lowering_memo.step():
-                if (execution.model.model_type == "deepseek_v3" and fast.programs.approximate_prefill
+                # Accept zero-length prefix rows in a mixed native trace.
+                if (execution.model.model_type == "deepseek_v3"
                         and step.model_source_inputs is None):
                     contexts = [row.computed_tokens for row in step.schedule.requests
                                 if row.scheduled_tokens > 1]
@@ -295,11 +293,7 @@ def create_midlayer_runtime(config: MidlayerCellConfig, *, with_scheduler: bool 
         if documents is not None:
             # HWSpec deep-copies dictionary inputs and validates every instance.
             hardware_path = documents.load(hardware_path)
-    if fast_mode and config.hardware_id == "nvidia_h200" and model.attention_layout != "standard_gqa":
-        from .fast_mode.causal_mla import FastMLAHardware
-        hardware = FastMLAHardware(hardware_path)
-    else:
-        hardware = HWSpec(hardware_path)
+    hardware = HWSpec(hardware_path)
     if hardware.hardware_id != config.hardware_id:
         raise ValueError("Cell hardware_id does not match the selected hardware profile")
     parallel = ParallelConfig(data_parallel_size=config.data_parallel_size,

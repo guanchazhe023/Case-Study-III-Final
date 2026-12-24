@@ -1,39 +1,11 @@
 """Optional native backend for per-Cell binary dependency instructions."""
 from array import array
 from ctypes import (CDLL, POINTER, c_char_p, c_double, c_int32, c_int64, c_size_t,
-                    c_uint32, c_void_p, cast, create_string_buffer)
+                    c_uint32, c_void_p, create_string_buffer)
 from functools import lru_cache
 from pathlib import Path
 
 LIBRARY = Path(__file__).resolve().parents[2] / "build" / "fast_operators.so"
-
-
-@lru_cache(maxsize=1)
-def _cta_queue():
-    try:
-        solve = CDLL(str(LIBRARY)).astermind_cta_schedule_v1
-    except (AttributeError, OSError):
-        return None
-    solve.argtypes = (POINTER(c_double), c_size_t, c_uint32, POINTER(c_double),
-                      POINTER(c_uint32), POINTER(c_uint32))
-    solve.restype = c_int32
-    return solve
-
-
-def schedule_ctas(costs, workers):
-    """Optional binary64 queue for a single service with no first-read state."""
-    if not 0 < workers <= 65536 or not 0 < len(costs) < 2**32:
-        return None
-    solve = _cta_queue()
-    if solve is None:
-        return None
-    vector = array('d', costs)
-    load = (c_double * workers)()
-    assigned = (c_uint32 * workers)()
-    if solve((c_double * len(vector)).from_buffer(vector), len(vector), workers, load,
-             assigned, (c_uint32 * workers)()):
-        return [[v, n] for v, n in zip(load, assigned)]
-    return None
 
 
 @lru_cache(maxsize=1)
@@ -80,89 +52,6 @@ def token_blocks(label, first, width, count, parent):
               create_string_buffer(capacity), capacity, digest):
         data = buffer.raw
         return [data[i:i+32] for i in range(0, len(data), 32)]
-    return None
-
-
-@lru_cache(maxsize=1)
-def _uniform_draw():
-    try:
-        sha256 = _crypto_library().SHA256
-        draw = CDLL(str(LIBRARY)).astermind_uniform_histogram_v1
-    except (AttributeError, ImportError, OSError):
-        return None
-    draw.argtypes = (c_char_p, c_size_t, c_uint32, c_uint32, c_uint32, POINTER(c_uint32), c_void_p)
-    draw.restype = c_int32
-    return draw, sha256
-
-
-@lru_cache(maxsize=1)
-def _incremental_draw():
-    """Bind OpenSSL's EVP context-copy interface if this host exports it."""
-    try:
-        scalar = _uniform_draw()
-        if scalar is None:
-            return None
-        lib = _crypto_library()
-        draw = CDLL(str(LIBRARY)).astermind_uniform_histogram_v2
-        names = ("MD_CTX_new", "MD_CTX_free", "sha256", "DigestInit_ex",
-                 "DigestUpdate", "MD_CTX_copy_ex", "DigestFinal_ex")
-        interface = (c_void_p * len(names))(*(cast(getattr(lib, "EVP_" + n), c_void_p) for n in names))
-    except (AttributeError, OSError):
-        return None
-    draw.argtypes, draw.restype = scalar[0].argtypes, scalar[0].restype
-    return draw, interface
-
-
-def _uniform_prefix(tokens, experts, k, routing, group):
-    if (routing.distribution != "maximum_entropy_uniform_topk_v1"
-            or routing.hot_expert_count is not None or routing.hot_expert_weight is not None
-            or not 0 < tokens < 2**32 or not 0 < k <= experts <= 4096
-            or not routing.source_id or type(routing.root_seed) is not int or routing.root_seed < 0):
-        return None
-    from src.serving.workload.runtime_inputs import _SEEDED_ROUTING_ALGORITHM
-    return (f"midlayer:{_SEEDED_ROUTING_ALGORITHM}:{routing.source_id}:"
-            f"{routing.root_seed}:{group}:{routing.distribution}:None:None").encode()
-
-
-@lru_cache(maxsize=1)
-def _occupancy():
-    method = _incremental_draw()
-    if method is None:
-        return None
-    try:
-        draw = CDLL(str(LIBRARY)).astermind_uniform_occupancy_v1
-    except (AttributeError, OSError):
-        return None
-    draw.argtypes, draw.restype = method[0].argtypes, c_uint32
-    return draw, method[1]
-
-
-def uniform_active(tokens, experts, k, routing, group):
-    """Count distinct experts up to saturation with the real invocation ID."""
-    prefix = _uniform_prefix(tokens, experts, k, routing, group)
-    method = _occupancy()
-    if prefix is None or method is None:
-        return None
-    draw, api = method
-    counts = (c_uint32 * experts)()
-    used = draw(prefix, len(prefix), tokens, experts, k, counts, api)
-    if used:
-        return experts if used < tokens else experts - tuple(counts).count(0), used
-    return None
-
-
-def uniform_counts(tokens, experts, k, routing, group):
-    """Optional exact fast path for verified, unweighted per-token draws."""
-    prefix = _uniform_prefix(tokens, experts, k, routing, group)
-    functions = _uniform_draw()
-    if prefix is None or functions is None:
-        return None
-    for method in (_incremental_draw(), functions):
-        if method is not None:
-            draw, api = method
-            counts = (c_uint32 * experts)()
-            if draw(prefix, len(prefix), tokens, experts, k, counts, api):
-                return tuple(counts)
     return None
 
 
