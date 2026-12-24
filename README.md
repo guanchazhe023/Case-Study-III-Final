@@ -1,3 +1,5 @@
+**[GLM-5.3 Fast Mode · H200 TP8 × PP2 · Timing table, scheduling and KV migration](glm53-fast/README.md)**
+
 **[V1 Fast W41](FAST-W41.md)**
 
 **[V1 Fast w26 · GLM-5.2 benchmark and run instructions](benchmark-w26/README.md)** · 1,078,610 requests in 3 h 22 min 52 s. The exact replay requires external workload and offline topology files.

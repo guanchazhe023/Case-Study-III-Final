@@ -1,0 +1,1415 @@
+{
+  "build": "62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b",
+  "cases": {
+    "s5_regular_load": {
+      "host": 3,
+      "window": "s5",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_regular_load s5 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s5_regular_aware": {
+      "host": 3,
+      "window": "s5",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_regular_aware s5 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s5_regular_rr": {
+      "host": 3,
+      "window": "s5",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_regular_rr s5 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s5_regular_near": {
+      "host": 3,
+      "window": "s5",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_regular_near s5 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s5_regular_kv": {
+      "host": 3,
+      "window": "s5",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_regular_kv s5 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "s5_kv-off_aware": {
+      "host": 3,
+      "window": "s5",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "s5_regular_aware"
+    },
+    "s5_kv-on_aware": {
+      "host": 3,
+      "window": "s5",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s5_kv-on_aware s5 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s4_regular_load": {
+      "host": 1,
+      "window": "s4",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_regular_load s4 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s4_regular_aware": {
+      "host": 1,
+      "window": "s4",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_regular_aware s4 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s4_regular_rr": {
+      "host": 1,
+      "window": "s4",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_regular_rr s4 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s4_regular_near": {
+      "host": 1,
+      "window": "s4",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_regular_near s4 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s4_regular_kv": {
+      "host": 1,
+      "window": "s4",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_regular_kv s4 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "s4_kv-off_aware": {
+      "host": 1,
+      "window": "s4",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "s4_regular_aware"
+    },
+    "s4_kv-on_aware": {
+      "host": 1,
+      "window": "s4",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s4_kv-on_aware s4 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s3_regular_load": {
+      "host": 4,
+      "window": "s3",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_regular_load s3 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s3_regular_aware": {
+      "host": 4,
+      "window": "s3",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_regular_aware s3 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s3_regular_rr": {
+      "host": 4,
+      "window": "s3",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_regular_rr s3 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s3_regular_near": {
+      "host": 4,
+      "window": "s3",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_regular_near s3 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s3_regular_kv": {
+      "host": 4,
+      "window": "s3",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_regular_kv s3 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "s3_kv-off_aware": {
+      "host": 4,
+      "window": "s3",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "s3_regular_aware"
+    },
+    "s3_kv-on_aware": {
+      "host": 4,
+      "window": "s3",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s3_kv-on_aware s3 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s2_regular_load": {
+      "host": 1,
+      "window": "s2",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_regular_load s2 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s2_regular_aware": {
+      "host": 1,
+      "window": "s2",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_regular_aware s2 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s2_regular_rr": {
+      "host": 1,
+      "window": "s2",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_regular_rr s2 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s2_regular_near": {
+      "host": 1,
+      "window": "s2",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_regular_near s2 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s2_regular_kv": {
+      "host": 1,
+      "window": "s2",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_regular_kv s2 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "s2_kv-off_aware": {
+      "host": 1,
+      "window": "s2",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "s2_regular_aware"
+    },
+    "s2_kv-on_aware": {
+      "host": 1,
+      "window": "s2",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s2_kv-on_aware s2 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s1_regular_load": {
+      "host": 3,
+      "window": "s1",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_regular_load s1 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s1_regular_aware": {
+      "host": 3,
+      "window": "s1",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_regular_aware s1 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "s1_regular_rr": {
+      "host": 3,
+      "window": "s1",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_regular_rr s1 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s1_regular_near": {
+      "host": 3,
+      "window": "s1",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_regular_near s1 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "s1_regular_kv": {
+      "host": 3,
+      "window": "s1",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_regular_kv s1 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "s1_kv-off_aware": {
+      "host": 3,
+      "window": "s1",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "s1_regular_aware"
+    },
+    "s1_kv-on_aware": {
+      "host": 3,
+      "window": "s1",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run s1_kv-on_aware s1 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w5_regular_load": {
+      "host": 1,
+      "window": "w5",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_regular_load w5 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w5_regular_aware": {
+      "host": 1,
+      "window": "w5",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_regular_aware w5 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w5_regular_rr": {
+      "host": 1,
+      "window": "w5",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_regular_rr w5 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w5_regular_near": {
+      "host": 1,
+      "window": "w5",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_regular_near w5 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w5_regular_kv": {
+      "host": 1,
+      "window": "w5",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_regular_kv w5 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "w5_kv-off_aware": {
+      "host": 1,
+      "window": "w5",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "w5_regular_aware"
+    },
+    "w5_kv-on_aware": {
+      "host": 1,
+      "window": "w5",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w5_kv-on_aware w5 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w4_regular_load": {
+      "host": 1,
+      "window": "w4",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_regular_load w4 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w4_regular_aware": {
+      "host": 1,
+      "window": "w4",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_regular_aware w4 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w4_regular_rr": {
+      "host": 1,
+      "window": "w4",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_regular_rr w4 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w4_regular_near": {
+      "host": 1,
+      "window": "w4",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_regular_near w4 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w4_regular_kv": {
+      "host": 1,
+      "window": "w4",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_regular_kv w4 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "w4_kv-off_aware": {
+      "host": 1,
+      "window": "w4",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "w4_regular_aware"
+    },
+    "w4_kv-on_aware": {
+      "host": 1,
+      "window": "w4",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w4_kv-on_aware w4 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w3_regular_load": {
+      "host": 4,
+      "window": "w3",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_regular_load w3 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w3_regular_aware": {
+      "host": 4,
+      "window": "w3",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_regular_aware w3 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w3_regular_rr": {
+      "host": 4,
+      "window": "w3",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_regular_rr w3 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w3_regular_near": {
+      "host": 4,
+      "window": "w3",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_regular_near w3 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w3_regular_kv": {
+      "host": 4,
+      "window": "w3",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_regular_kv w3 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "w3_kv-off_aware": {
+      "host": 4,
+      "window": "w3",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "w3_regular_aware"
+    },
+    "w3_kv-on_aware": {
+      "host": 4,
+      "window": "w3",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w3_kv-on_aware w3 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w2_regular_load": {
+      "host": 4,
+      "window": "w2",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_regular_load w2 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w2_regular_aware": {
+      "host": 4,
+      "window": "w2",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_regular_aware w2 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w2_regular_rr": {
+      "host": 4,
+      "window": "w2",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_regular_rr w2 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w2_regular_near": {
+      "host": 4,
+      "window": "w2",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_regular_near w2 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w2_regular_kv": {
+      "host": 4,
+      "window": "w2",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_regular_kv w2 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "w2_kv-off_aware": {
+      "host": 4,
+      "window": "w2",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "w2_regular_aware"
+    },
+    "w2_kv-on_aware": {
+      "host": 4,
+      "window": "w2",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w2_kv-on_aware w2 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w1_regular_load": {
+      "host": 4,
+      "window": "w1",
+      "mode": "regular",
+      "policy": "load",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_regular_load w1 regular load",
+      "config": {
+        "mode": "regular",
+        "policy": "load",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w1_regular_aware": {
+      "host": 4,
+      "window": "w1",
+      "mode": "regular",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_regular_aware w1 regular aware",
+      "config": {
+        "mode": "regular",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    },
+    "w1_regular_rr": {
+      "host": 4,
+      "window": "w1",
+      "mode": "regular",
+      "policy": "rr",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_regular_rr w1 regular rr",
+      "config": {
+        "mode": "regular",
+        "policy": "rr",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 1,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w1_regular_near": {
+      "host": 4,
+      "window": "w1",
+      "mode": "regular",
+      "policy": "near",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_regular_near w1 regular near",
+      "config": {
+        "mode": "regular",
+        "policy": "near",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 1,
+          "load": 0,
+          "energy": 0,
+          "continuity": 0
+        }
+      }
+    },
+    "w1_regular_kv": {
+      "host": 4,
+      "window": "w1",
+      "mode": "regular",
+      "policy": "kv",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_regular_kv w1 regular kv",
+      "config": {
+        "mode": "regular",
+        "policy": "kv",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0,
+          "energy": 0,
+          "continuity": 1
+        }
+      }
+    },
+    "w1_kv-off_aware": {
+      "host": 4,
+      "window": "w1",
+      "mode": "kv-off",
+      "policy": "aware",
+      "command": null,
+      "config": {
+        "mode": "kv-off",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      },
+      "reuse": "w1_regular_aware"
+    },
+    "w1_kv-on_aware": {
+      "host": 4,
+      "window": "w1",
+      "mode": "kv-on",
+      "policy": "aware",
+      "command": "bash gx_releases/62c33266c52c90d43ed64f834d1988ed0f3bf894da91c871e2cdcc6fa93b178b/runtime/start.sh run w1_kv-on_aware w1 kv-on aware",
+      "config": {
+        "mode": "kv-on",
+        "policy": "aware",
+        "wh": null,
+        "panel": null,
+        "w": 0.0,
+        "weights": {
+          "forwarding": 0,
+          "load": 0.9,
+          "energy": 0.0,
+          "continuity": 0.1
+        }
+      }
+    }
+  }
+}
